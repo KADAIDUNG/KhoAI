@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.2.0",
+  "version": "1.2.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Tu hoc & ghi nho AI_TriThuc, khung Nap Data moi cho AI tu hieu, ho tro link Drive .xlsx (cong no khi), tra cuu tang ca sieu toc & uu tien Chrome."
+  "notes": "Nang cap tu duy Gemini Pro (thinking_level medium), tu dong doc bang Excel gop o 2 tang (NHAP/XUAT/CONG NO) va tu chan doan SQL khi tra ve 0 dong."
 }

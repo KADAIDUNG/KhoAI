@@ -162,7 +162,7 @@ def _is_pure_number_or_index_row(non_empty_strs: list[str]) -> bool:
     if not non_empty_strs:
         return True
     num_cnt = sum(1 for c in non_empty_strs if re.fullmatch(r"-?\d+(\.\d+)?", c.replace(",", "")))
-    if num_cnt / len(non_empty_strs) >= 0.75:
+    if num_cnt == len(non_empty_strs):
         return True
     dow_set = {"cn", "t2", "t3", "t4", "t5", "t6", "t7", "sun", "mon", "tue", "wed", "thu", "fri", "sat"}
     dow_cnt = sum(1 for c in non_empty_strs if strip_accents(c) in dow_set)
@@ -229,10 +229,18 @@ def _build_merged_headers_and_clean_rows(
     num_cols = len(raw_h)
     headers = [_format_header_cell(c) for c in raw_h]
 
-    # Kiểm tra tối đa 4 dòng ngay dưới dòng tiêu đề xem có dòng phụ (HC/TC hoặc tên cột con) hay dòng đánh số 1,2,3 / T2,T3...
+    # Kiểm tra tối đa 4 dòng ngay dưới dòng tiêu đề xem có dòng phụ (HC/TC, NHẬP/XUẤT/CÔNG NỢ hoặc tên cột con) hay dòng đánh số 1,2,3 / T2,T3...
     data_start = header_idx + 1
     sub_hc_tc_row: tuple[Any, ...] | None = None
+    sub_group_row: tuple[Any, ...] | None = None
     sub_desc_row: tuple[Any, ...] | None = None
+
+    sub_header_vocab = {
+        "nhap", "xuat", "cong no", "ton", "ton dau", "ton cuoi", "ton kho",
+        "sl", "so luong", "gia tri", "thanh tien", "don gia", "dvt",
+        "tu gio", "den gio", "tu gio...", "den gio...", "ngay thuong", "cn/le", "cn/le tet",
+        "thuc te", "ke hoach", "chenh lech", "khi het", "khi nhap", "hc", "tc",
+    }
 
     for look_idx in range(header_idx + 1, min(len(rows), header_idx + 5)):
         r = rows[look_idx]
@@ -241,12 +249,30 @@ def _build_merged_headers_and_clean_rows(
             data_start = look_idx + 1
             continue
 
-        norm_tokens = [strip_accents(c) for c in non_empty]
+        norm_tokens = [strip_accents(c).strip() for c in non_empty]
         hc_tc_cnt = sum(1 for t in norm_tokens if t in {"hc", "tc"})
         if len(norm_tokens) >= 6 and (hc_tc_cnt / len(norm_tokens)) >= 0.5:
             sub_hc_tc_row = r
             data_start = look_idx + 1
             continue
+
+        # Nhận diện dòng tiêu đề tầng 2 của bảng gộp ô (VD: C02 / GAS LỚN / Argon bên trên -> NHẬP / XUẤT / CÔNG NỢ bên dưới)
+        if look_idx == header_idx + 1 and len(non_empty) >= 3:
+            num_cnt_sub = sum(1 for c in non_empty if re.fullmatch(r"-?\d+(\.\d+)?", c.replace(",", "")))
+            vocab_hits = sum(1 for t in norm_tokens if t in sub_header_vocab)
+            has_merged_gaps = any(
+                i + 1 < num_cols and headers[i] and not headers[i + 1]
+                for i in range(num_cols)
+            )
+            first_empty = _format_header_cell(r[0]) == "" if len(r) > 0 else False
+            repeated_sub = len(set(norm_tokens)) <= max(2, len(norm_tokens) // 2) and len(norm_tokens) >= 4
+            if num_cnt_sub == 0 and (
+                (vocab_hits / len(norm_tokens)) >= 0.5
+                or (has_merged_gaps and first_empty and repeated_sub)
+            ):
+                sub_group_row = r
+                data_start = look_idx + 1
+                continue
 
         if _is_pure_number_or_index_row(non_empty):
             data_start = look_idx + 1
@@ -295,6 +321,23 @@ def _build_merged_headers_and_clean_rows(
                 headers[i] = sub_v
             elif headers[i] in {"TCHC", "TCTC"} and sub_v:
                 headers[i] = f"{headers[i]}_{sub_v}"
+
+    if sub_group_row is not None:
+        # Lan truyền tiêu đề nhóm gộp ô (C02, GAS LỚN, Argon...) sang các cột trống liền kề rồi ghép với tầng 2 (NHẬP, XUẤT, CÔNG NỢ...)
+        max_len = max(num_cols, len(sub_group_row))
+        if len(headers) < max_len:
+            headers.extend([""] * (max_len - len(headers)))
+        last_group_h = ""
+        for i in range(max_len):
+            sub_v = _format_header_cell(sub_group_row[i]) if i < len(sub_group_row) else ""
+            if headers[i]:
+                last_group_h = headers[i]
+                if sub_v:
+                    headers[i] = f"{headers[i]}_{sub_v}"
+            elif sub_v and last_group_h:
+                headers[i] = f"{last_group_h}_{sub_v}"
+            elif sub_v:
+                headers[i] = sub_v
 
     if sub_hc_tc_row is not None:
         # Lan truyền ngày gộp ô (Merged Cell: cột chẵn có Ngay_2026_12_01, cột lẻ bên cạnh trống) rồi ghép _HC / _TC
@@ -2832,16 +2875,42 @@ class WarehouseDataEngine:
         try:
             cur = conn.execute(cleaned)
             rows = [dict(r) for r in cur.fetchmany(150)]
-            return {
+            res_out: dict[str, Any] = {
                 "sql": cleaned,
                 "returned_rows": len(rows),
                 "rows": rows,
             }
+            # Tự chẩn đoán khi truy vấn trả về 0 dòng: đính kèm cấu trúc cột + 3 dòng thật (đầu & cuối bảng) để AI tự sửa ngay lập tức
+            if not rows:
+                tbl_matches = re.findall(r'\b(?:FROM|JOIN)\s+["`\[]?([a-zA-Z_][a-zA-Z0-9_]*)["`\]]?', cleaned, flags=re.IGNORECASE)
+                diag: list[dict[str, Any]] = []
+                for tn in list(dict.fromkeys(tbl_matches))[:2]:
+                    try:
+                        total_r = conn.execute(f'SELECT COUNT(*) FROM "{tn}"').fetchone()[0]
+                        first_r = [
+                            {k: v for k, v in dict(r).items() if k not in ("_row_id", "_search_norm") and v not in (None, "")}
+                            for r in conn.execute(f'SELECT * FROM "{tn}" LIMIT 2').fetchall()
+                        ]
+                        last_r = [
+                            {k: v for k, v in dict(r).items() if k not in ("_row_id", "_search_norm") and v not in (None, "")}
+                            for r in conn.execute(f'SELECT * FROM "{tn}" ORDER BY rowid DESC LIMIT 2').fetchall()
+                        ]
+                        diag.append({
+                            "table": tn,
+                            "total_rows": total_r,
+                            "first_rows": first_r,
+                            "last_rows": last_r,
+                        })
+                    except Exception:
+                        pass
+                if diag:
+                    res_out["zero_row_diagnostics"] = diag
+            return res_out
         except Exception as exc:
             return {
                 "sql": cleaned,
                 "error": str(exc),
-                "hint": "Hãy kiểm tra lại tên bảng và tên cột thông qua công cụ list_data_sheets_and_schema. Có thể dùng hàm vn_norm(cot) để so sánh tiếng Việt không dấu.",
+                "hint": "Hãy kiểm tra lại tên bảng và tên cột trong sơ đồ SQLite. Luôn dùng vn_norm(cot) để so sánh tiếng Việt không dấu và dùng LIKE 'YYYY-MM-DD%' cho cột ngày.",
             }
         finally:
             conn.close()

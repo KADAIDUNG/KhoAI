@@ -462,11 +462,11 @@ class WarehouseAIAgent:
         return self._cached_client
 
     @staticmethod
-    def _get_fast_generation_config(model: str) -> dict[str, Any]:
-        """Giảm thời gian suy nghĩ ngầm (Chain-of-Thought) xuống mức tối thiểu hợp lệ cho từng dòng model để phản hồi cực nhanh."""
+    def _get_fast_generation_config(model: str, deep: bool = False) -> dict[str, Any]:
+        """Điều chỉnh độ sâu suy luận thông minh: 'medium' (chuẩn Gemini Pro) cho truy vấn phân tích phức tạp, 'low'/'minimal' cho tra cứu tức thì."""
         if "3.5-flash-lite" in model or "3.1-flash-lite" in model or "3.6-flash" in model:
-            return {"thinking_level": "minimal"}
-        return {"thinking_level": "low"}
+            return {"thinking_level": "low" if deep else "minimal"}
+        return {"thinking_level": "medium" if deep else "low"}
 
     def _get_gc_tools(self) -> list[types.Tool]:
         if self._gc_tools_cache is None:
@@ -712,6 +712,10 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
 - **Mẫu 5 — Hệ số quy đổi sơn/keo**:
   `SELECT ma_vat_tu, dien_giai_vat_tu, sl_son_he_so_quy_doi, sl_keo_he_so_quy_doi FROM gs_tonghop_danhmuc WHERE vn_norm(dien_giai_vat_tu || ' ' || ma_vat_tu) LIKE '%edd1101%'`
 - **QUY TẮC NGÀY THÁNG KHI VIẾT SQL (BẮT BUỘC)**: Cột ngày trong các bảng Excel/Google Sheets (như `ngay_thang`, `ngay`) có thể lưu dạng `2026-12-04T00:00:00` hoặc `04/12/2026` — **KHÔNG BAO GIỜ** viết `WHERE ngay_thang = '2026-12-04'`, luôn dùng `WHERE ngay_thang LIKE '2026-12-04%' OR ngay_thang LIKE '%04/12%'`! Đối với câu hỏi tăng ca, luôn ưu tiên gọi `query_overtime`.
+- **TƯ DUY PHÂN TÍCH CHUYÊN SÂU (CHUẨN GEMINI PRO)**:
+  1. **Tự sửa lỗi khi SQL trả về 0 dòng**: Nếu `execute_readonly_sql` trả về `returned_rows: 0` kèm `zero_row_diagnostics` (`first_rows`, `last_rows`), hãy **đọc kỹ dữ liệu mẫu thật** để kiểm tra định dạng chữ/ngày (VD: `Tháng 8 - Năm 2026` vs `Tháng 8`, `C02` số 0 vs `CO2` chữ O, `2026-12-04T00:00:00` vs `04/12/2026`) và **tự sửa câu SQL chạy lại ngay**!
+  2. **Kiểm chứng phạm vi dữ liệu & đối chiếu chéo**: Nếu sau khi xem `first_rows`/`last_rows` thấy file/bảng đó thực sự chỉ mới cập nhật đến một mốc thời gian cũ hơn (VD: mới có đến Tháng 6/2025, chưa có năm 2026 hoặc chưa có loại khí đó), hãy **chủ động kiểm tra thêm bảng liên quan khác** (như `v_giao_dich`, `v_ton_kho`) VÀ **nói rõ chính xác file đang link chỉ có dữ liệu từ mốc nào đến mốc nào** để người dùng biết ngay cần cập nhật link file mới!
+  3. **Sắc sảo về nghiệp vụ kho**: Khi thấy số liệu đặc biệt (VD: công nợ vỏ âm nghĩa là kho đã trả vỏ nhiều hơn số nhận trong tháng, hoặc giờ tăng ca qua nửa đêm bị công thức Excel tính âm), hãy giải thích ngắn gọn, dễ hiểu như một quản lý kho lâu năm.
 - **TUYỆT ĐỐI KHÔNG HỨA HẸN CHỜ**: Không bao giờ kết thúc câu trả lời bằng *"Để mình kiểm tra lại... Bạn đợi mình chút!"* — hãy trả lời dứt khoát từ dữ liệu đã có.
 - **Ưu tiên tốc độ & chính xác**: Mọi câu hỏi về số liệu, thống kê, so sánh, kế hoạch, định mức, tồn kho, lịch sử đều truy vấn trực tiếp trên SQLite bằng `execute_readonly_sql` (với 3 View trên), `summarize_by_date`, `summarize_transactions`, `search_materials` hoặc `search_images_and_pdfs`. Chỉ gọi `run_sap_warehouse_query` khi người dùng yêu cầu rõ *"mở phần mềm SAP chạy trực tiếp"*.
 - {sap_status_line}
@@ -1631,7 +1635,7 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
             cfg = types.GenerateContentConfig(
                 system_instruction=system_instruction,
                 thinking_config=types.ThinkingConfig(
-                    thinking_level=self._get_fast_generation_config(active_model)["thinking_level"]
+                    thinking_level=self._get_fast_generation_config(active_model, deep=needs_tools)["thinking_level"]
                 ),
                 tools=self._get_gc_tools() if needs_tools else None,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
