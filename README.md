@@ -10,7 +10,7 @@
    - **Thông tin Nhân sự Kho**: Tra cứu thủ kho, nhân viên soạn hàng, lái xe nâng, QC kiểm hàng, lịch ca trực hôm nay, khu vực phụ trách, chứng chỉ an toàn và số điện thoại / số nội bộ (`Ext`).
    - **Quy trình Vận hành Chuẩn (SOP)**: Hỏi đáp quy trình nhập xuất `FIFO/FEFO`, xử lý hàng thiếu `CO/CQ`, thẩm quyền duyệt phiếu, kiểm kê lệch tồn, nội quy PCCC & tràn đổ hóa chất.
 2. **Kết nối trực tiếp Excel & Google Sheets hiện có**:
-   - Kéo-thả bất kỳ file `.xlsx` hoặc `.csv` nhiều Sheet lên giao diện Web — hệ thống tự động nhận diện dòng tiêu đề và nạp toàn bộ các Sheet vào bộ máy phân tích SQLite.
+   - Kéo-thả bất kỳ file `.xlsx` hoặc `.csv` nhiều Sheet lên giao diện Web — hệ thống tự động nhận diện dòng tiêu đề, kiểu số (kể cả dấu phẩy/dấu chấm), ngày tháng và giữ mã văn bản có số 0 ở đầu khi nạp vào SQLite.
    - Đồng bộ trực tiếp qua đường dẫn **Google Sheets** (hỗ trợ tự động đồng bộ định kỳ mỗi 5–60 phút).
 3. **Minh bạch nguồn số liệu & Hỗ trợ giọng nói**:
    - Hiển thị rõ các bảng dữ liệu / quy trình AI vừa truy vấn ở mỗi câu trả lời.

@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KhoAI — Trợ Lý AI Bộ Phận Kho</title>
   <link rel="icon" href="/static/mascot_logo.png" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261217" />
 </head>
 <body>
   <script>
@@ -237,6 +237,57 @@
       <!-- VIEW: NGUỒN DỮ LIỆU -->
       <section id="view-sources" class="view-panel">
         <div class="panel-container stack">
+          <!-- KHUNG NẠP DATA MỚI CHO AI TỰ HỌC & TỰ HIỂU -->
+          <div class="card" style="border: 1.5px solid #6366f1;">
+            <div class="card-header-flex">
+              <h3><span class="h-icon"><svg class="i"><use href="#i-sparkles"/></svg></span>🧠 Nạp Data mới cho AI Tự Học &amp; Tự Hiểu</h3>
+              <button class="btn btn-outline btn-sm" onclick="syncMemoriesNow()">
+                <svg class="i"><use href="#i-refresh"/></svg> Đồng bộ AI_TriThuc
+              </button>
+            </div>
+            <p class="card-desc">
+              Quăng bất kỳ <strong>link Google Sheets mới</strong> hoặc <strong>file Excel / CSV / Word</strong> nào vào đây — KhoAI sẽ <strong>tự động lưu trữ</strong>, đọc cấu trúc bảng/cột mẫu để <strong>tự hiểu nội dung</strong> và ghi nhớ lâu dài vào tab <code>AI_TriThuc</code>!
+            </p>
+            <div class="grid-2col" style="gap:14px;">
+              <div>
+                <div class="form-group">
+                  <label for="learnSheetUrl">Dán link Google Sheets mới (mở quyền xem bằng link)</label>
+                  <input type="text" id="learnSheetUrl" class="input-control" placeholder="https://docs.google.com/spreadsheets/d/..." />
+                </div>
+                <div class="form-group">
+                  <label for="learnSheetNote">Mô tả ngắn / Tên gợi nhớ (để trống AI tự đoán)</label>
+                  <input type="text" id="learnSheetNote" class="input-control" placeholder="VD: Bảng theo dõi mượn trả dụng cụ kho..." />
+                </div>
+                <button id="learnSheetBtn" class="btn btn-primary" onclick="submitLearnGoogleSheet()">
+                  <svg class="i"><use href="#i-sparkles"/></svg> Nạp &amp; AI tự học Sheet này
+                </button>
+              </div>
+              <div>
+                <div id="learnDropzone" class="dropzone" onclick="document.getElementById('learnFileInput').click()" style="min-height:132px;">
+                  <div class="dropzone-icon"><svg class="i"><use href="#i-upload"/></svg></div>
+                  <div><strong>Thả hoặc chọn file cho AI tự học</strong></div>
+                  <div class="muted-text">Hỗ trợ .xlsx, .csv (bảng dữ liệu) và .docx, .md, .txt (quy trình)</div>
+                  <input type="file" id="learnFileInput" accept=".xlsx,.csv,.docx,.md,.txt" hidden onchange="handleLearnFileSelected(event)" />
+                </div>
+              </div>
+            </div>
+            <div id="learnStatusMsg" class="status-feedback" style="margin-top:10px;"></div>
+            <div id="learnResultBox" style="display:none; margin-top:10px; padding:12px 14px; border-radius:10px; background:#eef2ff; border:1px solid #c7d2fe;"></div>
+          </div>
+
+          <!-- BẢNG TRÍ NHỚ AI ĐÃ TỰ HỌC (AI_TriThuc) -->
+          <div class="card">
+            <div class="card-header-flex">
+              <h3><span class="h-icon"><svg class="i"><use href="#i-book"/></svg></span>Kiến thức KhoAI đã tự học (Tab <code>AI_TriThuc</code>)</h3>
+              <span id="memoryCountBadge" class="muted-text">0 mục</span>
+            </div>
+            <div class="input-with-btn" style="margin-bottom:10px;">
+              <input type="text" id="quickMemoryInput" class="input-control" placeholder="Dạy nhanh quy tắc kho (VD: Mã 11000131 chỉ xuất khi có chữ ký anh Hưng)..." />
+              <button class="btn btn-outline" onclick="addQuickMemoryFromUi()">+ Ghi nhớ ngay</button>
+            </div>
+            <div id="memoryListContainer" class="files-list"></div>
+          </div>
+
           <div class="grid-2col">
             <div class="card">
               <div class="card-header-flex">
@@ -495,6 +546,6 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=20261217"></script>
 </body>
 </html>

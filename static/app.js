@@ -101,6 +101,7 @@ function switchView(viewName) {
     loadSelectedSheet();
   } else if (viewName === "sources") {
     loadLanFoldersUi();
+    loadMemoriesUi();
   } else if (viewName === "sap") {
     loadSapSettings();
   } else if (viewName === "sop" && state.sops.length > 0 && !state.currentSop) {
@@ -1358,6 +1359,161 @@ async function saveAiSettings() {
     setStatus(msgEl, "ok", "✓ Đã lưu cấu hình AI thành công!");
     await loadDashboard();
     setTimeout(closeSettingsModal, 700);
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
+
+// ==================== NẠP DATA MỚI CHO AI TỰ HỌC & TRÍ NHỚ AI_TriThuc ====================
+
+function renderLearnAnalysisResult(analysis) {
+  const box = document.getElementById("learnResultBox");
+  if (!box || !analysis) return;
+  const qs = analysis.suggested_questions || [];
+  const memId = analysis.memory ? analysis.memory.id : "";
+  const qsHtml = qs.length
+    ? `<div style="margin-top:8px; display:flex; flex-wrap:wrap; gap:6px;">` +
+      qs
+        .map(
+          (q) =>
+            `<button type="button" class="followup-chip" onclick="quickAskFromSidebar(${JSON.stringify(q).replace(/"/g, "&quot;")})">↳ ${escapeHtml(q)}</button>`
+        )
+        .join("") +
+      `</div>`
+    : "";
+  box.style.display = "block";
+  box.innerHTML = `
+    <div style="font-weight:700; color:#312e81; margin-bottom:4px;">🧠 AI đã tự hiểu nguồn dữ liệu mới ${memId ? `<code>${escapeHtml(memId)}</code>` : ""}:</div>
+    <div style="color:#1e293b; font-size:13.5px; line-height:1.5;">${escapeHtml(analysis.summary || "")}</div>
+    ${qsHtml}
+  `;
+}
+
+async function submitLearnGoogleSheet() {
+  const urlEl = document.getElementById("learnSheetUrl");
+  const noteEl = document.getElementById("learnSheetNote");
+  const btn = document.getElementById("learnSheetBtn");
+  const msgEl = document.getElementById("learnStatusMsg");
+  const url = (urlEl?.value || "").trim();
+  const note = (noteEl?.value || "").trim();
+  if (!url) {
+    setStatus(msgEl, "warn", "Vui lòng dán đường dẫn Google Sheets mới.");
+    return;
+  }
+  btn.disabled = true;
+  setStatus(msgEl, "info", "⏳ Đang tải Google Sheet, lưu trữ SQLite và để AI tự đọc hiểu cấu trúc bảng...");
+  try {
+    const res = await fetch("/api/learn/google-sheet", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sheet_url: url, label: note, note: note }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không thể nạp Google Sheet");
+    setStatus(msgEl, "ok", "✓ " + data.message);
+    urlEl.value = "";
+    if (noteEl) noteEl.value = "";
+    renderLearnAnalysisResult(data.analysis);
+    await loadDashboard();
+    await loadMemoriesUi();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function handleLearnFileSelected(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const noteEl = document.getElementById("learnSheetNote");
+  const msgEl = document.getElementById("learnStatusMsg");
+  setStatus(msgEl, "info", `⏳ Đang lưu '${file.name}' và để AI tự đọc hiểu nội dung...`);
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("note", (noteEl?.value || "").trim());
+  try {
+    const res = await fetch("/api/learn/upload-file", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Lỗi nạp file");
+    setStatus(msgEl, "ok", "✓ " + data.message);
+    event.target.value = "";
+    renderLearnAnalysisResult(data.analysis);
+    await loadDashboard();
+    await loadMemoriesUi();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
+
+async function loadMemoriesUi() {
+  const box = document.getElementById("memoryListContainer");
+  const cntEl = document.getElementById("memoryCountBadge");
+  if (!box) return;
+  try {
+    const res = await fetch("/api/memory");
+    const data = await res.json();
+    const list = data.memories || [];
+    if (cntEl) cntEl.textContent = `${list.length} mục đã nhớ`;
+    if (!list.length) {
+      box.innerHTML = `<p class="muted-text">Chưa có kiến thức nào. Dạy AI ngay trong khung chat (VD: "Ghi nhớ: ...") hoặc thả file vào khung trên!</p>`;
+      return;
+    }
+    box.innerHTML = list
+      .slice()
+      .reverse()
+      .map(
+        (m) => `
+        <div class="file-item">
+          <div class="file-main">
+            <div><strong>[${escapeHtml(m.phan_loai || "Ghi nhớ")}]</strong> ${escapeHtml(m.noi_dung || "")}</div>
+            <div class="muted-text"><code>${escapeHtml(m.id || "")}</code> · ${escapeHtml(m.thoi_gian || "")} · ${m.synced_to_sheet ? "✅ Đã ghi Sheet AI_TriThuc" : "⏳ Đã lưu cục bộ"}</div>
+          </div>
+          <button class="btn-danger-sm" onclick="deleteMemoryFromUi('${escapeHtml(m.id)}')">Xóa</button>
+        </div>`
+      )
+      .join("");
+  } catch (err) {
+    console.error("Lỗi tải trí nhớ AI:", err);
+  }
+}
+
+async function addQuickMemoryFromUi() {
+  const inp = document.getElementById("quickMemoryInput");
+  const msgEl = document.getElementById("learnStatusMsg");
+  const fact = (inp?.value || "").trim();
+  if (!fact) return;
+  setStatus(msgEl, "info", "⏳ Đang lưu kiến thức vào bộ nhớ & Google Sheet AI_TriThuc...");
+  try {
+    const res = await fetch("/api/memory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ fact }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Lỗi lưu kiến thức");
+    inp.value = "";
+    setStatus(msgEl, "ok", `✓ Đã ghi nhớ (${data.record?.id || ""})`);
+    await loadMemoriesUi();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
+
+async function deleteMemoryFromUi(memId) {
+  await fetch(`/api/memory/${encodeURIComponent(memId)}`, { method: "DELETE" });
+  await loadMemoriesUi();
+}
+
+async function syncMemoriesNow() {
+  const msgEl = document.getElementById("learnStatusMsg");
+  setStatus(msgEl, "info", "⏳ Đang đồng bộ 2 chiều với tab AI_TriThuc trên Google Sheet...");
+  try {
+    const res = await fetch("/api/memory/sync", { method: "POST" });
+    const data = await res.json();
+    const pushed = data.pushed_to_sheet || {};
+    setStatus(msgEl, "ok", `✓ Đã đồng bộ (nhận ${data.pulled_from_sheet || 0} từ Sheet · đẩy ${pushed.synced || 0}/${pushed.pending || 0} lên Sheet)`);
+    await loadMemoriesUi();
   } catch (err) {
     setStatus(msgEl, "err", err.message);
   }

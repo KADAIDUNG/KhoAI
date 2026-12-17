@@ -15,6 +15,7 @@ data/warehouse_cache.db-*
 data/desktop_app.log
 data/bubble_position.json
 data/lan_folders.json
+data/ai_memory.json
 data/gsheets/
 data/excel/
 data/mini_browser_profile/

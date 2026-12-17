@@ -11,10 +11,11 @@
       "TonKho",
       "KeHoach_GiaoHang",
       "DanhMuc",
-      "TheoDoi_CapPhat_Nhan"
+      "TheoDoi_CapPhat_Nhan",
+      "AI_TriThuc"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 09:56:59",
+    "last_synced_at": "2026-12-17 14:05:17",
     "last_error": ""
   },
   {
@@ -28,7 +29,7 @@
       "LICH_SU_THEP"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 09:56:59",
+    "last_synced_at": "2026-12-17 14:05:17",
     "last_error": ""
   },
   {
@@ -42,7 +43,27 @@
       "PDF"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 09:56:59",
+    "last_synced_at": "2026-12-17 14:05:17",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1le-Zm1FWnxe7iPCBMcWswr4t4gVvyfMT",
+    "slug": "theo_doi_cong_no_k",
+    "label": "Theo dõi công nợ khí",
+    "url": "https://docs.google.com/spreadsheets/d/1le-Zm1FWnxe7iPCBMcWswr4t4gVvyfMT/edit",
+    "filename": "gs_theo_doi_cong_no_k_1le-Zm.xlsx",
+    "enabled": true,
+    "last_synced_at": "2026-12-17 14:05:17",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA",
+    "slug": "lich_su_tang_ca",
+    "label": "lịch sử tăng ca",
+    "url": "https://docs.google.com/spreadsheets/d/1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA/edit",
+    "filename": "gs_lich_su_tang_ca_1_VlDT.xlsx",
+    "enabled": true,
+    "last_synced_at": "2026-12-17 14:05:17",
     "last_error": ""
   }
 ]

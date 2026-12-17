@@ -15,6 +15,7 @@ from google.genai.types import HttpOptions, HttpRetryOptions
 from app.config import VALID_MODEL_IDS, get_settings
 from app.data_engine import WarehouseDataEngine
 from app.instant_answer import needs_reasoning, render_instant_answer
+from app.memory_engine import WarehouseMemoryEngine
 from app.sap_connector import SapGuiConnector, load_sap_config
 from app.sop_engine import SopKnowledgeEngine
 from app.text_utils import strip_accents
@@ -37,6 +38,8 @@ TOOL_LABELS_VN = {
     "summarize_by_date": "📅 Tổng hợp Nhập / Xuất chi tiết theo ngày",
     "summarize_by_period": "📈 Xu hướng Nhập / Xuất theo kỳ (cả 3 kho)",
     "summarize_inventory": "📦 Tổng hợp tồn kho chính xác (UU / Blocked / Thực tế)",
+    "query_overtime": "⏰ Tra cứu lịch sử tăng ca & lý do tăng ca",
+    "remember_warehouse_knowledge": "🧠 Tự học & ghi nhớ vào Google Sheet AI_TriThuc",
 }
 
 WAREHOUSE_TOOLS: list[dict[str, Any]] = [
@@ -388,6 +391,35 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
             "required": ["material_keyword"],
         },
     },
+    {
+        "type": "function",
+        "name": "query_overtime",
+        "description": "Tra cứu chính xác lịch sử tăng ca của nhân sự kho (ai tăng ca, khung giờ từ-đến, số giờ thực tế, nội dung/lý do tăng ca) theo ngày (YYYY-MM-DD), theo tháng/năm hoặc theo tên nhân viên trên toàn bộ bảng tăng ca.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "date_iso": {"type": "string", "description": "Ngày cần tra cứu dạng YYYY-MM-DD (VD: '2026-12-04'). Để trống nếu hỏi theo tháng hoặc theo người."},
+                "staff_keyword": {"type": "string", "description": "Tên hoặc MSNV cần lọc (tùy chọn)."},
+                "month": {"type": "integer", "description": "Tháng 1-12 (tùy chọn)."},
+                "year": {"type": "integer", "description": "Năm (tùy chọn, VD 2026)."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "remember_warehouse_knowledge",
+        "description": "Ghi nhớ lâu dài một quy tắc kho, định nghĩa mã/từ viết tắt, vị trí kệ, thông tin nhân sự hoặc sửa lỗi mà người dùng vừa dạy trong cuộc trò chuyện. Tự động lưu vào bộ nhớ cục bộ và đẩy lên tab AI_TriThuc của Google Sheet.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "fact": {"type": "string", "description": "Nội dung kiến thức/quy tắc ngắn gọn, rõ ràng cần ghi nhớ lâu dài."},
+                "category": {"type": "string", "description": "Phân loại: 'Quy tắc kho', 'Định nghĩa mã', 'Vị trí kệ', 'Nhân sự', 'Sửa sai AI', hoặc 'Ghi chú kho'."},
+                "keywords": {"type": "string", "description": "Các từ khóa chính cách nhau dấu phẩy để tra cứu lại nhanh (VD: '11000131, sơn Jotun, duyệt xuất')."},
+            },
+            "required": ["fact"],
+        },
+    },
 ]
 
 
@@ -399,10 +431,12 @@ class WarehouseAIAgent:
         data_engine: WarehouseDataEngine,
         sop_engine: SopKnowledgeEngine,
         sap_connector: SapGuiConnector | None = None,
+        memory_engine: WarehouseMemoryEngine | None = None,
     ) -> None:
         self.data_engine = data_engine
         self.sop_engine = sop_engine
         self.sap_connector = sap_connector or SapGuiConnector()
+        self.memory_engine = memory_engine or WarehouseMemoryEngine()
         # Tái sử dụng kết nối HTTP/TLS Keep-Alive tới máy chủ Gemini giúp tiết kiệm ~0.8s bắt tay SSL mỗi câu hỏi
         self._cached_client: genai.Client | None = None
         self._cached_api_key: str = ""
@@ -458,7 +492,8 @@ class WarehouseAIAgent:
 
     def _data_version(self) -> str:
         cat = self.data_engine.get_catalog()
-        return f"{len(cat)}|{sum(t['row_count'] for t in cat)}|{max((t['synced_at'] for t in cat), default='')}"
+        mem_cnt = len(self.memory_engine.list_memories())
+        return f"{len(cat)}|{sum(t['row_count'] for t in cat)}|{max((t['synced_at'] for t in cat), default='')}|m{mem_cnt}"
 
     @staticmethod
     def _compact_payload(obj: Any, max_list: int = 12, max_str: int = 300) -> Any:
@@ -481,6 +516,114 @@ class WarehouseAIAgent:
 
     def _dump_compact(self, obj: Any, max_list: int = 12) -> str:
         return json.dumps(self._compact_payload(obj, max_list=max_list), ensure_ascii=False, default=str, separators=(",", ":"))
+
+    def analyze_and_learn_tables(
+        self,
+        source_name: str,
+        table_names: list[str],
+        user_note: str = "",
+    ) -> dict[str, Any]:
+        """Tự động đọc cấu trúc cột & dữ liệu mẫu của file Sheet/Excel mới nạp, hiểu ngữ nghĩa và ghi nhớ vào AI_TriThuc."""
+        catalog = {t["table_name"]: t for t in self.data_engine.get_catalog()}
+        samples: list[dict[str, Any]] = []
+        for tn in table_names[:10]:
+            meta = catalog.get(tn)
+            if not meta:
+                continue
+            try:
+                prev = self.data_engine.preview_table(tn, limit=3)
+                cols = [c.get("original_name") or c["name"] for c in meta["columns"][:18]]
+                rows_compact = self._compact_payload(prev.get("rows", [])[:3], max_list=3, max_str=120)
+                samples.append(
+                    {
+                        "table_name": tn,
+                        "sheet_name": meta["sheet_name"],
+                        "row_count": meta["row_count"],
+                        "columns": cols,
+                        "sample_rows": rows_compact,
+                    }
+                )
+            except Exception:
+                continue
+
+        if not samples:
+            return {
+                "summary": f"Đã nạp nguồn '{source_name}' nhưng chưa tìm thấy bảng dữ liệu có dòng nào.",
+                "keywords": source_name,
+                "suggested_questions": [],
+                "tables_analyzed": 0,
+                "memory": None,
+            }
+
+        # Fallback mô tả cục bộ nhanh nếu không có API key hoặc lỗi mạng
+        fallback_tables_desc = "; ".join(
+            f"{s['sheet_name']} ({s['row_count']} dòng, cột chính: {', '.join(s['columns'][:6])})" for s in samples[:5]
+        )
+        summary_text = f"Nguồn dữ liệu '{source_name}' gồm {len(samples)} bảng: {fallback_tables_desc}."
+        if user_note.strip():
+            summary_text = f"{user_note.strip()} — {summary_text}"
+        keywords = ", ".join(
+            dict.fromkeys([source_name, *[s["table_name"] for s in samples[:4]], *[c for s in samples[:2] for c in s["columns"][:3]]])
+        )[:220]
+        suggested_qs = [
+            f"Tổng quan dữ liệu trong bảng {samples[0]['sheet_name']} có gì nổi bật?",
+            f"Liệt kê 10 dòng dữ liệu đầu tiên của {source_name}",
+            f"Thống kê số lượng theo phân loại trong {samples[0]['sheet_name']}",
+        ]
+
+        settings = get_settings()
+        api_key = settings.get("api_key", "")
+        if api_key:
+            try:
+                client = self._get_client(api_key)
+                prompt = (
+                    f"Người dùng vừa nạp nguồn dữ liệu kho mới tên '{source_name}'"
+                    + (f" (Ghi chú người dùng: {user_note.strip()})" if user_note.strip() else "")
+                    + ".\nDưới đây là cấu trúc bảng và vài dòng mẫu thực tế:\n"
+                    + json.dumps(samples, ensure_ascii=False, default=str)[:7000]
+                    + "\n\nHãy trả về JSON thuần (KHÔNG bọc markdown ```) gồm đúng 3 trường:\n"
+                    '{"summary": "Tóm tắt 2-3 câu bằng tiếng Việt giải thích nguồn dữ liệu này là gì, mỗi bảng lưu thông tin gì, dùng để trả lời nghiệp vụ gì (kèm tên bảng SQLite)", '
+                    '"keywords": "6-10 từ khóa chính cách nhau dấu phẩy để AI nhận diện lại nguồn này", '
+                    '"suggested_questions": ["Câu hỏi mẫu 1 bằng tiếng Việt", "Câu hỏi mẫu 2", "Câu hỏi mẫu 3"]}'
+                )
+                resp = client.models.generate_content(
+                    model="gemini-3.5-flash-lite",
+                    contents=prompt,
+                    config=types.GenerateContentConfig(
+                        thinking_config=types.ThinkingConfig(thinking_level="minimal"),
+                        response_mime_type="application/json",
+                    ),
+                )
+                raw_txt = (resp.text or "").strip()
+                if raw_txt.startswith("```"):
+                    raw_txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw_txt, flags=re.DOTALL).strip()
+                parsed = json.loads(raw_txt)
+                if isinstance(parsed, dict):
+                    if parsed.get("summary"):
+                        summary_text = str(parsed["summary"]).strip()
+                    if parsed.get("keywords"):
+                        keywords = str(parsed["keywords"]).strip()
+                    if isinstance(parsed.get("suggested_questions"), list) and parsed["suggested_questions"]:
+                        suggested_qs = [str(q).strip() for q in parsed["suggested_questions"][:3] if str(q).strip()]
+            except Exception:
+                pass
+
+        mem_res = self.memory_engine.remember(
+            fact=f"[Nguồn: {source_name} | Bảng: {', '.join(s['table_name'] for s in samples[:6])}] {summary_text}",
+            category="Nguồn Data Mới",
+            keywords=keywords,
+            source_message=user_note.strip() or f"Nạp tự học: {source_name}",
+            push_async=True,
+        )
+        return {
+            "source_name": source_name,
+            "tables_analyzed": len(samples),
+            "tables": [{"table_name": s["table_name"], "sheet_name": s["sheet_name"], "row_count": s["row_count"]} for s in samples],
+            "summary": summary_text,
+            "keywords": keywords,
+            "suggested_questions": suggested_qs,
+            "memory": mem_res.get("record"),
+        }
 
     def reset_session(self, session_id: str) -> None:
         self.session_interactions.pop(session_id, None)
@@ -568,6 +711,8 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
   `SELECT ngay_du_kien, ncc, ma_vt, ten_vt, so_luong, sl_con_lai, dvt, du_an, trang_thai FROM v_ke_hoach_giao_hang WHERE sl_con_lai > 0 OR vn_norm(trang_thai) NOT LIKE '%xong%' ORDER BY ngay_du_kien DESC LIMIT 25`
 - **Mẫu 5 — Hệ số quy đổi sơn/keo**:
   `SELECT ma_vat_tu, dien_giai_vat_tu, sl_son_he_so_quy_doi, sl_keo_he_so_quy_doi FROM gs_tonghop_danhmuc WHERE vn_norm(dien_giai_vat_tu || ' ' || ma_vat_tu) LIKE '%edd1101%'`
+- **QUY TẮC NGÀY THÁNG KHI VIẾT SQL (BẮT BUỘC)**: Cột ngày trong các bảng Excel/Google Sheets (như `ngay_thang`, `ngay`) có thể lưu dạng `2026-12-04T00:00:00` hoặc `04/12/2026` — **KHÔNG BAO GIỜ** viết `WHERE ngay_thang = '2026-12-04'`, luôn dùng `WHERE ngay_thang LIKE '2026-12-04%' OR ngay_thang LIKE '%04/12%'`! Đối với câu hỏi tăng ca, luôn ưu tiên gọi `query_overtime`.
+- **TUYỆT ĐỐI KHÔNG HỨA HẸN CHỜ**: Không bao giờ kết thúc câu trả lời bằng *"Để mình kiểm tra lại... Bạn đợi mình chút!"* — hãy trả lời dứt khoát từ dữ liệu đã có.
 - **Ưu tiên tốc độ & chính xác**: Mọi câu hỏi về số liệu, thống kê, so sánh, kế hoạch, định mức, tồn kho, lịch sử đều truy vấn trực tiếp trên SQLite bằng `execute_readonly_sql` (với 3 View trên), `summarize_by_date`, `summarize_transactions`, `search_materials` hoặc `search_images_and_pdfs`. Chỉ gọi `run_sap_warehouse_query` khi người dùng yêu cầu rõ *"mở phần mềm SAP chạy trực tiếp"*.
 - {sap_status_line}
 - Khi trả về link hình ảnh hoặc PDF từ `gs_hinhanh_hinh_anh`, luôn định dạng thành liên kết Markdown bấm được dạng `[Tên ảnh](https://drive.google.com/...)`.
@@ -597,6 +742,31 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
 
     def _execute_tool_inner(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         args = args or {}
+        if name == "query_overtime":
+            def _to_int_ot(v: Any) -> int | None:
+                try:
+                    return int(v) if v not in (None, "", 0) else None
+                except (TypeError, ValueError):
+                    return None
+
+            res = self.data_engine.query_overtime(
+                date_iso=str(args.get("date_iso", "")).strip(),
+                staff_keyword=str(args.get("staff_keyword", "")).strip(),
+                month=_to_int_ot(args.get("month")),
+                year=_to_int_ot(args.get("year")),
+            )
+            return res, f"Tìm thấy {res.get('total_records', 0)} lượt tăng ca"
+
+        if name == "remember_warehouse_knowledge":
+            res = self.memory_engine.remember(
+                fact=str(args.get("fact", "")),
+                category=str(args.get("category", "")),
+                keywords=str(args.get("keywords", "")),
+                push_async=True,
+            )
+            rec = res.get("record") or {}
+            return res, f"Đã ghi nhớ [{rec.get('id', 'MEM')}] vào bộ nhớ & Sheet AI_TriThuc"
+
         if name == "summarize_inventory":
             kw = str(args.get("keyword", "")).strip()
             res = self.data_engine.summarize_inventory(keyword=kw)
@@ -920,7 +1090,50 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
             traces.append({"tool": "search_sop_documents", "label": TOOL_LABELS_VN["search_sop_documents"], "arguments": {"query": message}, "summary": f"⚡ {brief}"})
             blocks.append(f"[Tài liệu Quy trình SOP khớp nhất]:\n{self._dump_compact(res)}")
 
-        # 3. Hồ sơ nhân sự Phòng Kho
+        # 3. Lịch sử Tăng ca (Google Sheets lịch sử tăng ca + bảng chấm công tăng ca LAN) -> trích xuất tức thì < 5ms
+        if any(k in norm for k in ("tang ca", "lam them gio", "overtime")):
+            m_dmy_ot = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?\b", norm)
+            ot_date_iso = ""
+            ot_month: int | None = None
+            ot_year: int | None = None
+            if m_dmy_ot:
+                dd_o, mm_o = int(m_dmy_ot.group(1)), int(m_dmy_ot.group(2))
+                yy_o = int(m_dmy_ot.group(3)) if m_dmy_ot.group(3) else dt.date.today().year
+                if 1 <= mm_o <= 12 and 1 <= dd_o <= 31:
+                    ot_date_iso = f"{yy_o:04d}-{mm_o:02d}-{dd_o:02d}"
+            elif "hom qua" in norm:
+                ot_date_iso = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+            elif "hom nay" in norm:
+                ot_date_iso = dt.date.today().isoformat()
+            else:
+                m_mo = re.search(r"thang\s*(\d{1,2})(?:\s*(?:/|nam)\s*(20\d{2}))?", norm)
+                if m_mo and 1 <= int(m_mo.group(1)) <= 12:
+                    ot_month = int(m_mo.group(1))
+                    ot_year = int(m_mo.group(2)) if m_mo.group(2) else dt.date.today().year
+                elif "thang nay" in norm:
+                    ot_month, ot_year = dt.date.today().month, dt.date.today().year
+                elif "thang truoc" in norm:
+                    pm = dt.date.today().replace(day=1) - dt.timedelta(days=1)
+                    ot_month, ot_year = pm.month, pm.year
+
+            # Trích tên nhân viên nếu người dùng hỏi tăng ca của 1 cá nhân cụ thể
+            norm_ot_clean = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b", " ", norm)
+            norm_ot_clean = re.sub(
+                r"\b(tang ca|lam them gio|overtime|ly do|noi dung|ngay|hom nay|hom qua|thang\s*\d{1,2}|thang nay|thang truoc|nam|20\d{2}|co|nhung|ai|la|gi|va|bao nhieu|gio|cua|cho|minh|toi|xem|hoi|kiem tra|tra cuu|lich su|danh sach|cac|nguoi|phong kho|kho)\b",
+                " ",
+                norm_ot_clean,
+            )
+            ot_staff = re.sub(r"\s+", " ", norm_ot_clean).strip()
+            if len(ot_staff) < 2 or len(ot_staff.split()) > 4:
+                ot_staff = ""
+
+            ot_args = {"date_iso": ot_date_iso, "staff_keyword": ot_staff, "month": ot_month, "year": ot_year}
+            res_ot, brief_ot = self._execute_tool("query_overtime", ot_args)
+            if res_ot.get("total_records", 0) > 0:
+                traces.append({"tool": "query_overtime", "label": TOOL_LABELS_VN["query_overtime"], "arguments": ot_args, "summary": f"⚡ {brief_ot}"})
+                blocks.append(f"[Dữ liệu Lịch sử Tăng ca (liệt kê ĐẦY ĐỦ từng người, khung giờ, số giờ & nội dung/lý do tăng ca)]:\n{self._dump_compact(res_ot, max_list=40)}")
+
+        # 3b. Hồ sơ nhân sự Phòng Kho
         is_timesheet_calc = any(k in norm for k in ("tang ca", "cham cong", "bang cong", "nghi phep", "ca dem", "ngoai troi", "van tay", "handkey"))
         if not is_timesheet_calc and any(
             k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach")
@@ -1254,6 +1467,89 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
             }
             return
 
+        # 0) Kiểm tra xem người dùng có chủ động dạy / yêu cầu ghi nhớ tri thức kho không -> lưu tức thì & đồng bộ lên Sheet AI_TriThuc
+        explicit_fact = self.memory_engine.detect_explicit_remember(message)
+        if explicit_fact:
+            saved_res = self.memory_engine.remember(
+                fact=explicit_fact,
+                source_message=message,
+                push_async=False,
+            )
+            rec = saved_res.get("record") or {}
+            sync_info = saved_res.get("sheet_sync") or {}
+            sync_note = (
+                "Đã ghi trực tiếp lên tab **`AI_TriThuc`** trên Google Sheet!"
+                if sync_info.get("ok")
+                else "Đã lưu ngay vào bộ nhớ KhoAI *(cần dán hàm `doPost` trong `apps_script_memory_snippet.gs` vào Apps Script của Sheet để tự động ghi lên tab `AI_TriThuc`)*."
+            )
+            tr_mem = {
+                "tool": "remember_warehouse_knowledge",
+                "label": TOOL_LABELS_VN["remember_warehouse_knowledge"],
+                "arguments": {"fact": explicit_fact},
+                "summary": f"Đã lưu {rec.get('id', '')} ({rec.get('phan_loai', '')})",
+            }
+            yield {"type": "trace", "trace": tr_mem}
+            reply_txt = (
+                f"🧠 **Đã ghi nhớ kiến thức mới!**\n\n"
+                f"- **Mã ghi nhớ:** `{rec.get('id', '')}` ({rec.get('phan_loai', '')})\n"
+                f"- **Nội dung:** {rec.get('noi_dung', explicit_fact)}\n"
+                f"- **Từ khóa khớp nhanh:** `{rec.get('tu_khoa', '')}`\n"
+                f"- **Đồng bộ Google Sheet:** {sync_note}\n\n"
+                "Từ giờ mỗi khi bạn hoặc đồng nghiệp hỏi liên quan, tôi sẽ tự động áp dụng thông tin này."
+            )
+            yield {"type": "delta", "text": reply_txt}
+            self._remember_turn(session_id, message, reply_txt)
+            yield {
+                "type": "done",
+                "interaction_id": None,
+                "mode": "memory_saved",
+                "model": "khoai-memory",
+                "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                "suggested_followups": ["Xem các kiến thức KhoAI đã ghi nhớ"],
+            }
+            return
+
+        # 0a) Xem danh sách các kiến thức AI đã tự học & ghi nhớ
+        norm_check = strip_accents(message)
+        if any(k in norm_check for k in ("kien thuc da nho", "da ghi nho", "xem tri nho", "xem ghi nho", "ai_trithuc", "ai trithuc", "da hoc duoc gi")):
+            mems = self.memory_engine.list_memories(include_inactive=False)
+            if not mems:
+                txt = "🧠 Hiện chưa có kiến thức nào được ghi nhớ. Bạn chỉ cần nhắn **`Ghi nhớ: ...`** hoặc sửa thông tin trong lúc chat là tôi sẽ tự học và lưu vào tab **`AI_TriThuc`** ngay!"
+            else:
+                lines = [
+                    f"### 🧠 Kiến thức KhoAI đã tự học & ghi nhớ ({len(mems)} mục)",
+                    "| Mã | Phân loại | Nội dung ghi nhớ | Google Sheet |",
+                    "|---|---|---|---|",
+                ]
+                for m in mems:
+                    st = "✅ Đã lưu" if m.get("synced_to_sheet") else "⏳ Chờ đẩy"
+                    lines.append(f"| `{m.get('id','')}` | {m.get('phan_loai','')} | {m.get('noi_dung','')} | {st} |")
+                txt = "\n".join(lines)
+            yield {"type": "delta", "text": txt}
+            yield {
+                "type": "done",
+                "interaction_id": None,
+                "mode": "memory_list",
+                "model": "khoai-memory",
+                "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                "suggested_followups": [],
+            }
+            return
+
+        # 0b) Tự học ngầm nếu người dùng đang sửa sai AI hoặc bổ sung quy tắc kho trong lúc trò chuyện
+        auto_learned = self.memory_engine.auto_learn_from_message(message)
+        auto_learn_traces: list[dict[str, Any]] = []
+        if auto_learned and auto_learned.get("saved"):
+            rec = auto_learned["record"]
+            auto_learn_traces.append(
+                {
+                    "tool": "remember_warehouse_knowledge",
+                    "label": TOOL_LABELS_VN["remember_warehouse_knowledge"],
+                    "arguments": {"fact": rec.get("noi_dung", "")},
+                    "summary": f"Tự học {rec.get('id', '')} → Sheet AI_TriThuc",
+                }
+            )
+
         # 1) Bộ nhớ đệm: câu hỏi độc lập (đầu phiên) giống hệt đã hỏi trước đó trên cùng phiên bản dữ liệu → trả ngay
         norm_q = re.sub(r"\s+", " ", strip_accents(message)).strip(" ?.!")
         cache_key = (f"{model}|{norm_q}", self._data_version())
@@ -1297,11 +1593,28 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
         user_text = enriched_input if is_fast_direct else message
         system_instruction = self._build_system_instruction() if needs_tools else self._build_fast_direct_instruction()
 
+        # Tự động nạp các kiến thức đã học liên quan từ bộ nhớ / tab AI_TriThuc (< 1ms)
+        recalled_memories = self.memory_engine.recall(message, top_k=6)
+        if recalled_memories:
+            mem_lines = "\n".join(
+                f"- [{m.get('phan_loai', 'Ghi nhớ')}] {m.get('noi_dung', '')}" for m in recalled_memories
+            )
+            system_instruction += (
+                "\n\n### KIẾN THỨC & QUY TẮC KHO ĐÃ HỌC TỪ NGƯỜI DÙNG (tab AI_TriThuc — BẮT BUỘC ƯU TIÊN ÁP DỤNG):\n"
+                f"{mem_lines}\n"
+            )
+        if needs_tools:
+            system_instruction += (
+                "\n- Nếu người dùng dạy quy tắc mới, định nghĩa mã hoặc sửa thông tin sai, hãy gọi công cụ `remember_warehouse_knowledge` để ghi nhớ lâu dài vào Google Sheet `AI_TriThuc`.\n"
+            )
+
         candidate_models = [model]
         for fb_m in ("gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"):
             if fb_m not in candidate_models:
                 candidate_models.append(fb_m)
 
+        for tr in auto_learn_traces:
+            yield {"type": "trace", "trace": tr}
         for tr in prefetched_traces:
             yield {"type": "trace", "trace": tr}
 

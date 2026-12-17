@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import math
 import re
 import sqlite3
 import subprocess
@@ -60,6 +61,7 @@ DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
             "KeHoach_GiaoHang",
             "DanhMuc",
             "TheoDoi_CapPhat_Nhan",
+            "AI_TriThuc",
         ],
         "enabled": True,
     },
@@ -88,35 +90,53 @@ def _infer_sqlite_type(values: list[Any]) -> str:
     non_null = [v for v in values if v is not None and str(v).strip() != ""]
     if not non_null:
         return "TEXT"
-    is_int = True
-    is_float = True
+
     for v in non_null[:500]:
         if isinstance(v, bool):
             return "TEXT"
-        if isinstance(v, int):
-            continue
-        if isinstance(v, float):
-            if not v.is_integer():
-                is_int = False
-            continue
-        s = str(v).strip().replace(",", "")
-        # Không ép mã có số 0 đứng đầu (VD: 0903112456) thành số
-        if len(s) > 1 and s.startswith("0") and not s.startswith("0."):
+        s = str(v).strip()
+        # Không ép mã có số 0 đứng đầu (VD: 0903112456) thành số.
+        if isinstance(v, str) and re.fullmatch(r"[+-]?0\d+", s):
             return "TEXT"
-        try:
-            int(s)
-        except ValueError:
-            is_int = False
-            try:
-                float(s)
-            except ValueError:
-                is_float = False
-                break
-    if is_int:
+
+    parsed = [_parse_numeric_value(v) for v in non_null[:500]]
+    if any(v is None for v in parsed):
+        return "TEXT"
+    if all(isinstance(v, int) for v in parsed):
         return "INTEGER"
-    if is_float:
-        return "REAL"
-    return "TEXT"
+    return "REAL"
+
+
+def _parse_numeric_value(value: Any) -> int | float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+
+    normalized = str(value).strip().replace(" ", "").replace("\u00a0", "")
+    if not normalized:
+        return None
+
+    if "," in normalized and "." in normalized:
+        decimal_separator = "," if normalized.rfind(",") > normalized.rfind(".") else "."
+        grouping_separator = "." if decimal_separator == "," else ","
+        normalized = normalized.replace(grouping_separator, "")
+        normalized = normalized.replace(decimal_separator, ".")
+    elif "," in normalized:
+        if re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:[eE][+-]?\d+)?", normalized):
+            normalized = normalized.replace(",", "")
+        else:
+            normalized = normalized.replace(",", ".")
+
+    try:
+        number = float(normalized)
+    except ValueError:
+        return None
+    if not math.isfinite(number):
+        return None
+    return int(number) if number.is_integer() else number
 
 
 def _convert_value(val: Any, col_type: str) -> Any:
@@ -130,18 +150,10 @@ def _convert_value(val: Any, col_type: str) -> Any:
     s = str(val).strip()
     if s == "":
         return None
-    if col_type == "INTEGER":
-        try:
-            f_val = float(s.replace(",", ""))
-            return int(f_val) if f_val.is_integer() else f_val
-        except ValueError:
-            return s
-    if col_type == "REAL":
-        try:
-            f_val = float(s.replace(",", ""))
-            return int(f_val) if f_val.is_integer() else f_val
-        except ValueError:
-            return s
+    if col_type in {"INTEGER", "REAL"}:
+        number = _parse_numeric_value(val)
+        if number is not None:
+            return number
     return s
 
 
@@ -333,9 +345,12 @@ def extract_google_sheet_id(url_or_id: str) -> str | None:
     s = url_or_id.strip()
     if not s:
         return None
-    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", s)
+    m = re.search(r"/(?:spreadsheets|file)/d/([a-zA-Z0-9-_]+)", s)
     if m:
         return m.group(1)
+    m2 = re.search(r"[?&]id=([a-zA-Z0-9-_]{20,})", s)
+    if m2:
+        return m2.group(1)
     if re.fullmatch(r"[a-zA-Z0-9-_]{20,}", s):
         return s
     return None
@@ -1405,27 +1420,53 @@ class WarehouseDataEngine:
                 "error": f"Web App sync error: {type(exc).__name__}: {exc}",
             }
 
+    @staticmethod
+    async def _fetch_gsheet_xlsx_bytes(client: httpx.AsyncClient, sheet_id: str) -> tuple[bytes | None, int, str]:
+        """Tải .xlsx cho cả Google Sheets gốc (/export?format=xlsx) lẫn file Excel (.xlsx) tải lên Drive mở bằng Google Sheets (uc?export=download)."""
+        export_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
+        resp = await client.get(export_url)
+        if resp.status_code == 200 and resp.content.startswith(b"PK\x03\x04"):
+            return resp.content, 200, ""
+
+        # Nếu Google trả HTTP 400 (thường là file .xlsx gốc tải lên Google Drive chứ không phải Google Sheet thuần) -> tải trực tiếp qua Drive uc?export=download
+        drive_url = f"https://drive.google.com/uc?export=download&id={sheet_id}"
+        resp2 = await client.get(drive_url)
+        if resp2.status_code == 200 and resp2.content.startswith(b"PK\x03\x04"):
+            return resp2.content, 200, ""
+
+        # Một số file lớn trên Drive cần thêm confirm=t
+        if resp2.status_code == 200 and b"confirm=" in resp2.content[:4000]:
+            resp3 = await client.get(f"https://drive.usercontent.google.com/download?id={sheet_id}&export=download&confirm=t")
+            if resp3.status_code == 200 and resp3.content.startswith(b"PK\x03\x04"):
+                return resp3.content, 200, ""
+
+        if resp.status_code == 200 and not resp.content.startswith(b"PK\x03\x04"):
+            return None, 401, "Google Sheets đang ở chế độ Riêng tư (yêu cầu đăng nhập). Vui lòng mở nút 'Chia sẻ' -> chọn 'Bất kỳ ai có đường liên kết (Người xem)'."
+        return None, resp.status_code, (
+            f"Không thể tải Google Sheets (Mã HTTP {resp.status_code}). "
+            "Hãy kiểm tra quyền chia sẻ 'Bất kỳ ai có đường liên kết đều có thể xem' (nếu là file Excel tải lên Drive, thử lưu thành Google Trang tính hoặc tải trực tiếp file .xlsx lên ô bên phải)."
+        )
+
     async def _download_single_gsheet(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
         if item.get("webapp_url"):
             return await self._download_via_webapp(client, item)
         sid = item["sheet_id"]
-        export_url = f"https://docs.google.com/spreadsheets/d/{sid}/export?format=xlsx"
         target_file = GSHEETS_DIR / item["filename"]
         try:
-            resp = await client.get(export_url)
-            if resp.status_code != 200 or not resp.content.startswith(b"PK\x03\x04"):
+            content, status_code, err_msg = await self._fetch_gsheet_xlsx_bytes(client, sid)
+            if not content:
                 return {
                     "sheet_id": sid,
                     "label": item.get("label", sid),
                     "updated": False,
                     "cached_available": target_file.exists(),
-                    "error": f"HTTP {resp.status_code} hoặc chưa mở quyền xem qua link",
+                    "error": err_msg or f"HTTP {status_code} hoặc chưa mở quyền xem qua link",
                 }
-            new_hash = hashlib.sha256(resp.content).hexdigest()
+            new_hash = hashlib.sha256(content).hexdigest()
             old_hash = hashlib.sha256(target_file.read_bytes()).hexdigest() if target_file.exists() else ""
             if new_hash != old_hash:
-                target_file.write_bytes(resp.content)
-                return {"sheet_id": sid, "label": item.get("label", sid), "updated": True, "size_kb": round(len(resp.content) / 1024, 1)}
+                target_file.write_bytes(content)
+                return {"sheet_id": sid, "label": item.get("label", sid), "updated": True, "size_kb": round(len(content) / 1024, 1)}
             return {"sheet_id": sid, "label": item.get("label", sid), "updated": False, "unchanged": True}
         except Exception as exc:
             return {
@@ -1475,18 +1516,11 @@ class WarehouseDataEngine:
         if not sheet_id:
             raise ValueError("Đường dẫn hoặc ID Google Sheets không hợp lệ. Vui lòng dán link dạng https://docs.google.com/spreadsheets/d/...")
 
-        export_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
-        async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
-            resp = await client.get(export_url)
+        async with httpx.AsyncClient(follow_redirects=True, timeout=40.0) as client:
+            content, _code, err_msg = await self._fetch_gsheet_xlsx_bytes(client, sheet_id)
 
-        if resp.status_code != 200:
-            raise RuntimeError(
-                f"Không thể tải Google Sheets (Mã HTTP {resp.status_code}). Hãy kiểm tra quyền chia sẻ 'Bất kỳ ai có đường liên kết đều có thể xem'."
-            )
-        if not resp.content.startswith(b"PK\x03\x04"):
-            raise RuntimeError(
-                "Google Sheets đang ở chế độ Riêng tư (yêu cầu đăng nhập). Vui lòng mở nút 'Chia sẻ' trên Google Sheets -> chọn 'Bất kỳ ai có đường liên kết (Người xem)'."
-            )
+        if not content:
+            raise RuntimeError(err_msg)
 
         ensure_directories()
         items = self.get_google_sheets_config()
@@ -1515,7 +1549,7 @@ class WarehouseDataEngine:
             }
             items.append(existing)
 
-        (GSHEETS_DIR / target_name).write_bytes(resp.content)
+        (GSHEETS_DIR / target_name).write_bytes(content)
         self.save_google_sheets_config(items)
         ingest_info = self.ingest_google_sheets_cache(force=True)
         self.last_google_sync_status = {
@@ -1566,7 +1600,6 @@ class WarehouseDataEngine:
             return result
         finally:
             conn.close()
-
     def list_excel_files(self) -> list[dict[str, Any]]:
         ensure_directories()
         catalog = self.get_catalog()
@@ -1654,7 +1687,6 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
     def _has_table(self, conn: sqlite3.Connection, table_name: str) -> bool:
         row = conn.execute(
             "SELECT 1 FROM _catalog_tables WHERE table_name = ?", (table_name,)
@@ -1813,7 +1845,6 @@ class WarehouseDataEngine:
             return summary
         finally:
             conn.close()
-
     # -------------------- CÔNG CỤ TRUY VẤN CHO AI AGENT --------------------
 
     def _search_across_target_tables(
@@ -1930,7 +1961,6 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
     def query_slips(
         self,
         slip_code: str = "",
@@ -2029,7 +2059,6 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
     def get_slip_details(self, slip_code_or_material: str) -> dict[str, Any]:
         """Truy xuất thông tin chi tiết của 1 phiếu kho cụ thể (VD: 4900129627, 1800007596, SL-000001) HOẶC lịch sử các phiếu chứa 1 mã/tên vật tư."""
         conn = self._connect(readonly=True)
@@ -2083,7 +2112,6 @@ class WarehouseDataEngine:
             return result
         finally:
             conn.close()
-
     # (bảng giao dịch, cột ngày, cột số lượng, cột đơn vị, cột mã, cột tên, nhãn kho)
     TX_TABLE_SPECS: tuple[tuple[str, str, str, str, str, str, str], ...] = (
         ("gs_thep_thep", "posting_date", "quantity", "base_unit_of_measure", "material", "material_description", "Kho Thép"),
@@ -2181,7 +2209,6 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
     def summarize_by_period(self, date_from: str, date_to: str, keyword: str = "") -> dict[str, Any]:
         """Xu hướng / tổng hợp nhập-xuất trong 1 kỳ (YYYY-MM-DD..YYYY-MM-DD) trên CẢ 3 KHO:
         tổng theo ĐVT, chia theo tuần, top vật tư nhập/xuất từng kho và so sánh với kỳ trước cùng độ dài."""
@@ -2263,7 +2290,6 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
     def summarize_by_date(self, date_iso: str, keyword: str = "") -> dict[str, Any]:
         """Tổng hợp CHÍNH XÁC toàn bộ giao dịch NHẬP / XUẤT trong 1 ngày (YYYY-MM-DD) trên tất cả các kho."""
         conn = self._connect(readonly=True)
@@ -2378,7 +2404,6 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
     def summarize_transactions(
         self,
         material_keyword: str,
@@ -2530,7 +2555,19 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
+    def get_sheet_memory_rows(self) -> list[dict[str, Any]]:
+        """Đọc toàn bộ dòng kiến thức từ tab AI_TriThuc đã đồng bộ về SQLite để hợp nhất 2 chiều."""
+        if not self.db_path.exists():
+            return []
+        conn = self._connect(readonly=True)
+        try:
+            if not self._has_table(conn, "gs_tonghop_ai_trithuc"):
+                return []
+            return [dict(r) for r in conn.execute('SELECT * FROM "gs_tonghop_ai_trithuc" LIMIT 500').fetchall()]
+        except Exception:
+            return []
+        finally:
+            conn.close()
     def search_images_and_pdfs(self, keyword: str = "", limit: int = 25) -> dict[str, Any]:
         """Tra cứu link Google Drive của Hình ảnh hiện trạng & Chứng từ PDF từ Google Sheets 'Hình ảnh - PDF'."""
         conn = self._connect(readonly=True)
@@ -2543,7 +2580,6 @@ class WarehouseDataEngine:
             return self._search_across_target_tables(conn, img_tables, tokens, limit_per_table=min(max(5, limit), 40))
         finally:
             conn.close()
-
     def search_staff(
         self,
         keyword: str = "",
@@ -2645,7 +2681,6 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
     def fuzzy_search_all_sheets(self, query: str, limit_per_sheet: int = 10) -> dict[str, Any]:
         """Tìm kiếm không dấu trên TẤT CẢ các Sheet Excel/Google Sheets đã nạp (hỗ trợ cả file tùy chỉnh bất kỳ)."""
         catalog = self.get_catalog()
@@ -2687,7 +2722,6 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
-
     def save_sap_result_table(self, tcode: str, columns: list[str], rows: list[dict[str, Any]]) -> str | None:
         """Lưu kết quả vừa trích xuất từ SAP GUI thành bảng SQLite sap_<tcode> để AI và người dùng lọc/tính toán tức thì."""
         if not columns or not rows:
@@ -2808,6 +2842,137 @@ class WarehouseDataEngine:
                 "sql": cleaned,
                 "error": str(exc),
                 "hint": "Hãy kiểm tra lại tên bảng và tên cột thông qua công cụ list_data_sheets_and_schema. Có thể dùng hàm vn_norm(cot) để so sánh tiếng Việt không dấu.",
+            }
+        finally:
+            conn.close()
+
+    def query_overtime(
+        self,
+        date_iso: str = "",
+        staff_keyword: str = "",
+        month: int | None = None,
+        year: int | None = None,
+        limit: int = 80,
+    ) -> dict[str, Any]:
+        """Tra cứu nhanh & chính xác lịch sử tăng ca (người tăng ca, khung giờ, số giờ, lý do/nội dung) trên tất cả các bảng tăng ca (Google Sheets & LAN)."""
+        catalog = self.get_catalog()
+        # Ưu tiên các bảng chi tiết có lý do/nội dung (nhap_lieu, lich_su) trước, sau đó mới tới bảng ma trận chấm công LAN
+        ot_tables = [
+            t for t in catalog
+            if ("tang_ca" in t["table_name"] or "overtime" in t["table_name"])
+            and not t["table_name"].endswith(("van_tay", "data_kho", "phieu_dktc"))
+        ]
+        ot_tables.sort(
+            key=lambda t: (
+                0 if "nhap_lieu" in t["table_name"] else (1 if "lich_su" in t["table_name"] else 2),
+                t["table_name"],
+            )
+        )
+
+        # Xây dựng tập mẫu ngày linh hoạt: '2026-12-04', '04/12/2026', '4/12/2026', '04/12', '4/12'
+        date_patterns: list[str] = []
+        matrix_date_col = ""
+        if date_iso:
+            m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", date_iso.strip())
+            if m:
+                yy, mm, dd = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                date_patterns = [
+                    f"{yy:04d}-{mm:02d}-{dd:02d}%",
+                    f"{dd:02d}/{mm:02d}/{yy:04d}%",
+                    f"{dd}/{mm}/{yy:04d}%",
+                    f"{dd:02d}/{mm:02d}",
+                ]
+                matrix_date_col = f"ngay_{yy:04d}_{mm:02d}_{dd:02d}"
+        elif month:
+            yy = year or dt.date.today().year
+            date_patterns = [
+                f"{yy:04d}-{month:02d}-%",
+                f"%/{month:02d}/{yy:04d}%",
+                f"%/{month}/{yy:04d}%",
+            ]
+
+        staff_norm = strip_accents(staff_keyword).strip() if staff_keyword else ""
+        conn = self._connect(readonly=True)
+        sources_matched: list[dict[str, Any]] = []
+        total_records = 0
+        try:
+            for t in ot_tables:
+                tname = t["table_name"]
+                col_names = [c["name"] for c in t["columns"]]
+                # Dạng 1: Bảng dòng chi tiết (có cột ngày như ngay_thang, ngay)
+                date_col = next((c for c in col_names if c in ("ngay_thang", "ngay", "ngay_tang_ca", "date")), "")
+                if date_col:
+                    where_parts: list[str] = []
+                    params: list[Any] = []
+                    # Bỏ các dòng trống không có tên nhân viên
+                    name_col = next((c for c in col_names if any(k in c for k in ("ho_va_ten", "ho_ten", "ten_nhan_vien", "ten"))), "")
+                    if name_col:
+                        where_parts.append(f'"{name_col}" IS NOT NULL AND TRIM(CAST("{name_col}" AS TEXT)) != ""')
+                    if date_patterns:
+                        dp_sql = " OR ".join(f'CAST("{date_col}" AS TEXT) LIKE ?' for _ in date_patterns)
+                        where_parts.append(f"({dp_sql})")
+                        params.extend(date_patterns)
+                    if staff_norm:
+                        where_parts.append('"_search_norm" LIKE ?')
+                        params.append(f"%{staff_norm}%")
+                    where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+                    sql = f'SELECT * FROM "{tname}" {where_sql} ORDER BY _row_id DESC LIMIT ?'
+                    params.append(limit)
+                    rows = [
+                        {k: v for k, v in dict(r).items() if k not in ("_row_id", "_search_norm") and v not in (None, "")}
+                        for r in conn.execute(sql, params).fetchall()
+                    ]
+                    if rows:
+                        total_records += len(rows)
+                        sources_matched.append({
+                            "table": tname,
+                            "sheet": t["sheet_name"],
+                            "matched_count": len(rows),
+                            "rows": rows,
+                        })
+                # Dạng 2: Bảng ma trận chấm công LAN / bảng công (chỉ lấy cột tăng ca `_tc` hoặc cột ngày của bảng `tang_ca`, KHÔNG lấy cột `_hc` hành chính)
+                elif matrix_date_col:
+                    mcol = next(
+                        (
+                            c for c in col_names
+                            if c == f"{matrix_date_col}_tc"
+                            or (c == matrix_date_col and "bang_cong" not in tname)
+                        ),
+                        "",
+                    )
+                    if not mcol:
+                        continue
+                    name_col = next((c for c in col_names if "ho_ten" in c or "ten" in c), "")
+                    msnv_col = next((c for c in col_names if "ma_so" in c or "msnv" in c), "")
+                    sel_cols = [c for c in (msnv_col, name_col, "chuc_danh_in_hoa", mcol, "tong_tang_ca") if c and c in col_names]
+                    sel_sql = ", ".join(f'"{c}"' for c in sel_cols)
+                    where_parts = [f'"{mcol}" IS NOT NULL AND CAST("{mcol}" AS REAL) > 0']
+                    params = []
+                    if staff_norm:
+                        where_parts.append('"_search_norm" LIKE ?')
+                        params.append(f"%{staff_norm}%")
+                    rows = [
+                        dict(r)
+                        for r in conn.execute(
+                            f'SELECT {sel_sql} FROM "{tname}" WHERE {" AND ".join(where_parts)} LIMIT ?',
+                            params + [limit],
+                        ).fetchall()
+                    ]
+                    if rows:
+                        total_records += len(rows)
+                        sources_matched.append({
+                            "table": tname,
+                            "sheet": t["sheet_name"],
+                            "matched_count": len(rows),
+                            "rows": rows,
+                        })
+            return {
+                "date_iso": date_iso,
+                "staff_keyword": staff_keyword,
+                "month": month,
+                "year": year,
+                "total_records": total_records,
+                "sources": sources_matched,
             }
         finally:
             conn.close()

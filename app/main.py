@@ -16,6 +16,7 @@ from app.ai_agent import WarehouseAIAgent
 from app.config import BASE_DIR, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, update_settings
 from app.data_engine import WarehouseDataEngine
 from app.lan_publisher import get_host_lan_ip, publish_lan_server_info
+from app.memory_engine import WarehouseMemoryEngine
 from app.sap_connector import SapGuiConnector, load_sap_config, save_sap_config
 from app.seed_sample_data import ensure_sample_data, generate_sample_excel, generate_sample_sops
 from app.sop_engine import SopKnowledgeEngine
@@ -25,7 +26,13 @@ STATIC_DIR = BASE_DIR / "static"
 data_engine = WarehouseDataEngine()
 sop_engine = SopKnowledgeEngine()
 sap_connector = SapGuiConnector()
-ai_agent = WarehouseAIAgent(data_engine=data_engine, sop_engine=sop_engine, sap_connector=sap_connector)
+memory_engine = WarehouseMemoryEngine()
+ai_agent = WarehouseAIAgent(
+    data_engine=data_engine,
+    sop_engine=sop_engine,
+    sap_connector=sap_connector,
+    memory_engine=memory_engine,
+)
 
 _bg_sync_task: asyncio.Task | None = None
 
@@ -70,6 +77,8 @@ async def _periodic_google_sheet_sync() -> None:
             if minutes > 0 and (ticks * 4) % max(60, minutes * 60) < 32:
                 try:
                     await data_engine.sync_all_google_sheets(force_reload=False)
+                    memory_engine.sync_from_sheet_rows(data_engine.get_sheet_memory_rows())
+                    await asyncio.to_thread(memory_engine.push_pending_to_sheet)
                 except Exception:
                     pass
 
@@ -80,12 +89,14 @@ async def lifespan(app: FastAPI):
     ensure_sample_data()
     data_engine.reload_all_files()
     data_engine.ingest_google_sheets_cache(force=False)
+    memory_engine.sync_from_sheet_rows(data_engine.get_sheet_memory_rows())
     sop_engine.reload()
     # Xuất địa chỉ LAN Server & bộ mở nhanh ra 04-KHO\KhoAI + đồng bộ LAN & 5 Google Sheets bất đồng bộ
     asyncio.create_task(asyncio.to_thread(publish_lan_server_info, 8000))
     asyncio.create_task(asyncio.to_thread(ai_agent.warm_up))
     asyncio.create_task(asyncio.to_thread(data_engine.sync_lan_folders, False))
     asyncio.create_task(data_engine.sync_all_google_sheets(False))
+    asyncio.create_task(asyncio.to_thread(memory_engine.push_pending_to_sheet))
     _bg_sync_task = asyncio.create_task(_periodic_google_sheet_sync())
     try:
         yield
@@ -185,7 +196,126 @@ class LanFolderRemoveRequest(BaseModel):
     path: str
 
 
+class MemoryCreateRequest(BaseModel):
+    fact: str
+    category: str = ""
+    keywords: str = ""
+
+
+class LearnGoogleSheetRequest(BaseModel):
+    sheet_url: str
+    label: str = ""
+    note: str = ""
+
+
 # -------------------- ENDPOINTS --------------------
+
+
+@app.get("/api/memory")
+def list_memory_endpoint() -> dict[str, Any]:
+    return {"memories": memory_engine.list_memories(include_inactive=False)}
+
+
+@app.post("/api/memory")
+def create_memory_endpoint(req: MemoryCreateRequest) -> dict[str, Any]:
+    if not req.fact.strip():
+        raise HTTPException(status_code=400, detail="Nội dung ghi nhớ không được để trống.")
+    return memory_engine.remember(fact=req.fact, category=req.category, keywords=req.keywords, push_async=False)
+
+
+@app.delete("/api/memory/{mem_id}")
+def delete_memory_endpoint(mem_id: str) -> dict[str, Any]:
+    return memory_engine.delete_memory(mem_id)
+
+
+@app.post("/api/memory/sync")
+def sync_memory_endpoint() -> dict[str, Any]:
+    pulled = memory_engine.sync_from_sheet_rows(data_engine.get_sheet_memory_rows())
+    pushed = memory_engine.push_pending_to_sheet()
+    return {"pulled_from_sheet": pulled, "pushed_to_sheet": pushed}
+
+
+@app.post("/api/learn/google-sheet")
+async def learn_google_sheet_endpoint(req: LearnGoogleSheetRequest) -> dict[str, Any]:
+    """Quăng 1 link Google Sheet bất kỳ vào -> tự lưu trữ, nạp SQLite, AI tự đọc & hiểu nội dung rồi ghi nhớ vào AI_TriThuc."""
+    try:
+        res = await data_engine.sync_from_google_sheet(req.sheet_url, label=req.label)
+        slug_label = res.get("label") or req.label or res.get("sheet_id", "")[:10]
+        src_marker = f"Google Sheets: {slug_label}"
+        matched_tables = [t["table_name"] for t in data_engine.get_catalog() if t["source_file"] == src_marker]
+        analysis = await asyncio.to_thread(
+            ai_agent.analyze_and_learn_tables,
+            slug_label,
+            matched_tables,
+            req.note,
+        )
+        return {
+            "message": f"Đã nạp & tự học thành công Google Sheet '{slug_label}' ({len(matched_tables)} bảng)!",
+            "sync": res,
+            "analysis": analysis,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Lỗi nạp tự học Google Sheet: {exc}") from exc
+
+
+@app.post("/api/learn/upload-file")
+async def learn_upload_file_endpoint(
+    file: UploadFile = File(...),
+    note: str = Form(default=""),
+) -> dict[str, Any]:
+    """Thả bất kỳ file Excel (.xlsx/.csv) hoặc tài liệu (.docx/.md/.txt) -> tự lưu trữ & AI tự hiểu nội dung."""
+    ensure_directories()
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Không xác định được tên file tải lên.")
+    safe_name = Path(file.filename).name
+    ext = Path(safe_name).suffix.lower()
+    content = await file.read()
+
+    if ext in {".xlsx", ".csv"}:
+        target = EXCEL_DIR / safe_name
+        target.write_bytes(content)
+        data_engine.reload_all_files()
+        matched_tables = [t["table_name"] for t in data_engine.get_catalog() if t["source_file"] == safe_name]
+        analysis = await asyncio.to_thread(
+            ai_agent.analyze_and_learn_tables,
+            safe_name,
+            matched_tables,
+            note,
+        )
+        return {
+            "message": f"Đã lưu trữ & AI tự học xong file '{safe_name}' ({len(matched_tables)} bảng)!",
+            "filename": safe_name,
+            "analysis": analysis,
+        }
+
+    if ext in {".docx", ".md", ".txt"}:
+        target = SOP_DIR / safe_name
+        target.write_bytes(content)
+        sop_engine.reload()
+        doc_info = sop_engine.get_document_content(safe_name)
+        snippet = (doc_info.get("content") or "")[:600].replace("\n", " ")
+        fact = f"[Tài liệu quy trình: {safe_name}] {doc_info.get('title', safe_name)} — {note.strip() or snippet[:220]}"
+        mem = memory_engine.remember(fact=fact, category="Quy tắc kho", source_message=f"Tải tài liệu {safe_name}", push_async=True)
+        return {
+            "message": f"Đã nạp tài liệu '{safe_name}' vào Kho Quy trình & AI đã ghi nhớ!",
+            "filename": safe_name,
+            "analysis": {
+                "source_name": safe_name,
+                "tables_analyzed": 1,
+                "summary": fact,
+                "suggested_questions": [f"Tóm tắt nội dung chính trong tài liệu {safe_name}"],
+                "memory": mem.get("record"),
+            },
+        }
+
+    raise HTTPException(
+        status_code=400,
+        detail="Hỗ trợ file Excel (.xlsx, .csv) và tài liệu (.docx, .md, .txt).",
+    )
 
 
 @app.get("/api/health")
@@ -449,13 +579,27 @@ def remove_google_sheet_endpoint(req: GoogleSheetRemoveRequest) -> dict[str, Any
 @app.post("/api/data/sync-google-sheet")
 async def sync_google_sheet_endpoint(req: GoogleSheetSyncRequest) -> dict[str, Any]:
     try:
+        before_tables = {t["table_name"] for t in data_engine.get_catalog()}
         res = await data_engine.sync_from_google_sheet(req.sheet_url, label=req.label)
         update_settings(
             google_sheet_url=req.sheet_url,
             auto_sync_minutes=req.auto_sync_minutes,
         )
+        after_tables = [t["table_name"] for t in data_engine.get_catalog()]
+        new_tables = [tn for tn in after_tables if tn not in before_tables]
+        if not new_tables and res.get("prefix"):
+            new_tables = [tn for tn in after_tables if tn.startswith(res["prefix"])]
+        if new_tables:
+            asyncio.create_task(
+                asyncio.to_thread(
+                    ai_agent.analyze_and_learn_tables,
+                    res.get("label") or req.label or "Google Sheet mới",
+                    new_tables,
+                    "",
+                )
+            )
         return {
-            "message": f"Đã liên kết & đồng bộ Google Sheets '{res.get('label', '')}' thành công!",
+            "message": f"Đã liên kết & đồng bộ Google Sheets '{res.get('label', '')}' thành công! AI đang tự học cấu trúc bảng mới.",
             **res,
         }
     except ValueError as exc:
@@ -651,9 +795,22 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+@app.middleware("http")
+async def _no_cache_ui_assets(request: Request, call_next):
+    response = await call_next(request)
+    p = request.url.path
+    if p == "/" or p.endswith((".html", ".js", ".css")):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
+
+
 @app.get("/")
 def serve_index():
     index_file = STATIC_DIR / "index.html"
     if not index_file.exists():
         return {"message": "Warehouse AI Chatbot API is running."}
-    return FileResponse(str(index_file))
+    return FileResponse(
+        str(index_file),
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate, max-age=0"},
+    )
