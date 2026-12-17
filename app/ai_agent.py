@@ -716,7 +716,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
    - `gs_camly_he_so_quy_doi`: hệ số quy đổi sơn/keo; `gs_camly_ds_du_an`: trạng thái các dự án.
    - `gs_tandung_thep_tan_dung`, `gs_tandung_lich_su_thep`: Kho Thép Tận Dụng.
    - `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`: link hình ảnh & chứng từ PDF.
-   - `lan_nhan_su_phong_kho`: Hồ sơ 24 nhân sự chính thức PHÒNG KHO.
+   - `lan_nhan_su_phong_kho`: Hồ sơ 24 nhân sự chính thức PHÒNG KHO. Dữ liệu **đi làm / chấm công / ngày công** luôn lấy từ tab **`BC CONG NHAN`** (`lan_bc_t12_bc_cong_nhan`, `lan_bc_t11_bc_cong_nhan`) hoặc **`gs_tangca_bang_cong`** — TUYỆT ĐỐI KHÔNG lấy từ `NHAP CONG`.
 
 ### CẨM NANG NGHIỆP VỤ & MẪU SQL CHUẨN (DÙNG `vn_norm(...)` ĐỂ TÌM KHÔNG DẤU):
 - **Từ điển viết tắt (lưu ý: mã màu nằm ở cột `batch`, KHÔNG nằm ở `ten_vt`!)**: `WHI`=Trắng, `ORA`=Cam, `YEL`=Vàng, `BLU`/`XANHDUONG`=Xanh dương, `GRN`=Xanh lá (VD tìm nón cam: `WHERE vn_norm(ten_vt) LIKE '%non%' AND (vn_norm(batch) LIKE '%ora%' OR vn_norm(batch) LIKE '%cam%')`); `UU`=tồn khả dụng xuất được ngay; `Blocked`=tồn bị khóa; `1 tấn = 1.000 kg`; `Z93`=chuyển tồn giữa 2 dự án.

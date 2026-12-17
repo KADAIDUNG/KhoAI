@@ -921,7 +921,7 @@ class WarehouseDataEngine:
                 for fp, f_mode in target_entries:
                     try:
                         if fp.suffix.lower() == ".xlsx":
-                            s_list = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "VAN TAY"})
+                            s_list = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "VAN TAY", "NHAP CONG"})
                         else:
                             s_list = self._read_csv(fp)
                         preloaded_files.append((fp, f_mode, s_list))
@@ -1085,7 +1085,7 @@ class WarehouseDataEngine:
                 }
                 now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 file_tag = self._short_lan_file_tag(fp) + "_od"
-                sheets_data = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "VAN TAY"})
+                sheets_data = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "VAN TAY", "NHAP CONG"})
                 loaded: list[str] = []
                 for sname, rows in sheets_data:
                     meta = self._ingest_sheet_into_cursor(
