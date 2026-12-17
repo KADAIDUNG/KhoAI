@@ -1200,6 +1200,61 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             traces.append({"tool": "search_staff", "label": TOOL_LABELS_VN["search_staff"], "arguments": {"status": status_f}, "summary": f"⚡ {brief}"})
             blocks.append(f"[Hồ sơ Nhân sự PHÒNG KHO]:\n{self._dump_compact(res, max_list=30)}")
 
+        # 3c. Tra cứu Cấp mới / Cấp đổi / Cấp thâm niên (Kho VTP - cột Reason for Movement: 1=Cấp mới, 2=Cấp đổi, 3=Cấp thâm niên)
+        alloc_map = {
+            "cap moi": "Cấp mới",
+            "cap doi": "Cấp đổi",
+            "cap tham nien": "Cấp thâm niên",
+        }
+        matched_allocs = [lbl for k_a, lbl in alloc_map.items() if k_a in norm]
+        if matched_allocs or "reason for movement" in norm:
+            kw_alloc = re.sub(
+                r"\b(giao dich|phieu|xuat|nhap|kho|vtp|mb51|cap moi|cap doi|cap tham nien|reason for movement|cua|cac|nhung|co|bao nhieu|luot|thong ke|danh sach|tra cuu|kiem tra|cho|toi|minh|xem|tong|so luong|di|nhe|nha|thang\s*\d{1,2}|nam|20\d{2})\b",
+                " ",
+                norm,
+            )
+            kw_alloc = re.sub(r"\s+", " ", kw_alloc).strip()
+            where_a = ["kho = 'Kho VTP'", "is_main = 1"]
+            if matched_allocs:
+                in_vals = ", ".join(f"'{v}'" for v in matched_allocs)
+                where_a.append(f"loai_cap_phat IN ({in_vals})")
+            else:
+                where_a.append("loai_cap_phat != ''")
+            if kw_alloc:
+                for tok_a in kw_alloc.split()[:4]:
+                    tok_safe = tok_a.replace("'", "''")
+                    where_a.append(f"_search_norm LIKE '%{tok_safe}%'")
+            m_mo_a = re.search(r"thang\s*(\d{1,2})", norm)
+            m_yr_a = re.search(r"\b(202\d)\b", norm)
+            if m_mo_a:
+                mm_a = int(m_mo_a.group(1))
+                yy_a = int(m_yr_a.group(1)) if m_yr_a else dt.date.today().year
+                where_a.append(f"ngay LIKE '{yy_a:04d}-{mm_a:02d}%'")
+            elif m_yr_a:
+                where_a.append(f"ngay LIKE '{int(m_yr_a.group(1)):04d}%'")
+            w_sql = " AND ".join(where_a)
+            sum_res = self.data_engine.execute_readonly_sql(
+                f"SELECT loai_cap_phat, ma_vt, ten_vt, batch, dvt, COUNT(*) AS so_luot, ROUND(SUM(ABS(so_luong)), 2) AS tong_sl "
+                f"FROM v_giao_dich WHERE {w_sql} GROUP BY loai_cap_phat, ma_vt, ten_vt, batch, dvt ORDER BY tong_sl DESC LIMIT 25"
+            )
+            det_res = self.data_engine.execute_readonly_sql(
+                f"SELECT ngay, loai_cap_phat, ma_vt, ten_vt, batch, ABS(so_luong) AS so_luong, dvt, du_an, dien_giai "
+                f"FROM v_giao_dich WHERE {w_sql} ORDER BY ngay DESC LIMIT 15"
+            )
+            if sum_res.get("returned_rows", 0) > 0:
+                payload_a = {"tong_hop_theo_loai_va_mau": sum_res.get("rows", []), "giao_dich_gan_nhat": det_res.get("rows", [])}
+                traces.append({
+                    "tool": "execute_readonly_sql",
+                    "label": TOOL_LABELS_VN["execute_readonly_sql"],
+                    "arguments": {"loai_cap_phat": matched_allocs, "keyword": kw_alloc},
+                    "summary": f"⚡ Kho VTP ({', '.join(matched_allocs) or 'Phân loại cấp phát'}): {sum_res.get('returned_rows', 0)} nhóm vật tư",
+                })
+                blocks.append(f"[Dữ liệu Kho VTP theo Reason for Movement (1=Cấp mới, 2=Cấp đổi, 3=Cấp thâm niên) — trình bày ĐỦ tổng số lượng từng màu/batch và vài giao dịch gần nhất]:\n{self._dump_compact(payload_a, max_list=25)}")
+                return (
+                    f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n" + "\n\n".join(blocks) + f"\n\n[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                    traces,
+                )
+
         # 4. Vật tư & Tồn kho thực tế / ZMM07 / Kệ kho / Thép tận dụng (hoặc lịch sử nhập/xuất nếu hỏi giao dịch)
         mat_code_match = re.search(r"\b(1[01235]\d{6}|2[123]\d{6})\b", norm)
         # Chuẩn hóa ngày dạng DD/MM, DD/MM/YYYY, "hôm nay", "hôm qua" -> YYYY-MM-DD
