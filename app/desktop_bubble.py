@@ -93,10 +93,11 @@ def _find_or_pick_server_port(preferred: int = 8000) -> tuple[int, bool]:
 
 
 BROWSER_CANDIDATES = [
+    Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
+    Path(r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe"),
+    Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")),
     Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
     Path(r"C:\Program Files\Microsoft\Edge\Application\msedge.exe"),
-    Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-    Path(os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe")),
 ]
 MINI_TITLE = "KhoAI Mini"
 MINI_W, MINI_H = 420, 680
@@ -109,21 +110,108 @@ def find_browser_exe() -> Path | None:
     return None
 
 
+FULL_TITLE_PREFIX = "KhoAI —"
+
+
+def _focus_window_by_prefix(prefix: str) -> int | None:
+    try:
+        import win32con
+        import win32gui
+
+        found: list[int] = []
+
+        def _cb(h, _):
+            try:
+                if win32gui.IsWindowVisible(h) and win32gui.GetWindowText(h).strip().startswith(prefix):
+                    found.append(h)
+            except Exception:
+                pass
+            return True
+
+        win32gui.EnumWindows(_cb, None)
+        if not found:
+            return None
+        hwnd = found[0]
+        if win32gui.IsIconic(hwnd):
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+        else:
+            win32gui.ShowWindow(hwnd, win32con.SW_SHOW)
+
+        # Kiểm tra nếu cửa sổ bị văng ra ngoài màn hình (VD: -32000, -32000) thì kéo ngay về giữa màn hình chính
+        wl, wt, wr, wb = get_work_area()
+        l, t, r, b = win32gui.GetWindowRect(hwnd)
+        is_offscreen = (l < wl - 80) or (t < wt - 80) or (l > wr - 120) or (t > wb - 100) or (r - l < 250) or (b - t < 200)
+        if is_offscreen:
+            win32gui.ShowWindow(hwnd, win32con.SW_RESTORE)
+            w = min(1240, max(900, wr - wl - 80))
+            h = min(820, max(620, wb - wt - 60))
+            nx = wl + (wr - wl - w) // 2
+            ny = wt + (wb - wt - h) // 2
+            win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, nx, ny, w, h, win32con.SWP_SHOWWINDOW)
+            win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, nx, ny, w, h, win32con.SWP_SHOWWINDOW)
+        else:
+            # Mẹo vượt chặn SetForegroundWindow của Windows: đẩy lên TOPMOST rồi hạ về NOTOPMOST ngay lập tức
+            flags = win32con.SWP_NOMOVE | win32con.SWP_NOSIZE | win32con.SWP_SHOWWINDOW
+            win32gui.SetWindowPos(hwnd, win32con.HWND_TOPMOST, 0, 0, 0, 0, flags)
+            win32gui.SetWindowPos(hwnd, win32con.HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+        try:
+            win32gui.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+        return hwnd
+    except Exception:
+        return None
+
+
+def hide_mini_window() -> None:
+    try:
+        import win32con
+        import win32gui
+
+        def _cb(h, _):
+            try:
+                if win32gui.IsWindowVisible(h) and win32gui.GetWindowText(h).strip().startswith(MINI_TITLE):
+                    win32gui.ShowWindow(h, win32con.SW_HIDE)
+            except Exception:
+                pass
+            return True
+
+        win32gui.EnumWindows(_cb, None)
+    except Exception:
+        pass
+
+
 def open_app_window(url: str) -> None:
-    """Mở giao diện Web App KhoAI ở chế độ cửa sổ ứng dụng độc lập (Edge/Chrome --app) không thanh địa chỉ."""
-    candidates = BROWSER_CANDIDATES
-    for browser_exe in candidates:
+    """Mở giao diện Web App KhoAI toàn màn hình (Edge/Chrome --app) và đưa ngay lên trước mọi cửa sổ."""
+    if not url.endswith("/"):
+        url = url + "/"
+
+    # Nếu cửa sổ KhoAI toàn màn hình đã mở sẵn -> đưa ngay lên trước
+    if _focus_window_by_prefix(FULL_TITLE_PREFIX):
+        return
+
+    for browser_exe in BROWSER_CANDIDATES:
         if browser_exe.exists():
             try:
                 subprocess.Popen(
                     [
                         str(browser_exe),
+                        "--new-window",
                         f"--app={url}",
-                        "--window-size=1280,820",
+                        "--window-position=180,80",
+                        "--window-size=1240,820",
                         "--disable-features=Translate,msEdgeTranslate",
                     ],
                     creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
                 )
+
+                def _bring_to_front():
+                    for _ in range(30):
+                        time.sleep(0.2)
+                        if _focus_window_by_prefix(FULL_TITLE_PREFIX):
+                            return
+
+                threading.Thread(target=_bring_to_front, daemon=True).start()
                 return
             except Exception:
                 continue

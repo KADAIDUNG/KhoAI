@@ -65,16 +65,22 @@ if not exist "%URL_FILE%" (
 set /p KHOAI_URL=<"%URL_FILE%"
 set "KHOAI_URL=%KHOAI_URL: =%"
 
+set "CHROME=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
+set "CHROME86=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"
+set "CHROME_LOCAL=%LOCALAPPDATA%\\Google\\Chrome\\Application\\chrome.exe"
 set "EDGE64=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"
 set "EDGE=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"
-set "CHROME=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
 
-if exist "%EDGE64%" (
-    start "" "%EDGE64%" --app="%KHOAI_URL%" --window-size=1280,820
+if exist "%CHROME%" (
+    start "" "%CHROME%" --app="%KHOAI_URL%" --window-position=180,80 --window-size=1240,820
+) else if exist "%CHROME86%" (
+    start "" "%CHROME86%" --app="%KHOAI_URL%" --window-position=180,80 --window-size=1240,820
+) else if exist "%CHROME_LOCAL%" (
+    start "" "%CHROME_LOCAL%" --app="%KHOAI_URL%" --window-position=180,80 --window-size=1240,820
+) else if exist "%EDGE64%" (
+    start "" "%EDGE64%" --app="%KHOAI_URL%" --window-position=180,80 --window-size=1240,820
 ) else if exist "%EDGE%" (
-    start "" "%EDGE%" --app="%KHOAI_URL%" --window-size=1280,820
-) else if exist "%CHROME%" (
-    start "" "%CHROME%" --app="%KHOAI_URL%" --window-size=1280,820
+    start "" "%EDGE%" --app="%KHOAI_URL%" --window-position=180,80 --window-size=1240,820
 ) else (
     start "" "%KHOAI_URL%"
 )

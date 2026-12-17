@@ -635,9 +635,10 @@ def update_settings_endpoint(req: SettingsUpdateRequest) -> dict[str, Any]:
 def open_full_ui_window(request: Request):
     """Mở cửa sổ KhoAI toàn màn hình (Edge/Chrome --app) từ nút Mở rộng trên KhoAI Mini."""
     try:
-        from app.desktop_bubble import open_app_window
+        from app.desktop_bubble import hide_mini_window, open_app_window
 
-        base = str(request.base_url).rstrip("/")
+        base = str(request.base_url).rstrip("/") + "/"
+        hide_mini_window()
         open_app_window(base)
         return {"ok": True, "url": base}
     except Exception as exc:
