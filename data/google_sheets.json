@@ -1,21 +1,92 @@
 [
   {
-    "sheet_id": "1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc",
-    "slug": "tonghop",
-    "label": "DATA AI - Tổng hợp kho (Kho Thép, Kho Khí Dầu VLH, Kho VTP)",
-    "url": "https://docs.google.com/spreadsheets/d/1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc/edit",
-    "webapp_url": "https://script.google.com/macros/s/AKfycbwW5EwjhPfL24mSjK4k8jSessvKVuBdyZuduFhukbGtApLYnRjOe9GOPC7eczP-75Qm/exec",
-    "filename": "gs_tonghop.xlsx",
+    "sheet_id": "17qHm5WkscBofYR3y0k1lqn-NK-7GYO3y_gBMD-wrEwc",
+    "slug": "thep",
+    "label": "Báo cáo Nhập Xuất Thép (Kho Thép)",
+    "url": "https://docs.google.com/spreadsheets/d/17qHm5WkscBofYR3y0k1lqn-NK-7GYO3y_gBMD-wrEwc/edit?gid=0#gid=0",
+    "filename": "gs_thep.xlsx",
     "allowed_tabs": [
-      "GiaoDich_NhapXuat",
-      "TonKho",
-      "KeHoach_GiaoHang",
-      "DanhMuc",
-      "TheoDoi_CapPhat_Nhan",
-      "AI_TriThuc"
+      "Thép",
+      "zmm07",
+      "z93",
+      "Trang tính4",
+      "tồn kho thực tế ",
+      "TienDo_DB",
+      "Incoming_DB",
+      "TienDoNhap_DB"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 14:05:17",
+    "last_synced_at": "2026-12-17 15:41:50",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1CaSqTkGwf5SEf2oWLuripnxBwOZvLc1q1kUq1n2EXYc",
+    "slug": "camly",
+    "label": "KHO CẨM LY (Kho Khí Dầu VLH)",
+    "url": "https://docs.google.com/spreadsheets/d/1CaSqTkGwf5SEf2oWLuripnxBwOZvLc1q1kUq1n2EXYc/edit",
+    "filename": "gs_camly.xlsx",
+    "allowed_tabs": [
+      "GiaoDich",
+      "ZMM07",
+      "Z93",
+      "NHẬP LIỆU ",
+      "KH GIAO HÀNG VLH",
+      " KH GIAO HÀNG Sơn ",
+      "hệ số quy đổi",
+      "DS Dự Án",
+      "TienDo_DB",
+      "Incoming_DB",
+      "TienDoNhap_DB"
+    ],
+    "enabled": true,
+    "last_synced_at": "2026-12-17 15:41:50",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw",
+    "slug": "vtpluong",
+    "label": "KHO VTP LƯƠNG (Kho VTP)",
+    "url": "https://docs.google.com/spreadsheets/d/1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw/edit?gid=0#gid=0",
+    "filename": "gs_vtpluong.xlsx",
+    "allowed_tabs": [
+      "MB51",
+      "ZMM07",
+      "Sheet5"
+    ],
+    "enabled": true,
+    "last_synced_at": "2026-12-17 15:41:50",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA",
+    "slug": "tangca",
+    "label": "Lịch sử Tăng ca & Chấm công Kho",
+    "url": "https://docs.google.com/spreadsheets/d/1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA/edit?gid=514599121#gid=514599121",
+    "filename": "gs_tangca.xlsx",
+    "allowed_tabs": [
+      "NHAP LIỆU",
+      "Lịch sử",
+      "Bảng Công",
+      "Nhân Sự Kho"
+    ],
+    "enabled": true,
+    "last_synced_at": "2026-12-17 15:41:50",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1le-Zm1FWnxe7iPCBMcWswr4t4gVvyfMT",
+    "slug": "congnokhi",
+    "label": "Theo dõi Công nợ Vỏ Khí (Live 2026)",
+    "url": "https://docs.google.com/spreadsheets/d/1le-Zm1FWnxe7iPCBMcWswr4t4gVvyfMT/edit?gid=71481950#gid=71481950",
+    "filename": "gs_congnokhi.xlsx",
+    "gviz_tabs": [
+      {
+        "name": "BAOCAOCONGNO",
+        "gid": "71481950"
+      }
+    ],
+    "enabled": true,
+    "last_synced_at": "2026-12-17 15:41:50",
     "last_error": ""
   },
   {
@@ -29,7 +100,7 @@
       "LICH_SU_THEP"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 14:05:17",
+    "last_synced_at": "2026-12-17 15:41:50",
     "last_error": ""
   },
   {
@@ -43,27 +114,7 @@
       "PDF"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 14:05:17",
-    "last_error": ""
-  },
-  {
-    "sheet_id": "1le-Zm1FWnxe7iPCBMcWswr4t4gVvyfMT",
-    "slug": "theo_doi_cong_no_k",
-    "label": "Theo dõi công nợ khí",
-    "url": "https://docs.google.com/spreadsheets/d/1le-Zm1FWnxe7iPCBMcWswr4t4gVvyfMT/edit",
-    "filename": "gs_theo_doi_cong_no_k_1le-Zm.xlsx",
-    "enabled": true,
-    "last_synced_at": "2026-12-17 14:05:17",
-    "last_error": ""
-  },
-  {
-    "sheet_id": "1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA",
-    "slug": "lich_su_tang_ca",
-    "label": "lịch sử tăng ca",
-    "url": "https://docs.google.com/spreadsheets/d/1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA/edit",
-    "filename": "gs_lich_su_tang_ca_1_VlDT.xlsx",
-    "enabled": true,
-    "last_synced_at": "2026-12-17 14:05:17",
+    "last_synced_at": "2026-12-17 15:41:50",
     "last_error": ""
   }
 ]

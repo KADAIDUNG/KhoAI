@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.2.1",
+  "version": "1.3.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Nang cap tu duy Gemini Pro (thinking_level medium), tu dong doc bang Excel gop o 2 tang (NHAP/XUAT/CONG NO) va tu chan doan SQL khi tra ve 0 dong."
+  "notes": "Doc truc tiep 5 file Google Sheets goc (bo file trung gian), dong bo Cong no vo khi 2026 sieu nhe 9KB qua gviz CSV, loc bo tab rac Van Tay 14.790 dong, 5 SQLite View chuan hoa & tu duy Gemini Pro."
 }

@@ -49,20 +49,69 @@ DEFAULT_LAN_FOLDERS: list[dict[str, Any]] = [
 
 DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
     {
-        "sheet_id": "1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc",
-        "slug": "tonghop",
-        "label": "DATA AI - Tổng hợp kho (Kho Thép, Kho Khí Dầu VLH, Kho VTP)",
-        "url": "https://docs.google.com/spreadsheets/d/1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc/edit",
-        "webapp_url": "https://script.google.com/macros/s/AKfycbwW5EwjhPfL24mSjK4k8jSessvKVuBdyZuduFhukbGtApLYnRjOe9GOPC7eczP-75Qm/exec",
-        "filename": "gs_tonghop.xlsx",
+        "sheet_id": "17qHm5WkscBofYR3y0k1lqn-NK-7GYO3y_gBMD-wrEwc",
+        "slug": "thep",
+        "label": "Báo cáo Nhập Xuất Thép (Kho Thép)",
+        "url": "https://docs.google.com/spreadsheets/d/17qHm5WkscBofYR3y0k1lqn-NK-7GYO3y_gBMD-wrEwc/edit?gid=0#gid=0",
+        "filename": "gs_thep.xlsx",
         "allowed_tabs": [
-            "GiaoDich_NhapXuat",
-            "TonKho",
-            "KeHoach_GiaoHang",
-            "DanhMuc",
-            "TheoDoi_CapPhat_Nhan",
-            "AI_TriThuc",
+            "Thép",
+            "zmm07",
+            "z93",
+            "Trang tính4",
+            "tồn kho thực tế ",
+            "TienDo_DB",
+            "Incoming_DB",
+            "TienDoNhap_DB",
         ],
+        "enabled": True,
+    },
+    {
+        "sheet_id": "1CaSqTkGwf5SEf2oWLuripnxBwOZvLc1q1kUq1n2EXYc",
+        "slug": "camly",
+        "label": "KHO CẨM LY (Kho Khí Dầu VLH)",
+        "url": "https://docs.google.com/spreadsheets/d/1CaSqTkGwf5SEf2oWLuripnxBwOZvLc1q1kUq1n2EXYc/edit",
+        "filename": "gs_camly.xlsx",
+        "allowed_tabs": [
+            "GiaoDich",
+            "ZMM07",
+            "Z93",
+            "NHẬP LIỆU ",
+            "KH GIAO HÀNG VLH",
+            " KH GIAO HÀNG Sơn ",
+            "hệ số quy đổi",
+            "DS Dự Án",
+            "TienDo_DB",
+            "Incoming_DB",
+            "TienDoNhap_DB",
+        ],
+        "enabled": True,
+    },
+    {
+        "sheet_id": "1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw",
+        "slug": "vtpluong",
+        "label": "KHO VTP LƯƠNG (Kho VTP)",
+        "url": "https://docs.google.com/spreadsheets/d/1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw/edit?gid=0#gid=0",
+        "filename": "gs_vtpluong.xlsx",
+        "allowed_tabs": ["MB51", "ZMM07", "Sheet5"],
+        "enabled": True,
+    },
+    {
+        "sheet_id": "1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA",
+        "slug": "tangca",
+        "label": "Lịch sử Tăng ca & Chấm công Kho",
+        "url": "https://docs.google.com/spreadsheets/d/1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA/edit?gid=514599121#gid=514599121",
+        "filename": "gs_tangca.xlsx",
+        "allowed_tabs": ["NHAP LIỆU", "Lịch sử", "Bảng Công", "Nhân Sự Kho"],
+        "enabled": True,
+    },
+    {
+        "sheet_id": "1le-Zm1FWnxe7iPCBMcWswr4t4gVvyfMT",
+        "slug": "congnokhi",
+        "label": "Theo dõi Công nợ Vỏ Khí (Live 2026)",
+        "url": "https://docs.google.com/spreadsheets/d/1le-Zm1FWnxe7iPCBMcWswr4t4gVvyfMT/edit?gid=71481950#gid=71481950",
+        "filename": "gs_congnokhi.xlsx",
+        "gviz_tabs": [{"name": "BAOCAOCONGNO", "gid": "71481950"}],
         "enabled": True,
     },
     {
@@ -118,12 +167,22 @@ def _parse_numeric_value(value: Any) -> int | float | None:
     normalized = str(value).strip().replace(" ", "").replace("\u00a0", "")
     if not normalized:
         return None
+    if normalized in {"-", "--", "—", "–"}:
+        return 0
+    # Hỗ trợ số âm kế toán trong ngoặc đơn: (14) -> -14, (1.250) -> -1250
+    is_neg_paren = False
+    if normalized.startswith("(") and normalized.endswith(")") and len(normalized) > 2:
+        is_neg_paren = True
+        normalized = normalized[1:-1]
 
     if "," in normalized and "." in normalized:
         decimal_separator = "," if normalized.rfind(",") > normalized.rfind(".") else "."
         grouping_separator = "." if decimal_separator == "," else ","
         normalized = normalized.replace(grouping_separator, "")
         normalized = normalized.replace(decimal_separator, ".")
+    elif "." in normalized and re.fullmatch(r"[+-]?\d{1,3}(?:\.\d{3})+", normalized):
+        # Định dạng hàng nghìn kiểu Việt Nam / Excel kế toán: 4.570 -> 4570
+        normalized = normalized.replace(".", "")
     elif "," in normalized:
         if re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+(?:[eE][+-]?\d+)?", normalized):
             normalized = normalized.replace(",", "")
@@ -136,6 +195,8 @@ def _parse_numeric_value(value: Any) -> int | float | None:
         return None
     if not math.isfinite(number):
         return None
+    if is_neg_paren:
+        number = -abs(number)
     return int(number) if number.is_integer() else number
 
 
@@ -1207,7 +1268,7 @@ class WarehouseDataEngine:
                 conn.close()
 
     def ensure_semantic_views(self, conn: sqlite3.Connection | None = None) -> list[str]:
-        """Tạo các SQLite VIEW chuẩn hóa (v_giao_dich, v_ton_kho, v_ke_hoach_giao_hang) để AI truy vấn SQL cực chuẩn, không nhầm cột."""
+        """Tạo 5 SQLite VIEW chuẩn hóa trực tiếp từ từng file Google Sheets gốc (v_giao_dich, v_ton_kho, v_ke_hoach_giao_hang, v_cong_no_vo_khi, v_tang_ca)."""
         own_conn = conn is None
         if own_conn:
             conn = self._connect(readonly=False)
@@ -1217,7 +1278,97 @@ class WarehouseDataEngine:
                 r[0]
                 for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
             }
-            if "gs_tonghop_giaodich_nhapxuat" in tables:
+
+            def _cols(tname: str) -> set[str]:
+                return {r[1] for r in conn.execute(f'PRAGMA table_info("{tname}")').fetchall()}
+
+            # 1. VIEW v_giao_dich (tổng hợp trực tiếp từ 3 file gốc: Kho Thép, Kho Cẩm Ly, Kho VTP Lương)
+            gd_parts: list[str] = []
+            if "gs_thep_thep" in tables:
+                gd_parts.append(
+                    """
+                    SELECT 'Kho Thép' AS kho, 'Thép' AS sheet, 1 AS is_main,
+                        substr(CAST(posting_date AS TEXT), 1, 10) AS ngay,
+                        CAST(material AS TEXT) AS ma_vt, material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), '0'), ',', '') AS REAL) AS so_luong,
+                        CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
+                             WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
+                        base_unit_of_measure AS dvt, project_name AS du_an, document_header_text AS dien_giai,
+                        CAST(material_document AS TEXT) AS so_phieu, CAST(purchase_order AS TEXT) AS so_po,
+                        '' AS movement_type, '' AS sloc, _search_norm
+                    FROM gs_thep_thep
+                    """
+                )
+            if "gs_thep_z93" in tables:
+                gd_parts.append(
+                    """
+                    SELECT 'Kho Thép' AS kho, 'z93' AS sheet, 0 AS is_main,
+                        substr(COALESCE(NULLIF(CAST(posting_date AS TEXT), ''), CAST(document_date AS TEXT)), 1, 10) AS ngay,
+                        CAST(material AS TEXT) AS ma_vt, material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) AS so_luong,
+                        CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
+                             WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
+                        COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, wbs_description AS du_an, document_header_text AS dien_giai,
+                        CAST(material_document AS TEXT) AS so_phieu, '' AS so_po,
+                        CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc, _search_norm
+                    FROM gs_thep_z93
+                    """
+                )
+            if "gs_camly_giaodich" in tables:
+                gd_parts.append(
+                    """
+                    SELECT 'Kho Khí Dầu VLH' AS kho, 'GiaoDich' AS sheet, 1 AS is_main,
+                        substr(CAST(document_date AS TEXT), 1, 10) AS ngay,
+                        CAST(material AS TEXT) AS ma_vt, material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(qty_in_unit_of_entry AS TEXT), ''), '0'), ',', '') AS REAL) AS so_luong,
+                        CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(qty_in_unit_of_entry AS TEXT), ''), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
+                             WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(qty_in_unit_of_entry AS TEXT), ''), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
+                        unit_of_entry AS dvt, COALESCE(NULLIF(project_name, ''), don_vi_nhan) AS du_an, document_header_text AS dien_giai,
+                        '' AS so_phieu, '' AS so_po, '' AS movement_type, '' AS sloc, _search_norm
+                    FROM gs_camly_giaodich
+                    """
+                )
+            if "gs_camly_z93" in tables:
+                gd_parts.append(
+                    """
+                    SELECT 'Kho Khí Dầu VLH' AS kho, 'Z93' AS sheet, 0 AS is_main,
+                        substr(COALESCE(NULLIF(CAST(posting_date AS TEXT), ''), CAST(document_date AS TEXT)), 1, 10) AS ngay,
+                        CAST(material AS TEXT) AS ma_vt, material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) AS so_luong,
+                        CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
+                             WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
+                        COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, COALESCE(NULLIF(project_name, ''), wbs_description) AS du_an, document_header_text AS dien_giai,
+                        CAST(material_document AS TEXT) AS so_phieu, '' AS so_po,
+                        CAST(movement_type_text AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc, _search_norm
+                    FROM gs_camly_z93
+                    """
+                )
+            if "gs_vtpluong_mb51" in tables:
+                gd_parts.append(
+                    """
+                    SELECT 'Kho VTP' AS kho, 'MB51' AS sheet, 1 AS is_main,
+                        substr(COALESCE(NULLIF(CAST(posting_date AS TEXT), ''), CAST(document_date AS TEXT)), 1, 10) AS ngay,
+                        CAST(material AS TEXT) AS ma_vt, material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) AS so_luong,
+                        CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
+                             WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
+                        COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, COALESCE(NULLIF(project_name, ''), don_vi_nhan) AS du_an, document_header_text AS dien_giai,
+                        CAST(material_document AS TEXT) AS so_phieu, CAST(purchase_order AS TEXT) AS so_po,
+                        CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc, _search_norm
+                    FROM gs_vtpluong_mb51
+                    """
+                )
+
+            if gd_parts:
+                conn.execute("DROP VIEW IF EXISTS v_giao_dich")
+                conn.execute("CREATE VIEW v_giao_dich AS " + " UNION ALL ".join(gd_parts))
+                created.append("v_giao_dich")
+            elif "gs_tonghop_giaodich_nhapxuat" in tables:
                 conn.execute("DROP VIEW IF EXISTS v_giao_dich")
                 conn.execute(
                     """
@@ -1232,10 +1383,8 @@ class WarehouseDataEngine:
                         nguon_sheet AS sheet,
                         CASE WHEN nguon_sheet IN ('Thép', 'GiaoDich', 'MB51') THEN 1 ELSE 0 END AS is_main,
                         COALESCE(NULLIF(CAST(posting_date AS TEXT), ''), CAST(document_date AS TEXT)) AS ngay,
-                        CAST(material AS TEXT) AS ma_vt,
-                        material_description AS ten_vt,
-                        phan_nhom_material_group AS nhom_vt,
-                        CAST(batch AS TEXT) AS batch,
+                        CAST(material AS TEXT) AS ma_vt, material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(batch AS TEXT) AS batch,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) AS so_luong,
                         CASE
                             WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
@@ -1245,104 +1394,202 @@ class WarehouseDataEngine:
                         COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt,
                         COALESCE(NULLIF(project_name, ''), don_vi_nhan) AS du_an,
                         document_header_text AS dien_giai,
-                        CAST(material_document AS TEXT) AS so_phieu,
-                        CAST(purchase_order AS TEXT) AS so_po,
-                        CAST(movement_type AS TEXT) AS movement_type,
-                        CAST(storage_location AS TEXT) AS sloc,
-                        _search_norm
+                        CAST(material_document AS TEXT) AS so_phieu, CAST(purchase_order AS TEXT) AS so_po,
+                        CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc, _search_norm
                     FROM gs_tonghop_giaodich_nhapxuat
                     """
                 )
                 created.append("v_giao_dich")
 
-            if "gs_tonghop_tonkho" in tables:
-                conn.execute("DROP VIEW IF EXISTS v_ton_kho")
-                conn.execute(
+            # 2. VIEW v_ton_kho (trực tiếp từ ZMM07 & Tồn thực tế của 3 kho)
+            tk_parts: list[str] = []
+            if "gs_thep_zmm07" in tables:
+                tk_parts.append(
                     """
-                    CREATE VIEW v_ton_kho AS
-                    SELECT
-                        CASE
-                            WHEN nguon_file LIKE '%thép%' OR nguon_file LIKE '%thep%' THEN 'Kho Thép'
-                            WHEN nguon_file LIKE '%CẨM LY%' OR nguon_file LIKE '%Cẩm Ly%' THEN 'Kho Khí Dầu VLH'
-                            WHEN nguon_file LIKE '%LƯƠNG%' OR nguon_file LIKE '%Lương%' THEN 'Kho VTP'
-                            ELSE nguon_file
-                        END AS kho,
-                        nguon_sheet AS sheet,
-                        loai_ton,
-                        CAST(ma_vat_tu_material AS TEXT) AS ma_vt,
-                        dien_giai_material_description AS ten_vt,
-                        phan_nhom_material_group AS nhom_vt,
-                        CAST(lo_batch AS TEXT) AS batch,
-                        CASE
-                            WHEN CAST(sl_ton_unrestricted_uu AS TEXT) GLOB '[12][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-                            THEN ROUND(julianday(substr(CAST(sl_ton_unrestricted_uu AS TEXT), 1, 10)) - julianday('1899-12-30'), 2)
-                            ELSE CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_unrestricted_uu AS TEXT), ''), '0'), ',', '') AS REAL)
-                        END AS ton_kha_dung,
-                        CASE
-                            WHEN CAST(sl_ton_blocked AS TEXT) GLOB '[12][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-                            THEN ROUND(julianday(substr(CAST(sl_ton_blocked AS TEXT), 1, 10)) - julianday('1899-12-30'), 2)
-                            ELSE CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_blocked AS TEXT), ''), '0'), ',', '') AS REAL)
-                        END AS ton_blocked,
-                        ROUND(
-                            (CASE
-                                WHEN CAST(sl_ton_unrestricted_uu AS TEXT) GLOB '[12][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-                                THEN julianday(substr(CAST(sl_ton_unrestricted_uu AS TEXT), 1, 10)) - julianday('1899-12-30')
-                                ELSE CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_unrestricted_uu AS TEXT), ''), '0'), ',', '') AS REAL)
-                            END) +
-                            (CASE
-                                WHEN CAST(sl_ton_blocked AS TEXT) GLOB '[12][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
-                                THEN julianday(substr(CAST(sl_ton_blocked AS TEXT), 1, 10)) - julianday('1899-12-30')
-                                ELSE CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_blocked AS TEXT), ''), '0'), ',', '') AS REAL)
-                            END),
-                            2
-                        ) AS tong_ton,
-                        CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_thuc_te AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_thuc_te,
-                        dvt_chinh_base_unit AS dvt,
+                    SELECT 'Kho Thép' AS kho, 'zmm07' AS sheet, 'Tồn hệ thống SAP (ZMM07)' AS loai_ton,
+                        CAST(ma_vat_tu_material AS TEXT) AS ma_vt, dien_giai_material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(lo_batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_kha_dung,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_blocked,
+                        ROUND(CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) +
+                              CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL), 2) AS tong_ton,
+                        0.0 AS ton_thuc_te, don_vi_tinh_chinh_base_unit AS dvt,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
-                        ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi,
-                        dvt_quy_doi_alt_unit AS dvt_quy_doi,
-                        ten_du_an_project_name AS du_an,
-                        TRIM(COALESCE(NULLIF(vi_tri, ''), COALESCE(khu_vuc_ke, '') || ' ' || COALESCE(ke_so_o, '') || ' ' || COALESCE(tang, ''))) AS vi_tri,
-                        CAST(kho_sloc AS TEXT) AS sloc,
-                        nha_may_plant AS plant,
-                        _search_norm
-                    FROM gs_tonghop_tonkho
+                        ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi, don_vi_tinh_quy_doi_alt_unit AS dvt_quy_doi,
+                        ten_du_an_project_name AS du_an, '' AS vi_tri, CAST(kho_sloc AS TEXT) AS sloc, nha_may_plant AS plant, _search_norm
+                    FROM gs_thep_zmm07
                     """
                 )
+            if "gs_thep_ton_kho_thuc_te" in tables:
+                tk_parts.append(
+                    """
+                    SELECT 'Kho Thép' AS kho, 'tồn kho thực tế' AS sheet, 'Tồn thực tế theo vị trí' AS loai_ton,
+                        CAST(ma_vat_tu AS TEXT) AS ma_vt, ma_vat_tu_2 AS ten_vt,
+                        '' AS nhom_vt, CAST(batch AS TEXT) AS batch,
+                        0.0 AS ton_kha_dung, 0.0 AS ton_blocked,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS tong_ton,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_thuc_te,
+                        'Tấm' AS dvt, CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
+                        so_luong AS ton_quy_doi, 'Tấm' AS dvt_quy_doi,
+                        du_an AS du_an, vi_tri AS vi_tri, '' AS sloc, '' AS plant, _search_norm
+                    FROM gs_thep_ton_kho_thuc_te
+                    """
+                )
+            if "gs_camly_zmm07" in tables:
+                tk_parts.append(
+                    """
+                    SELECT 'Kho Khí Dầu VLH' AS kho, 'ZMM07' AS sheet, 'Tồn hệ thống SAP (ZMM07)' AS loai_ton,
+                        CAST(ma_vat_tu_material AS TEXT) AS ma_vt, dien_giai_material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(lo_batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_kha_dung,
+                        0.0 AS ton_blocked,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) AS tong_ton,
+                        0.0 AS ton_thuc_te, don_vi_tinh_chinh_base_unit AS dvt,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
+                        ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi, don_vi_tinh_quy_doi_alt_unit AS dvt_quy_doi,
+                        ten_du_an_project_name AS du_an, '' AS vi_tri, '' AS sloc, '' AS plant, _search_norm
+                    FROM gs_camly_zmm07
+                    """
+                )
+            if "gs_vtpluong_zmm07" in tables:
+                tk_parts.append(
+                    """
+                    SELECT 'Kho VTP' AS kho, 'ZMM07' AS sheet, 'Tồn hệ thống SAP (ZMM07)' AS loai_ton,
+                        CAST(ma_vat_tu_material AS TEXT) AS ma_vt, dien_giai_material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt, CAST(lo_batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_kha_dung,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_blocked,
+                        ROUND(CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) +
+                              CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL), 2) AS tong_ton,
+                        0.0 AS ton_thuc_te, don_vi_tinh_chinh_base_unit AS dvt,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
+                        ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi, don_vi_tinh_quy_doi_alt_unit AS dvt_quy_doi,
+                        ten_du_an_project_name AS du_an, '' AS vi_tri, CAST(kho_sloc AS TEXT) AS sloc, nha_may_plant AS plant, _search_norm
+                    FROM gs_vtpluong_zmm07
+                    """
+                )
+            if "gs_vtpluong_sheet5" in tables:
+                tk_parts.append(
+                    """
+                    SELECT 'Kho VTP' AS kho, 'Sheet5' AS sheet, 'Tồn thực tế theo vị trí' AS loai_ton,
+                        CAST(ma_vat_tu AS TEXT) AS ma_vt, ten_vat_tu AS ten_vt,
+                        nhom_vat_tu AS nhom_vt, CAST(lo AS TEXT) AS batch,
+                        0.0 AS ton_kha_dung, 0.0 AS ton_blocked,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS tong_ton,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_thuc_te,
+                        dvt AS dvt, 0.0 AS so_tam_quy_doi, 0.0 AS ton_quy_doi, '' AS dvt_quy_doi,
+                        '' AS du_an, TRIM(COALESCE(khu_vuc_ke, '') || ' ' || COALESCE(ke_so_o, '') || ' ' || COALESCE(tang, '')) AS vi_tri,
+                        '' AS sloc, '' AS plant, _search_norm
+                    FROM gs_vtpluong_sheet5
+                    """
+                )
+
+            if tk_parts:
+                conn.execute("DROP VIEW IF EXISTS v_ton_kho")
+                conn.execute("CREATE VIEW v_ton_kho AS " + " UNION ALL ".join(tk_parts))
                 created.append("v_ton_kho")
 
-            if "gs_tonghop_kehoach_giaohang" in tables:
-                conn.execute("DROP VIEW IF EXISTS v_ke_hoach_giao_hang")
-                conn.execute(
+            # 3. VIEW v_ke_hoach_giao_hang
+            kh_parts: list[str] = []
+            if "gs_thep_trang_tinh4" in tables:
+                kh_parts.append(
                     """
-                    CREATE VIEW v_ke_hoach_giao_hang AS
-                    SELECT
-                        CASE
-                            WHEN nguon_file LIKE '%thép%' OR nguon_file LIKE '%thep%' THEN 'Kho Thép'
-                            WHEN nguon_file LIKE '%CẨM LY%' OR nguon_file LIKE '%Cẩm Ly%' THEN 'Kho Khí Dầu VLH'
-                            WHEN nguon_file LIKE '%LƯƠNG%' OR nguon_file LIKE '%Lương%' THEN 'Kho VTP'
-                            ELSE nguon_file
-                        END AS kho,
-                        nguon_sheet AS sheet,
-                        ngay_du_kien_giao AS ngay_du_kien,
-                        CAST(so_ib_delivery AS TEXT) AS so_ib,
-                        nha_cung_cap_don_vi_giao AS ncc,
-                        CAST(ma_vat_tu AS TEXT) AS ma_vt,
-                        ten_vat_tu AS ten_vt,
+                    SELECT 'Kho Thép' AS kho, 'Trang tính4' AS sheet,
+                        substr(CAST(ngay_du_kien_giao AS TEXT), 1, 10) AS ngay_du_kien,
+                        CAST(so_ib AS TEXT) AS so_ib, don_vi_giao AS ncc,
+                        CAST(ma_vat_tu AS TEXT) AS ma_vt, ten_vat_tu AS ten_vt,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS so_luong,
-                        CAST(REPLACE(COALESCE(NULLIF(CAST(sl_con_lai_remain_quantity AS TEXT), ''), '0'), ',', '') AS REAL) AS sl_con_lai,
-                        dvt,
-                        CAST(batch AS TEXT) AS batch,
-                        du_an,
-                        CAST(po_purchasing_doc AS TEXT) AS so_po,
-                        trang_thai,
-                        ngay_thuc_giao,
-                        ghi_chu,
-                        _search_norm
-                    FROM gs_tonghop_kehoach_giaohang
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS sl_con_lai,
+                        don_vi_tinh AS dvt, CAST(batch AS TEXT) AS batch, du_an AS du_an,
+                        CAST(po AS TEXT) AS so_po, tinh_trang AS trang_thai, '' AS ngay_thuc_giao, '' AS ghi_chu, _search_norm
+                    FROM gs_thep_trang_tinh4
                     """
                 )
+            if "gs_camly_kh_giao_hang_vlh" in tables:
+                kh_parts.append(
+                    """
+                    SELECT 'Kho Khí Dầu VLH' AS kho, 'KH GIAO HÀNG VLH' AS sheet,
+                        substr(CAST(delivery_date AS TEXT), 1, 10) AS ngay_du_kien,
+                        CAST(delivery AS TEXT) AS so_ib, supplier AS ncc,
+                        CAST(ma_vat_tu AS TEXT) AS ma_vt, ten_vat_tu AS ten_vt,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS so_luong,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(remain_quantity AS TEXT), ''), '0'), ',', '') AS REAL) AS sl_con_lai,
+                        don_vi AS dvt, CAST(batch AS TEXT) AS batch, project_name AS du_an,
+                        CAST(purchasing_doc AS TEXT) AS so_po, trang_thai AS trang_thai, '' AS ngay_thuc_giao, ghi_chu, _search_norm
+                    FROM gs_camly_kh_giao_hang_vlh
+                    """
+                )
+            if "gs_camly_kh_giao_hang_son" in tables:
+                kh_parts.append(
+                    """
+                    SELECT 'Kho Khí Dầu VLH' AS kho, 'KH GIAO HÀNG Sơn' AS sheet,
+                        substr(CAST(delivery_date AS TEXT), 1, 10) AS ngay_du_kien,
+                        CAST(delivery AS TEXT) AS so_ib, supplier AS ncc,
+                        CAST(ma_vat_tu AS TEXT) AS ma_vt, ten_vat_tu AS ten_vt,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS so_luong,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(remain_quantity AS TEXT), ''), '0'), ',', '') AS REAL) AS sl_con_lai,
+                        don_vi AS dvt, CAST(batch AS TEXT) AS batch, project_name AS du_an,
+                        CAST(purchasing_doc AS TEXT) AS so_po, trang_thai AS trang_thai, CAST(ngay_thuc_giao AS TEXT) AS ngay_thuc_giao, '' AS ghi_chu, _search_norm
+                    FROM gs_camly_kh_giao_hang_son
+                    """
+                )
+            if kh_parts:
+                conn.execute("DROP VIEW IF EXISTS v_ke_hoach_giao_hang")
+                conn.execute("CREATE VIEW v_ke_hoach_giao_hang AS " + " UNION ALL ".join(kh_parts))
                 created.append("v_ke_hoach_giao_hang")
+
+            # 4. VIEW v_cong_no_vo_khi (chuyển bảng ngang 11 loại khí -> bảng dọc chuẩn: thang_nam, loai_khi, nhap, xuat, cong_no)
+            cn_tbl = next((t for t in tables if "baocaocongno" in t), "")
+            if cn_tbl:
+                cset = _cols(cn_tbl)
+                gas_groups = [
+                    ("CO2", "c02_nhap", "c02_xuat", "c02_cong_no"),
+                    ("GAS LỚN", "gas_lon_nhap", "gas_lon_xuat", "gas_lon_cong_no"),
+                    ("Argon", "argon_nhap", "argon_xuat", "argon_cong_no"),
+                    ("OXY LỒNG 16", "oxy_long_16_nhap", "oxy_long_16_xuat", "oxy_long_16_cong_no"),
+                    ("KHÍ NITƠ CHAI 50L", "khi_nito_chai_5ol_nhap", "khi_nito_chai_5ol_xuat", "khi_nito_chai_5ol_cong_no"),
+                    ("GAS LỚN - DK", "gas_lon_dk_nhap", "gas_lon_dk_xuat", "gas_lon_dk_cong_no"),
+                    ("FERROLINE", "ferroline_nhap", "ferroline_xuat", "ferroline_cong_no"),
+                    ("OXY CHAI 50L", "oxy_chai_50l_nhap", "oxy_chai_50l_xuat", "oxy_chai_50l_cong_no"),
+                    ("OXY LỎNG", "oxy_long_nhap", "oxy_long_xuat", "oxy_long_cong_no"),
+                    ("OXY LỒNG 16-40L", "oxy_long_16_40l_nhap", "oxy_long_16_40l_xuat", "oxy_long_16_40l_cong_no"),
+                    ("CO2 PN", "c02_pn_nhap", "c02_pn_xuat", "c02_pn_cong_no"),
+                ]
+                cn_parts = []
+                for g_label, c_n, c_x, c_cn in gas_groups:
+                    if c_n in cset and c_x in cset and c_cn in cset:
+                        cn_parts.append(
+                            f"""
+                            SELECT thang AS thang_nam, '{g_label}' AS loai_khi,
+                                COALESCE(CAST("{c_n}" AS REAL), 0) AS nhap,
+                                COALESCE(CAST("{c_x}" AS REAL), 0) AS xuat,
+                                COALESCE(CAST("{c_cn}" AS REAL), 0) AS cong_no
+                            FROM "{cn_tbl}"
+                            WHERE thang IS NOT NULL AND TRIM(thang) != ''
+                            """
+                        )
+                if cn_parts:
+                    conn.execute("DROP VIEW IF EXISTS v_cong_no_vo_khi")
+                    conn.execute("CREATE VIEW v_cong_no_vo_khi AS " + " UNION ALL ".join(cn_parts))
+                    created.append("v_cong_no_vo_khi")
+
+            # 5. VIEW v_tang_ca (chuẩn hóa từ gs_tangca_nhap_lieu)
+            tc_tbl = next((t for t in tables if "tangca_nhap_lieu" in t or "lich_su_tang_ca_nhap_lieu" in t), "")
+            if tc_tbl:
+                conn.execute("DROP VIEW IF EXISTS v_tang_ca")
+                conn.execute(
+                    f"""
+                    CREATE VIEW v_tang_ca AS
+                    SELECT sp_de_nghi AS so_phieu,
+                        substr(CAST(ngay_thang AS TEXT), 1, 10) AS ngay,
+                        CAST(msnv AS TEXT) AS msnv, ho_va_ten, ma_ct, ten_ct,
+                        from_tu AS tu_gio, to_den AS den_gio,
+                        noi_dung AS ly_do, so_gio_thuc_te AS so_gio, _search_norm
+                    FROM "{tc_tbl}"
+                    WHERE ho_va_ten IS NOT NULL AND TRIM(ho_va_ten) != ''
+                    """
+                )
+                created.append("v_tang_ca")
 
             if own_conn:
                 conn.commit()
@@ -1490,7 +1737,83 @@ class WarehouseDataEngine:
             "Hãy kiểm tra quyền chia sẻ 'Bất kỳ ai có đường liên kết đều có thể xem' (nếu là file Excel tải lên Drive, thử lưu thành Google Trang tính hoặc tải trực tiếp file .xlsx lên ô bên phải)."
         )
 
+    async def _download_via_gviz_tabs(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
+        """Tải dữ liệu trực tiếp theo từng tab qua Google Visualization CSV API (siêu nhẹ ~10KB, luôn lấy bản chỉnh sửa mới nhất kể cả file .xlsx trên Drive)."""
+        sid = item["sheet_id"]
+        gviz_tabs = item.get("gviz_tabs") or []
+        target_file = GSHEETS_DIR / item["filename"]
+        try:
+            wb = Workbook(write_only=True)
+            total_bytes = 0
+            for tab in gviz_tabs:
+                tname = str(tab.get("name") or "Sheet1")[:31]
+                gid = str(tab.get("gid") or "0")
+                url = f"https://docs.google.com/spreadsheets/d/{sid}/gviz/tq?tqx=out:csv&gid={gid}"
+                r = await client.get(url, timeout=30.0)
+                r.raise_for_status()
+                csv_text = r.text
+                total_bytes += len(r.content)
+                reader = csv.reader(io.StringIO(csv_text))
+                parsed_rows = list(reader)
+                if not parsed_rows:
+                    continue
+                # Chuẩn hóa tiêu đề gộp 2 tầng của gviz CSV (VD: " C02   NHẬP  ", " XUẤT ", " CÔNG NỢ " -> "C02_NHẬP", "C02_XUẤT", "C02_CÔNG NỢ")
+                raw_hdr = parsed_rows[0]
+                clean_hdr: list[str] = []
+                last_group = ""
+                for idx_c, cell in enumerate(raw_hdr):
+                    txt = re.sub(r"\s+", " ", str(cell or "")).strip()
+                    if idx_c == 0 and "thang" in strip_accents(txt):
+                        clean_hdr.append("THÁNG")
+                        continue
+                    m_grp = re.match(r"^(.+?)\s+(NHẬP|NHAP|XUẤT|XUAT|CÔNG NỢ|CONG NO)$", txt, flags=re.IGNORECASE)
+                    if m_grp:
+                        last_group = m_grp.group(1).strip()
+                        sub = m_grp.group(2).strip().upper()
+                        clean_hdr.append(f"{last_group}_{sub}")
+                    elif last_group and strip_accents(txt) in {"nhap", "xuat", "cong no"}:
+                        clean_hdr.append(f"{last_group}_{txt.upper()}")
+                    else:
+                        clean_hdr.append(txt)
+                ws = wb.create_sheet(title=tname)
+                ws.append(clean_hdr)
+                for row in parsed_rows[1:]:
+                    cleaned_row = []
+                    for idx_c, val in enumerate(row):
+                        v_str = str(val or "").strip()
+                        if idx_c == 0:
+                            cleaned_row.append(v_str)
+                        else:
+                            num = _parse_numeric_value(v_str)
+                            cleaned_row.append(num if num is not None else v_str)
+                    if any(x not in ("", None) for x in cleaned_row):
+                        ws.append(cleaned_row)
+            tmp_file = target_file.with_suffix(".tmp.xlsx")
+            wb.save(tmp_file)
+            wb.close()
+            new_bytes = tmp_file.read_bytes()
+            old_hash = hashlib.sha256(target_file.read_bytes()).hexdigest() if target_file.exists() else ""
+            new_hash = hashlib.sha256(new_bytes).hexdigest()
+            changed = old_hash != new_hash
+            tmp_file.replace(target_file)
+            return {
+                "sheet_id": sid,
+                "label": item.get("label", sid),
+                "updated": changed,
+                "size_kb": round(len(new_bytes) / 1024, 1),
+            }
+        except Exception as exc:
+            return {
+                "sheet_id": sid,
+                "label": item.get("label", sid),
+                "updated": False,
+                "cached_available": target_file.exists(),
+                "error": f"GViz sync error: {type(exc).__name__}: {exc}",
+            }
+
     async def _download_single_gsheet(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
+        if item.get("gviz_tabs"):
+            return await self._download_via_gviz_tabs(client, item)
         if item.get("webapp_url"):
             return await self._download_via_webapp(client, item)
         sid = item["sheet_id"]
@@ -2928,8 +3251,8 @@ class WarehouseDataEngine:
         # Ưu tiên các bảng chi tiết có lý do/nội dung (nhap_lieu, lich_su) trước, sau đó mới tới bảng ma trận chấm công LAN
         ot_tables = [
             t for t in catalog
-            if ("tang_ca" in t["table_name"] or "overtime" in t["table_name"])
-            and not t["table_name"].endswith(("van_tay", "data_kho", "phieu_dktc"))
+            if any(k in t["table_name"] for k in ("tang_ca", "tangca", "overtime"))
+            and not t["table_name"].endswith(("van_tay", "data_kho", "phieu_dktc", "nhan_su_kho"))
         ]
         ot_tables.sort(
             key=lambda t: (
@@ -3042,6 +3365,66 @@ class WarehouseDataEngine:
                 "year": year,
                 "total_records": total_records,
                 "sources": sources_matched,
+            }
+        finally:
+            conn.close()
+
+    def query_gas_debt(
+        self,
+        gas_keyword: str = "",
+        month: int | None = None,
+        year: int | None = None,
+    ) -> dict[str, Any]:
+        """Tra cứu tức thì công nợ vỏ khí (Nhập, Xuất, Công nợ theo tháng/năm và Tổng lũy kế) từ View v_cong_no_vo_khi."""
+        conn = self._connect(readonly=True)
+        try:
+            has_view = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='view' AND name='v_cong_no_vo_khi'"
+            ).fetchone()
+            if not has_view:
+                return {"error": "Chưa có dữ liệu bảng Công nợ vỏ khí (v_cong_no_vo_khi).", "rows": []}
+
+            where_parts: list[str] = []
+            params: list[Any] = []
+            if gas_keyword.strip():
+                g_norm = strip_accents(gas_keyword).strip()
+                # Chuẩn hóa CO2 / C02
+                if g_norm in {"co2", "c02"}:
+                    where_parts.append("(vn_norm(loai_khi) LIKE '%co2%' OR vn_norm(loai_khi) LIKE '%c02%')")
+                else:
+                    where_parts.append("vn_norm(loai_khi) LIKE ?")
+                    params.append(f"%{g_norm}%")
+
+            if month and year:
+                where_parts.append("(vn_norm(thang_nam) LIKE ? OR vn_norm(thang_nam) = 'tong')")
+                params.append(f"%thang {month} - nam {year}%")
+            elif month:
+                where_parts.append("(vn_norm(thang_nam) LIKE ? OR vn_norm(thang_nam) = 'tong')")
+                params.append(f"%thang {month} %")
+            elif year:
+                where_parts.append("(vn_norm(thang_nam) LIKE ? OR vn_norm(thang_nam) = 'tong')")
+                params.append(f"%nam {year}%")
+
+            where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+            rows = [
+                dict(r)
+                for r in conn.execute(
+                    f"SELECT thang_nam, loai_khi, nhap, xuat, cong_no FROM v_cong_no_vo_khi {where_sql} LIMIT 120",
+                    params,
+                ).fetchall()
+            ]
+            # Lấy thêm phạm vi tháng/năm đang có trong bảng
+            months_avail = [
+                r[0] for r in conn.execute("SELECT DISTINCT thang_nam FROM v_cong_no_vo_khi").fetchall()
+            ]
+            return {
+                "gas_keyword": gas_keyword,
+                "month": month,
+                "year": year,
+                "matched_count": len(rows),
+                "available_periods_count": len(months_avail),
+                "latest_period": months_avail[-1] if months_avail else "",
+                "rows": rows,
             }
         finally:
             conn.close()

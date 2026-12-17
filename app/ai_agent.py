@@ -39,6 +39,7 @@ TOOL_LABELS_VN = {
     "summarize_by_period": "📈 Xu hướng Nhập / Xuất theo kỳ (cả 3 kho)",
     "summarize_inventory": "📦 Tổng hợp tồn kho chính xác (UU / Blocked / Thực tế)",
     "query_overtime": "⏰ Tra cứu lịch sử tăng ca & lý do tăng ca",
+    "query_gas_debt": "🧪 Tra cứu công nợ vỏ khí (Nhập / Xuất / Công nợ)",
     "remember_warehouse_knowledge": "🧠 Tự học & ghi nhớ vào Google Sheet AI_TriThuc",
 }
 
@@ -408,6 +409,20 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
     },
     {
         "type": "function",
+        "name": "query_gas_debt",
+        "description": "Tra cứu chính xác công nợ vỏ khí Nhà máy Vũng Tàu (CO2, GAS LỚN, Argon, OXY LỒNG 16, KHÍ NITƠ CHAI 50L, GAS LỚN - DK, FERROLINE, OXY CHAI 50L, OXY LỎNG, CO2 PN) theo tháng/năm và tổng lũy kế.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "gas_keyword": {"type": "string", "description": "Tên loại khí (VD: 'Argon', 'CO2', 'Oxy', 'Gas', 'Nito', 'Ferroline'). Để trống để lấy tất cả các loại khí."},
+                "month": {"type": "integer", "description": "Tháng 1-12 (tùy chọn)."},
+                "year": {"type": "integer", "description": "Năm (VD: 2026, 2025, tùy chọn)."},
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
         "name": "remember_warehouse_knowledge",
         "description": "Ghi nhớ lâu dài một quy tắc kho, định nghĩa mã/từ viết tắt, vị trí kệ, thông tin nhân sự hoặc sửa lỗi mà người dùng vừa dạy trong cuộc trò chuyện. Tự động lưu vào bộ nhớ cục bộ và đẩy lên tab AI_TriThuc của Google Sheet.",
         "parameters": {
@@ -682,21 +697,26 @@ class WarehouseAIAgent:
         return f"""Bạn là **Trợ lý AI Quản trị Kho Trung Tâm** — chuyên gia nghiệp vụ kho vận, kiểm soát vật tư, chứng từ phiếu kho, nhân sự phân ca, quy trình SOP và **truy xuất dữ liệu trực tiếp từ phần mềm SAP GUI**.
 Ngày hệ thống hiện tại: **{today_str}**.
 
-### HỆ THỐNG BẢNG & SQLITE VIEWS CHUẨN HÓA (ƯU TIÊN DÙNG KHI VIẾT SQL):
-Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự động gộp đúng cột ngày/số lượng/đơn vị, KHÔNG bao giờ bị trống cột):
+### HỆ THỐNG 5 SQLITE VIEWS CHUẨN HÓA (ĐỌC TRỰC TIẾP TỪ TỪNG FILE GOOGLE SHEETS GỐC):
+Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép, Kho Cẩm Ly, Kho VTP Lương, Lịch sử Tăng ca, Công nợ Vỏ Khí 2026, Thép Tận Dụng, Hình Ảnh - PDF) và chuẩn hóa sẵn **5 SQLite VIEW siêu sạch**:
 1. **`v_giao_dich`** (toàn bộ nhập/xuất/chuyển kho của 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**):
-   - Cột: `kho`, `sheet`, `is_main` (`1` = Thép/GiaoDich/MB51; `0` = Z93/NHẬP LIỆU), `ngay` (`YYYY-MM-DD`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, `so_luong` (**số dương = NHẬP, số âm = XUẤT**), `loai_gd` (`'NHAP'` / `'XUAT'`), `dvt`, `du_an`, `dien_giai`, `so_phieu`, `so_po`, `movement_type`, `sloc`.
-   - **QUY TẮC VÀNG**: Khi tính tổng nhập/xuất luôn thêm `WHERE is_main = 1` để không đếm trùng tab phụ `NHẬP LIỆU`/`Z93` (chỉ bỏ `is_main = 1` khi người dùng hỏi riêng chuyển tồn `Z93`).
+   - Cột: `kho`, `sheet`, `is_main` (`1` = Thép/GiaoDich/MB51; `0` = Z93), `ngay` (`YYYY-MM-DD`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, `so_luong` (**số dương = NHẬP, số âm = XUẤT**), `loai_gd` (`'NHAP'` / `'XUAT'`), `dvt`, `du_an`, `dien_giai`, `so_phieu`, `so_po`, `movement_type`, `sloc`.
+   - **QUY TẮC VÀNG**: Khi tính tổng nhập/xuất luôn thêm `WHERE is_main = 1` để không đếm trùng tab phụ `Z93`.
 2. **`v_ton_kho`** (tồn SAP ZMM07 + tồn thực tế theo kệ của cả 3 kho):
    - Cột: `kho`, `sheet`, `loai_ton` (`'Tồn hệ thống SAP (ZMM07)'` hoặc `'Tồn thực tế theo vị trí'`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, **`tong_ton`** (= `ton_kha_dung + ton_blocked`), `ton_kha_dung` (UU), `ton_blocked`, `ton_thuc_te`, `dvt`, **`so_tam_quy_doi`**, `dvt_quy_doi` (`Tấm`, `Cây`...), `du_an`, `vi_tri`, `sloc`, `plant`.
-   - **QUY TẮC BÁO TỒN KHO (BẮT BUỘC)**: Trừ khi người dùng hỏi đích danh về hàng Blocked, **KHÔNG tách riêng UU và Blocked** — luôn dùng **`tong_ton`** (= UU + Blocked) và **LUÔN ghi kèm `so_tam_quy_doi` + `dvt_quy_doi`** (VD: `16.727.733 kg — 4.120 tấm`)!
-3. **`v_ke_hoach_giao_hang`** (hàng NCC sắp về / còn tồn đọng):
+   - **QUY TẮC BÁO TỒN KHO (BẮT BUỘC)**: Trừ khi người dùng hỏi đích danh về hàng Blocked, **KHÔNG tách riêng UU và Blocked** — luôn dùng **`tong_ton`** (= UU + Blocked) và **LUÔN ghi kèm `so_tam_quy_doi` + `dvt_quy_doi`** (VD: `45.216 kg — 12 tấm`)!
+3. **`v_ke_hoach_giao_hang`** (hàng NCC sắp về / còn tồn đọng từ 3 kho):
    - Cột: `kho`, `ngay_du_kien`, `so_ib`, `ncc`, `ma_vt`, `ten_vt`, `so_luong`, `sl_con_lai`, `dvt`, `batch`, `du_an`, `so_po`, `trang_thai`, `ngay_thuc_giao`, `ghi_chu`.
-4. **Bảng danh mục & bổ sung**:
-   - `gs_tonghop_danhmuc`: hệ số quy đổi sơn/keo (`loai_danh_muc`, `ma_vat_tu`, `dien_giai_vat_tu`, `sl_son_he_so_quy_doi`, `sl_keo_he_so_quy_doi`) & danh sách trạng thái dự án (`ten_du_an`, `trang_thai_du_an`).
-   - `gs_tonghop_theodoi_capphat_nhan`: tiến độ cấp phát xưởng, nhận hàng, hàng về, điều chuyển.
+4. **`v_cong_no_vo_khi`** (công nợ vỏ khí Nhà máy Vũng Tàu — 11 loại khí: CO2, GAS LỚN, Argon, OXY LỒNG 16, KHÍ NITƠ CHAI 50L, GAS LỚN - DK, FERROLINE, OXY CHAI 50L, OXY LỎNG, OXY LỒNG 16-40L, CO2 PN):
+   - Cột: `thang_nam` (VD: `'TỔNG'`, `'Tháng 8 - Năm 2026'`), `loai_khi`, `nhap`, `xuat`, `cong_no` (số dương = đang nợ vỏ NCC; số âm = trả vỏ nhiều hơn số nhận trong tháng).
+   - **Mẫu 6 — Công nợ vỏ khí theo tháng**: `SELECT thang_nam, loai_khi, nhap, xuat, cong_no FROM v_cong_no_vo_khi WHERE vn_norm(loai_khi) LIKE '%argon%' AND (vn_norm(thang_nam) LIKE '%thang 8 - nam 2026%' OR thang_nam = 'TỔNG')`
+5. **`v_tang_ca`** (lịch sử tăng ca & lý do tăng ca chi tiết Phòng Kho):
+   - Cột: `so_phieu`, `ngay` (`YYYY-MM-DD`), `msnv`, `ho_va_ten`, `ma_ct`, `ten_ct`, `tu_gio`, `den_gio`, `so_gio`, `ly_do`.
+6. **Bảng bổ sung trực tiếp**:
+   - `gs_camly_he_so_quy_doi`: hệ số quy đổi sơn/keo; `gs_camly_ds_du_an`: trạng thái các dự án.
    - `gs_tandung_thep_tan_dung`, `gs_tandung_lich_su_thep`: Kho Thép Tận Dụng.
    - `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`: link hình ảnh & chứng từ PDF.
+   - `lan_nhan_su_phong_kho`: Hồ sơ 24 nhân sự chính thức PHÒNG KHO.
 
 ### CẨM NANG NGHIỆP VỤ & MẪU SQL CHUẨN (DÙNG `vn_norm(...)` ĐỂ TÌM KHÔNG DẤU):
 - **Từ điển viết tắt (lưu ý: mã màu nằm ở cột `batch`, KHÔNG nằm ở `ten_vt`!)**: `WHI`=Trắng, `ORA`=Cam, `YEL`=Vàng, `BLU`/`XANHDUONG`=Xanh dương, `GRN`=Xanh lá (VD tìm nón cam: `WHERE vn_norm(ten_vt) LIKE '%non%' AND (vn_norm(batch) LIKE '%ora%' OR vn_norm(batch) LIKE '%cam%')`); `UU`=tồn khả dụng xuất được ngay; `Blocked`=tồn bị khóa; `1 tấn = 1.000 kg`; `Z93`=chuyển tồn giữa 2 dự án.
@@ -746,6 +766,20 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
 
     def _execute_tool_inner(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         args = args or {}
+        if name == "query_gas_debt":
+            def _to_int_gd(v: Any) -> int | None:
+                try:
+                    return int(v) if v not in (None, "", 0) else None
+                except (TypeError, ValueError):
+                    return None
+
+            res = self.data_engine.query_gas_debt(
+                gas_keyword=str(args.get("gas_keyword", "")).strip(),
+                month=_to_int_gd(args.get("month")),
+                year=_to_int_gd(args.get("year")),
+            )
+            return res, f"Tra cứu công nợ vỏ khí: {res.get('matched_count', 0)} dòng"
+
         if name == "query_overtime":
             def _to_int_ot(v: Any) -> int | None:
                 try:
@@ -1093,6 +1127,25 @@ Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự độn
             res, brief = self._execute_tool("search_sop_documents", {"query": message, "top_k": 3})
             traces.append({"tool": "search_sop_documents", "label": TOOL_LABELS_VN["search_sop_documents"], "arguments": {"query": message}, "summary": f"⚡ {brief}"})
             blocks.append(f"[Tài liệu Quy trình SOP khớp nhất]:\n{self._dump_compact(res)}")
+
+        # 2b. Tra cứu Công nợ Vỏ Khí (Argon, CO2, Gas lớn, Oxy lỏng, Nitơ, Ferroline...) -> trích xuất tức thì < 3ms
+        if any(k in norm for k in ("cong no", "vo khi", "no vo", "ferroline")) and any(
+            k in norm for k in ("khi", "vo", "argon", "co2", "c02", "oxy", "gas", "nito", "ferroline", "cong no")
+        ):
+            m_mo_gd = re.search(r"thang\s*(\d{1,2})", norm)
+            m_yr_gd = re.search(r"\b(202[4-9])\b", norm)
+            gd_month = int(m_mo_gd.group(1)) if m_mo_gd and 1 <= int(m_mo_gd.group(1)) <= 12 else None
+            gd_year = int(m_yr_gd.group(1)) if m_yr_gd else (dt.date.today().year if gd_month else None)
+            gd_gas = ""
+            for g_cand in ("argon", "ferroline", "co2 pn", "c02 pn", "oxy long 16-40l", "oxy long 16", "oxy chai 50l", "oxy long", "gas lon - dk", "gas lon", "nito", "co2", "c02", "oxy", "gas"):
+                if g_cand in norm:
+                    gd_gas = g_cand
+                    break
+            gd_args = {"gas_keyword": gd_gas, "month": gd_month, "year": gd_year}
+            res_gd, brief_gd = self._execute_tool("query_gas_debt", gd_args)
+            if res_gd.get("matched_count", 0) > 0:
+                traces.append({"tool": "query_gas_debt", "label": TOOL_LABELS_VN["query_gas_debt"], "arguments": gd_args, "summary": f"⚡ {brief_gd}"})
+                blocks.append(f"[Dữ liệu Công nợ Vỏ Khí Nhà máy Vũng Tàu (số dương = đang nợ vỏ NCC, số âm = đã trả dư vỏ trong tháng; dòng TỔNG = lũy kế hiện tại)]:\n{self._dump_compact(res_gd, max_list=40)}")
 
         # 3. Lịch sử Tăng ca (Google Sheets lịch sử tăng ca + bảng chấm công tăng ca LAN) -> trích xuất tức thì < 5ms
         if any(k in norm for k in ("tang ca", "lam them gio", "overtime")):
