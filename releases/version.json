@@ -1,1 +1,5 @@
-﻿{"version": "1.1.1", "zip": "KhoAI_Portable.zip", "notes": "Tu dong cap nhat tu GitHub, sua nut Mo rong, giao dien toi gian va logo moi."}
+﻿{
+  "version": "1.2.0",
+  "zip": "KhoAI_Portable.zip",
+  "notes": "Tu hoc & ghi nho AI_TriThuc, khung Nap Data moi cho AI tu hieu, ho tro link Drive .xlsx (cong no khi), tra cuu tang ca sieu toc & uu tien Chrome."
+}
