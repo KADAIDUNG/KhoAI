@@ -1362,7 +1362,11 @@ class WarehouseDataEngine:
                         COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, COALESCE(NULLIF(project_name, ''), don_vi_nhan) AS du_an, document_header_text AS dien_giai,
                         CAST(material_document AS TEXT) AS so_phieu, CAST(purchase_order AS TEXT) AS so_po,
                         CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc,
-                        CAST(reason_for_movement AS TEXT) AS reason_for_movement,
+                        CASE
+                            WHEN TRIM(CAST(reason_for_movement AS TEXT)) LIKE '%.0'
+                            THEN substr(TRIM(CAST(reason_for_movement AS TEXT)), 1, length(TRIM(CAST(reason_for_movement AS TEXT))) - 2)
+                            ELSE TRIM(COALESCE(CAST(reason_for_movement AS TEXT), ''))
+                        END AS reason_for_movement,
                         CASE
                             WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('1', '1.0') THEN 'Cấp mới'
                             WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('2', '2.0') THEN 'Cấp đổi'

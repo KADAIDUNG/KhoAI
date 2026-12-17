@@ -1208,10 +1208,12 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         }
         matched_allocs = [lbl for k_a, lbl in alloc_map.items() if k_a in norm]
         if matched_allocs or "reason for movement" in norm:
+            m_dmy_a = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](202\d))?\b", norm)
+            norm_no_date_a = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]202\d)?\b", " ", norm)
             kw_alloc = re.sub(
-                r"\b(giao dich|phieu|xuat|nhap|kho|vtp|mb51|cap moi|cap doi|cap tham nien|reason for movement|vat tu|hang hoa|hang|trong|cua|cac|nhung|co|bao nhieu|luot|thong ke|danh sach|tra cuu|kiem tra|liet ke|chi tiet|tat ca|toan bo|cho|toi|minh|xem|tong|so luong|duoc|da|nao|gi|la|va|di|nhe|nha|thang\s*\d{1,2}|thang nay|thang truoc|tuan nay|hom nay|hom qua|ngay|nam|20\d{2})\b",
+                r"\b(giao dich|phieu|xuat|nhap|kho|vtp|mb51|cap moi|cap doi|cap tham nien|reason for movement|vat tu|hang hoa|hang|trong|cua|cac|nhung|co|bao nhieu|luot|thong ke|danh sach|tra cuu|kiem tra|liet ke|chi tiet|tat ca|toan bo|cho|toi|minh|xem|gium|giup|tong|so luong|duoc|da|nao|gi|la|va|di|nhe|nha|thang\s*\d{1,2}|thang nay|thang truoc|tuan nay|hom nay|hom qua|ngay|nam|20\d{2})\b",
                 " ",
-                norm,
+                norm_no_date_a,
             )
             kw_alloc = re.sub(r"\s+", " ", kw_alloc).strip()
             where_a = ["kho = 'Kho VTP'", "is_main = 1"]
@@ -1224,14 +1226,24 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
                 for tok_a in kw_alloc.split()[:4]:
                     tok_safe = tok_a.replace("'", "''")
                     where_a.append(f"_search_norm LIKE '%{tok_safe}%'")
-            m_mo_a = re.search(r"thang\s*(\d{1,2})", norm)
-            m_yr_a = re.search(r"\b(202\d)\b", norm)
-            if m_mo_a:
-                mm_a = int(m_mo_a.group(1))
-                yy_a = int(m_yr_a.group(1)) if m_yr_a else dt.date.today().year
-                where_a.append(f"ngay LIKE '{yy_a:04d}-{mm_a:02d}%'")
-            elif m_yr_a:
-                where_a.append(f"ngay LIKE '{int(m_yr_a.group(1)):04d}%'")
+            if m_dmy_a:
+                dd_a, mm_a = int(m_dmy_a.group(1)), int(m_dmy_a.group(2))
+                yy_a = int(m_dmy_a.group(3)) if m_dmy_a.group(3) else dt.date.today().year
+                if 1 <= mm_a <= 12 and 1 <= dd_a <= 31:
+                    where_a.append(f"ngay LIKE '{yy_a:04d}-{mm_a:02d}-{dd_a:02d}%'")
+            elif "hom qua" in norm:
+                where_a.append(f"ngay LIKE '{(dt.date.today() - dt.timedelta(days=1)).isoformat()}%'")
+            elif "hom nay" in norm:
+                where_a.append(f"ngay LIKE '{dt.date.today().isoformat()}%'")
+            else:
+                m_mo_a = re.search(r"thang\s*(\d{1,2})", norm)
+                m_yr_a = re.search(r"\b(202\d)\b", norm)
+                if m_mo_a:
+                    mm_a = int(m_mo_a.group(1))
+                    yy_a = int(m_yr_a.group(1)) if m_yr_a else dt.date.today().year
+                    where_a.append(f"ngay LIKE '{yy_a:04d}-{mm_a:02d}%'")
+                elif m_yr_a:
+                    where_a.append(f"ngay LIKE '{int(m_yr_a.group(1)):04d}%'")
             w_sql = " AND ".join(where_a)
             sum_res = self.data_engine.execute_readonly_sql(
                 f"SELECT loai_cap_phat, ma_vt, ten_vt, batch, dvt, COUNT(*) AS so_luot, ROUND(SUM(ABS(so_luong)), 2) AS tong_sl "
