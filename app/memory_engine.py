@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import json
 import re
 import threading
@@ -10,10 +12,12 @@ from typing import Any
 import httpx
 
 from app.config import DATA_DIR, GOOGLE_SHEETS_CONFIG_PATH, ensure_directories
-from app.text_utils import strip_accents, tokenize_vn
+from app.text_utils import sanitize_identifier, strip_accents, tokenize_vn
 
 MEMORY_FILE_PATH = DATA_DIR / "ai_memory.json"
 MEMORY_SHEET_TAB = "AI_TriThuc"
+DEFAULT_MEMORY_SHEET_ID = "1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc"
+DEFAULT_MEMORY_WEBAPP_URL = "https://script.google.com/macros/s/AKfycbwW5EwjhPfL24mSjK4k8jSessvKVuBdyZuduFhukbGtApLYnRjOe9GOPC7eczP-75Qm/exec"
 
 # Các mẫu nhận diện câu người dùng dạy/nhắc AI ghi nhớ trực tiếp
 EXPLICIT_REMEMBER_PATTERNS = (
@@ -102,16 +106,37 @@ class WarehouseMemoryEngine:
         )
 
     def _get_webapp_url(self) -> str:
-        if not GOOGLE_SHEETS_CONFIG_PATH.exists():
-            return ""
+        if GOOGLE_SHEETS_CONFIG_PATH.exists():
+            try:
+                items = json.loads(GOOGLE_SHEETS_CONFIG_PATH.read_text(encoding="utf-8"))
+                for it in items:
+                    if it.get("enabled", True) and it.get("webapp_url"):
+                        return str(it["webapp_url"]).strip()
+            except Exception:
+                pass
+        return DEFAULT_MEMORY_WEBAPP_URL
+
+    def pull_from_google_sheet(self, sheet_id: str = DEFAULT_MEMORY_SHEET_ID, tab_name: str = MEMORY_SHEET_TAB) -> int:
+        """Tải trực tiếp tab AI_TriThuc (~1KB qua Google gviz CSV) để MỌI máy trong phòng kho dùng chung 1 bộ não."""
+        url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/gviz/tq?tqx=out:csv&sheet={tab_name}"
         try:
-            items = json.loads(GOOGLE_SHEETS_CONFIG_PATH.read_text(encoding="utf-8"))
-            for it in items:
-                if it.get("enabled", True) and it.get("webapp_url"):
-                    return str(it["webapp_url"]).strip()
+            r = httpx.get(url, timeout=12.0, follow_redirects=True)
+            if r.status_code != 200 or not r.text.strip():
+                return 0
+            reader = csv.reader(io.StringIO(r.text))
+            rows_raw = list(reader)
+            if len(rows_raw) < 2:
+                return 0
+            headers = [sanitize_identifier(h, fallback=f"col_{i}") for i, h in enumerate(rows_raw[0])]
+            parsed_rows: list[dict[str, Any]] = []
+            for row in rows_raw[1:]:
+                if not any(str(c or "").strip() for c in row):
+                    continue
+                d = {headers[i]: (row[i].strip() if i < len(row) else "") for i in range(len(headers))}
+                parsed_rows.append(d)
+            return self.sync_from_sheet_rows(parsed_rows)
         except Exception:
-            pass
-        return ""
+            return 0
 
     def list_memories(self, include_inactive: bool = False) -> list[dict[str, Any]]:
         with self._lock:

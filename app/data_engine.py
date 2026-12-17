@@ -1296,7 +1296,7 @@ class WarehouseDataEngine:
                              WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
                         base_unit_of_measure AS dvt, project_name AS du_an, document_header_text AS dien_giai,
                         CAST(material_document AS TEXT) AS so_phieu, CAST(purchase_order AS TEXT) AS so_po,
-                        '' AS movement_type, '' AS sloc, _search_norm
+                        '' AS movement_type, '' AS sloc, '' AS reason_for_movement, '' AS loai_cap_phat, _search_norm
                     FROM gs_thep_thep
                     """
                 )
@@ -1312,7 +1312,8 @@ class WarehouseDataEngine:
                              WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
                         COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, wbs_description AS du_an, document_header_text AS dien_giai,
                         CAST(material_document AS TEXT) AS so_phieu, '' AS so_po,
-                        CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc, _search_norm
+                        CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc,
+                        '' AS reason_for_movement, '' AS loai_cap_phat, _search_norm
                     FROM gs_thep_z93
                     """
                 )
@@ -1327,7 +1328,7 @@ class WarehouseDataEngine:
                         CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(qty_in_unit_of_entry AS TEXT), ''), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
                              WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(qty_in_unit_of_entry AS TEXT), ''), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
                         unit_of_entry AS dvt, COALESCE(NULLIF(project_name, ''), don_vi_nhan) AS du_an, document_header_text AS dien_giai,
-                        '' AS so_phieu, '' AS so_po, '' AS movement_type, '' AS sloc, _search_norm
+                        '' AS so_phieu, '' AS so_po, '' AS movement_type, '' AS sloc, '' AS reason_for_movement, '' AS loai_cap_phat, _search_norm
                     FROM gs_camly_giaodich
                     """
                 )
@@ -1343,7 +1344,8 @@ class WarehouseDataEngine:
                              WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
                         COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, COALESCE(NULLIF(project_name, ''), wbs_description) AS du_an, document_header_text AS dien_giai,
                         CAST(material_document AS TEXT) AS so_phieu, '' AS so_po,
-                        CAST(movement_type_text AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc, _search_norm
+                        CAST(movement_type_text AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc,
+                        '' AS reason_for_movement, '' AS loai_cap_phat, _search_norm
                     FROM gs_camly_z93
                     """
                 )
@@ -1359,7 +1361,14 @@ class WarehouseDataEngine:
                              WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
                         COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, COALESCE(NULLIF(project_name, ''), don_vi_nhan) AS du_an, document_header_text AS dien_giai,
                         CAST(material_document AS TEXT) AS so_phieu, CAST(purchase_order AS TEXT) AS so_po,
-                        CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc, _search_norm
+                        CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc,
+                        CAST(reason_for_movement AS TEXT) AS reason_for_movement,
+                        CASE
+                            WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('1', '1.0') THEN 'Cấp đổi'
+                            WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('2', '2.0') THEN 'Cấp mới'
+                            ELSE ''
+                        END AS loai_cap_phat,
+                        _search_norm
                     FROM gs_vtpluong_mb51
                     """
                 )

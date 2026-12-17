@@ -77,7 +77,7 @@ async def _periodic_google_sheet_sync() -> None:
             if minutes > 0 and (ticks * 4) % max(60, minutes * 60) < 32:
                 try:
                     await data_engine.sync_all_google_sheets(force_reload=False)
-                    memory_engine.sync_from_sheet_rows(data_engine.get_sheet_memory_rows())
+                    await asyncio.to_thread(memory_engine.pull_from_google_sheet)
                     await asyncio.to_thread(memory_engine.push_pending_to_sheet)
                 except Exception:
                     pass
@@ -96,6 +96,7 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(asyncio.to_thread(ai_agent.warm_up))
     asyncio.create_task(asyncio.to_thread(data_engine.sync_lan_folders, False))
     asyncio.create_task(data_engine.sync_all_google_sheets(False))
+    asyncio.create_task(asyncio.to_thread(memory_engine.pull_from_google_sheet))
     asyncio.create_task(asyncio.to_thread(memory_engine.push_pending_to_sheet))
     _bg_sync_task = asyncio.create_task(_periodic_google_sheet_sync())
     try:
@@ -108,7 +109,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="1.3.0",
+    version="1.3.1",
     lifespan=lifespan,
 )
 
@@ -230,7 +231,7 @@ def delete_memory_endpoint(mem_id: str) -> dict[str, Any]:
 
 @app.post("/api/memory/sync")
 def sync_memory_endpoint() -> dict[str, Any]:
-    pulled = memory_engine.sync_from_sheet_rows(data_engine.get_sheet_memory_rows())
+    pulled = memory_engine.pull_from_google_sheet()
     pushed = memory_engine.push_pending_to_sheet()
     return {"pulled_from_sheet": pulled, "pushed_to_sheet": pushed}
 
