@@ -1,0 +1,658 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from app.ai_agent import WarehouseAIAgent
+from app.config import BASE_DIR, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, update_settings
+from app.data_engine import WarehouseDataEngine
+from app.lan_publisher import get_host_lan_ip, publish_lan_server_info
+from app.sap_connector import SapGuiConnector, load_sap_config, save_sap_config
+from app.seed_sample_data import ensure_sample_data, generate_sample_excel, generate_sample_sops
+from app.sop_engine import SopKnowledgeEngine
+
+STATIC_DIR = BASE_DIR / "static"
+
+data_engine = WarehouseDataEngine()
+sop_engine = SopKnowledgeEngine()
+sap_connector = SapGuiConnector()
+ai_agent = WarehouseAIAgent(data_engine=data_engine, sop_engine=sop_engine, sap_connector=sap_connector)
+
+_bg_sync_task: asyncio.Task | None = None
+
+
+async def _periodic_google_sheet_sync() -> None:
+    """Tự động theo dõi thư mục data/excel (khi người dùng xuất file mới từ SAP) và đồng bộ Google Sheets định kỳ."""
+    last_excel_signature: tuple[tuple[str, float, int], ...] | None = None
+
+    def _compute_excel_sig() -> tuple[tuple[str, float, int], ...]:
+        ensure_directories()
+        files = sorted(
+            [f for f in list(EXCEL_DIR.glob("*.xlsx")) + list(EXCEL_DIR.glob("*.csv")) if not f.name.startswith("~$")],
+            key=lambda p: p.name.lower(),
+        )
+        return tuple((f.name, round(f.stat().st_mtime, 1), f.stat().st_size) for f in files)
+
+    last_excel_signature = _compute_excel_sig()
+    ticks = 0
+    while True:
+        await asyncio.sleep(4)
+        ticks += 1
+        # Tự động nạp ngay trong 4 giây khi có file Excel/CSV mới xuất từ SAP lưu vào thư mục data/excel
+        try:
+            cur_sig = _compute_excel_sig()
+            if cur_sig != last_excel_signature:
+                last_excel_signature = cur_sig
+                data_engine.reload_all_files()
+        except Exception:
+            pass
+
+        # Kiểm tra thay đổi trên thư mục mạng LAN (172.18.100.60) mỗi ~60 giây (Zero-Lock, chỉ đọc lại khi mtime/size đổi)
+        if ticks % 15 == 0:
+            try:
+                await asyncio.to_thread(data_engine.sync_lan_folders, False)
+            except Exception:
+                pass
+
+        # Kiểm tra chu kỳ đồng bộ đa nguồn Google Sheets mỗi ~32 giây (tải song song & chỉ nạp lại khi SHA-256 thay đổi)
+        if ticks % 8 == 0:
+            settings = get_settings()
+            minutes = settings.get("auto_sync_minutes", 5)
+            if minutes > 0 and (ticks * 4) % max(60, minutes * 60) < 32:
+                try:
+                    await data_engine.sync_all_google_sheets(force_reload=False)
+                except Exception:
+                    pass
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _bg_sync_task
+    ensure_sample_data()
+    data_engine.reload_all_files()
+    data_engine.ingest_google_sheets_cache(force=False)
+    sop_engine.reload()
+    # Xuất địa chỉ LAN Server & bộ mở nhanh ra 04-KHO\KhoAI + đồng bộ LAN & 5 Google Sheets bất đồng bộ
+    asyncio.create_task(asyncio.to_thread(publish_lan_server_info, 8000))
+    asyncio.create_task(asyncio.to_thread(ai_agent.warm_up))
+    asyncio.create_task(asyncio.to_thread(data_engine.sync_lan_folders, False))
+    asyncio.create_task(data_engine.sync_all_google_sheets(False))
+    _bg_sync_task = asyncio.create_task(_periodic_google_sheet_sync())
+    try:
+        yield
+    finally:
+        if _bg_sync_task:
+            _bg_sync_task.cancel()
+
+
+app = FastAPI(
+    title="AI Chatbot Bộ Phận Kho",
+    description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
+    version="1.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# -------------------- SCHEMAS --------------------
+
+
+class ChatRequest(BaseModel):
+    message: str
+    session_id: str = "default"
+    model: str | None = None
+
+
+class ResetSessionRequest(BaseModel):
+    session_id: str = "default"
+
+
+class GoogleSheetSyncRequest(BaseModel):
+    sheet_url: str
+    label: str = ""
+    auto_sync_minutes: int | None = None
+
+
+class GoogleSheetRemoveRequest(BaseModel):
+    sheet_id: str
+
+
+class SettingsUpdateRequest(BaseModel):
+    api_key: str | None = None
+    model: str | None = None
+    google_sheet_url: str | None = None
+    auto_sync_minutes: int | None = None
+
+
+class SopCreateRequest(BaseModel):
+    title: str
+    content: str
+    filename: str | None = None
+
+
+class SapConfigUpdateRequest(BaseModel):
+    enabled: bool | None = None
+    auto_login: bool | None = None
+    connection_name: str | None = None
+    client: str | None = None
+    username: str | None = None
+    password: str | None = None
+    language: str | None = None
+    default_plant: str | None = None
+    default_sloc: str | None = None
+    date_format: str | None = None
+    extra_allowed_tcodes: str | list[str] | None = None
+
+
+class SapInspectRequest(BaseModel):
+    tcode: str
+
+
+class SapQueryRequest(BaseModel):
+    tcode: str
+    material: str = ""
+    plant: str = ""
+    storage_location: str = ""
+    date_from: str = ""
+    date_to: str = ""
+    movement_type: str = ""
+    max_rows: int = 200
+
+
+class LanFolderAddRequest(BaseModel):
+    path: str
+    label: str = ""
+    recent_only: bool = True
+
+
+class LanFolderRemoveRequest(BaseModel):
+    path: str
+
+
+# -------------------- ENDPOINTS --------------------
+
+
+@app.get("/api/health")
+def health_check() -> dict[str, Any]:
+    settings = get_settings()
+    lan_ip = get_host_lan_ip()
+    return {
+        "status": "ok",
+        "lan_ip": lan_ip,
+        "lan_url": f"http://{lan_ip}:8000",
+        "has_api_key": settings["has_api_key"],
+        "masked_api_key": settings["masked_api_key"],
+        "model": settings["model"],
+        "supported_models": settings["supported_models"],
+        "google_sheet_url": settings["google_sheet_url"],
+        "auto_sync_minutes": settings["auto_sync_minutes"],
+        "last_sync_at": data_engine.last_sync_at,
+    }
+
+
+@app.get("/api/network-info")
+def network_info_endpoint() -> dict[str, Any]:
+    return publish_lan_server_info(port=8000)
+
+
+@app.get("/api/dashboard")
+def get_dashboard() -> dict[str, Any]:
+    sops = sop_engine.list_documents()
+    summary = data_engine.get_dashboard_summary(sop_count=len(sops))
+    catalog = data_engine.get_catalog()
+    files = data_engine.list_excel_files()
+    gsheets = data_engine.get_google_sheets_config()
+    settings = get_settings()
+    return {
+        "summary": summary,
+        "catalog": catalog,
+        "files": files,
+        "google_sheets": gsheets,
+        "sops": sops,
+        "ai_status": {
+            "has_api_key": settings["has_api_key"],
+            "masked_api_key": settings["masked_api_key"],
+            "model": settings["model"],
+            "google_sheet_url": settings["google_sheet_url"],
+            "auto_sync_minutes": settings["auto_sync_minutes"],
+        },
+    }
+
+
+@app.post("/api/chat")
+def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
+    msg = req.message.strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
+    return ai_agent.chat(
+        message=msg,
+        session_id=req.session_id.strip() or "default",
+        model_override=req.model,
+    )
+
+
+@app.post("/api/chat/stream")
+def chat_stream_endpoint(req: ChatRequest):
+    msg = req.message.strip()
+    if not msg:
+        raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
+    sid = req.session_id.strip() or "default"
+
+    def event_gen():
+        for evt in ai_agent.chat_stream(message=msg, session_id=sid, model_override=req.model):
+            yield json.dumps(evt, ensure_ascii=False, default=str) + "\n"
+
+    return StreamingResponse(event_gen(), media_type="application/x-ndjson")
+
+
+@app.post("/api/chat/reset")
+def reset_chat_endpoint(req: ResetSessionRequest) -> dict[str, Any]:
+    ai_agent.reset_session(req.session_id.strip() or "default")
+    return {"status": "reset", "session_id": req.session_id}
+
+
+@app.get("/api/data/files")
+def list_data_files() -> dict[str, Any]:
+    return {
+        "files": data_engine.list_excel_files(),
+        "catalog": data_engine.get_catalog(),
+        "last_sync_at": data_engine.last_sync_at,
+    }
+
+
+@app.get("/api/data/table/{table_name}")
+def preview_data_table(
+    table_name: str,
+    search: str = Query(default=""),
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, Any]:
+    try:
+        return data_engine.preview_table(table_name=table_name, search=search, limit=limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/data/upload-excel")
+async def upload_excel_file(
+    file: UploadFile = File(...),
+    replace_existing: bool = Form(default=False),
+) -> dict[str, Any]:
+    ensure_directories()
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Không xác định được tên file tải lên.")
+    safe_name = Path(file.filename).name
+    ext = Path(safe_name).suffix.lower()
+    if ext not in {".xlsx", ".csv"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Hệ thống hỗ trợ định dạng .xlsx (Excel) hoặc .csv. Nếu file của bạn là .xls cũ, vui lòng lưu thành .xlsx.",
+        )
+
+    if replace_existing:
+        for old_f in list(EXCEL_DIR.glob("*.xlsx")) + list(EXCEL_DIR.glob("*.csv")):
+            if old_f.name != safe_name:
+                old_f.unlink(missing_ok=True)
+
+    target = EXCEL_DIR / safe_name
+    content = await file.read()
+    target.write_bytes(content)
+
+    reload_result = data_engine.reload_all_files()
+    return {
+        "message": f"Đã nạp thành công file '{safe_name}' vào hệ thống kho.",
+        "filename": safe_name,
+        "reload": reload_result,
+    }
+
+
+@app.get("/api/data/download/{filename}")
+def download_excel_file(filename: str):
+    safe_name = Path(filename).name
+    target = EXCEL_DIR / safe_name
+    if not target.exists():
+        target = GSHEETS_DIR / safe_name
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy file '{safe_name}'.")
+    return FileResponse(
+        path=str(target),
+        filename=safe_name,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+
+
+@app.delete("/api/data/files/{filename}")
+def delete_excel_file(filename: str) -> dict[str, Any]:
+    safe_name = Path(filename).name
+    target = EXCEL_DIR / safe_name
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy file '{safe_name}'.")
+    target.unlink()
+    reload_result = data_engine.reload_all_files()
+    return {
+        "message": f"Đã xóa file '{safe_name}' và cập nhật lại dữ liệu kho.",
+        "reload": reload_result,
+    }
+
+
+@app.post("/api/data/reload")
+async def manual_reload_data() -> dict[str, Any]:
+    data_res = data_engine.reload_all_files()
+    gs_res = await data_engine.sync_all_google_sheets(force_reload=False)
+    lan_res = await asyncio.to_thread(data_engine.sync_lan_folders, True)
+    sop_res = sop_engine.reload()
+    return {
+        "message": "Đã làm mới toàn bộ 5+ Google Sheets, Excel cục bộ, Thư mục mạng LAN và tài liệu quy trình SOP.",
+        "data": data_res,
+        "google_sheets": gs_res,
+        "lan": lan_res,
+        "sops": sop_res,
+    }
+
+
+@app.get("/api/data/lan-folders")
+def list_lan_folders_endpoint() -> dict[str, Any]:
+    return {
+        "folders": data_engine.get_lan_folders_config(),
+        "available_files": data_engine.list_all_available_lan_files(),
+    }
+
+
+@app.post("/api/data/lan-folders")
+def add_lan_folder_endpoint(req: LanFolderAddRequest) -> dict[str, Any]:
+    try:
+        added = data_engine.add_lan_folder(req.path, label=req.label, recent_only=req.recent_only)
+        sync_res = data_engine.sync_lan_folders(force=True)
+        return {
+            "message": f"Đã kết nối và đồng bộ thư mục mạng LAN: {added['path']}",
+            "folder": added,
+            "sync": sync_res,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/data/lan-folders/remove")
+def remove_lan_folder_endpoint(req: LanFolderRemoveRequest) -> dict[str, Any]:
+    remaining = data_engine.remove_lan_folder(req.path)
+    sync_res = data_engine.sync_lan_folders(force=True)
+    return {
+        "message": "Đã gỡ thư mục mạng LAN khỏi danh sách đồng bộ.",
+        "folders": remaining,
+        "sync": sync_res,
+    }
+
+
+@app.post("/api/data/lan-sync")
+def sync_lan_now_endpoint() -> dict[str, Any]:
+    sync_res = data_engine.sync_lan_folders(force=True)
+    return {
+        "message": f"Đã đồng bộ {sync_res.get('synced_files', 0)} file ({sync_res.get('tables_count', 0)} bảng dữ liệu) từ mạng LAN!",
+        **sync_res,
+    }
+
+
+@app.post("/api/data/reset-sample")
+def reset_sample_data() -> dict[str, Any]:
+    generate_sample_excel(force=True)
+    generate_sample_sops(force=True)
+    data_res = data_engine.reload_all_files()
+    sop_res = sop_engine.reload()
+    return {
+        "message": "Đã khôi phục bộ dữ liệu Excel và quy trình kho mẫu.",
+        "data": data_res,
+        "sops": sop_res,
+    }
+
+
+@app.get("/api/data/google-sheets")
+def list_google_sheets_endpoint() -> dict[str, Any]:
+    return {
+        "google_sheets": data_engine.get_google_sheets_config(),
+        "auto_sync_minutes": get_settings()["auto_sync_minutes"],
+    }
+
+
+@app.post("/api/data/sync-all-google-sheets")
+async def sync_all_google_sheets_endpoint() -> dict[str, Any]:
+    res = await data_engine.sync_all_google_sheets(force_reload=False)
+    return {
+        "message": f"Đã đồng bộ {res.get('total_configured', 0)} Google Sheets kho ({res.get('updated_files', 0)} file có thay đổi mới)!",
+        **res,
+    }
+
+
+@app.post("/api/data/google-sheets/remove")
+def remove_google_sheet_endpoint(req: GoogleSheetRemoveRequest) -> dict[str, Any]:
+    remaining = data_engine.remove_google_sheet(req.sheet_id)
+    return {
+        "message": "Đã gỡ Google Sheets khỏi danh sách đồng bộ.",
+        "google_sheets": remaining,
+    }
+
+
+@app.post("/api/data/sync-google-sheet")
+async def sync_google_sheet_endpoint(req: GoogleSheetSyncRequest) -> dict[str, Any]:
+    try:
+        res = await data_engine.sync_from_google_sheet(req.sheet_url, label=req.label)
+        update_settings(
+            google_sheet_url=req.sheet_url,
+            auto_sync_minutes=req.auto_sync_minutes,
+        )
+        return {
+            "message": f"Đã liên kết & đồng bộ Google Sheets '{res.get('label', '')}' thành công!",
+            **res,
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Lỗi kết nối Google Sheets: {exc}",
+        ) from exc
+
+
+# -------------------- SOP ENDPOINTS --------------------
+
+
+@app.get("/api/sops")
+def list_sops() -> dict[str, Any]:
+    return {"documents": sop_engine.list_documents()}
+
+
+@app.get("/api/sops/{filename}")
+def get_sop_detail(filename: str) -> dict[str, Any]:
+    try:
+        return sop_engine.get_document_content(filename)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/sops")
+def create_or_update_sop(req: SopCreateRequest) -> dict[str, Any]:
+    if not req.title.strip() or not req.content.strip():
+        raise HTTPException(status_code=400, detail="Tiêu đề và nội dung quy trình không được để trống.")
+    saved = sop_engine.save_markdown_sop(
+        title=req.title,
+        content=req.content,
+        filename=req.filename,
+    )
+    return {"message": "Đã lưu tài liệu quy trình SOP.", **saved}
+
+
+@app.post("/api/sops/upload")
+async def upload_sop_file(file: UploadFile = File(...)) -> dict[str, Any]:
+    ensure_directories()
+    if not file.filename:
+        raise HTTPException(status_code=400, detail="Không xác định được tên file.")
+    safe_name = Path(file.filename).name
+    ext = Path(safe_name).suffix.lower()
+    if ext not in {".md", ".txt", ".docx"}:
+        raise HTTPException(
+            status_code=400,
+            detail="Tài liệu quy trình hỗ trợ định dạng Word (.docx), Markdown (.md) hoặc Văn bản (.txt).",
+        )
+    target = SOP_DIR / safe_name
+    target.write_bytes(await file.read())
+    reload_res = sop_engine.reload()
+    return {
+        "message": f"Đã nạp tài liệu quy trình '{safe_name}'.",
+        "filename": safe_name,
+        "sops": reload_res,
+    }
+
+
+@app.delete("/api/sops/{filename}")
+def delete_sop_file(filename: str) -> dict[str, Any]:
+    safe_name = Path(filename).name
+    target = SOP_DIR / safe_name
+    if not target.exists():
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy tài liệu '{safe_name}'.")
+    target.unlink()
+    reload_res = sop_engine.reload()
+    return {"message": f"Đã xóa tài liệu '{safe_name}'.", "sops": reload_res}
+
+
+# -------------------- SETTINGS & SAP ENDPOINTS --------------------
+
+
+@app.get("/api/sap/config")
+def get_sap_config_endpoint() -> dict[str, Any]:
+    cfg = load_sap_config(include_decrypted_password=False)
+    return {
+        **cfg,
+        "allowed_tcodes": sap_connector.get_allowed_tcodes(),
+    }
+
+
+@app.post("/api/sap/config")
+def update_sap_config_endpoint(req: SapConfigUpdateRequest) -> dict[str, Any]:
+    saved = save_sap_config(req.model_dump(exclude_none=True))
+    return {
+        "message": "Đã lưu cấu hình kết nối & tự động đăng nhập SAP an toàn (mật khẩu mã hóa DPAPI).",
+        **saved,
+        "allowed_tcodes": sap_connector.get_allowed_tcodes(),
+    }
+
+
+@app.post("/api/sap/test")
+def test_sap_connection_endpoint() -> dict[str, Any]:
+    try:
+        info = sap_connector.test_connection()
+        return {
+            "message": f"Kết nối SAP thành công! Hệ thống: {info['system_name']} (Client {info['client']}) — User: {info['user']}",
+            **info,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/sap/inspect")
+def inspect_sap_screen_endpoint(req: SapInspectRequest) -> dict[str, Any]:
+    try:
+        return sap_connector.inspect_tcode_screen(req.tcode)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post("/api/sap/query")
+def run_sap_query_endpoint(req: SapQueryRequest) -> dict[str, Any]:
+    try:
+        res = sap_connector.run_report(
+            tcode=req.tcode,
+            params={
+                "material": req.material,
+                "plant": req.plant,
+                "storage_location": req.storage_location,
+                "date_from": req.date_from,
+                "date_to": req.date_to,
+                "movement_type": req.movement_type,
+            },
+            max_rows=req.max_rows,
+        )
+        cols = res.get("columns") or []
+        rows = res.get("rows") or []
+        if cols and rows:
+            res["cached_sqlite_table"] = data_engine.save_sap_result_table(res["tcode"], cols, rows)
+        return res
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.get("/api/settings")
+def get_settings_endpoint() -> dict[str, Any]:
+    s = get_settings()
+    return {
+        "has_api_key": s["has_api_key"],
+        "masked_api_key": s["masked_api_key"],
+        "model": s["model"],
+        "supported_models": s["supported_models"],
+        "google_sheet_url": s["google_sheet_url"],
+        "auto_sync_minutes": s["auto_sync_minutes"],
+    }
+
+
+@app.post("/api/settings")
+def update_settings_endpoint(req: SettingsUpdateRequest) -> dict[str, Any]:
+    s = update_settings(
+        api_key=req.api_key,
+        model=req.model,
+        google_sheet_url=req.google_sheet_url,
+        auto_sync_minutes=req.auto_sync_minutes,
+    )
+    return {
+        "message": "Đã lưu cấu hình hệ thống.",
+        "has_api_key": s["has_api_key"],
+        "masked_api_key": s["masked_api_key"],
+        "model": s["model"],
+        "google_sheet_url": s["google_sheet_url"],
+        "auto_sync_minutes": s["auto_sync_minutes"],
+    }
+
+
+@app.post("/api/ui/open-full")
+def open_full_ui_window(request: Request):
+    """Mở cửa sổ KhoAI toàn màn hình (Edge/Chrome --app) từ nút Mở rộng trên KhoAI Mini."""
+    try:
+        from app.desktop_bubble import open_app_window
+
+        base = str(request.base_url).rstrip("/")
+        open_app_window(base)
+        return {"ok": True, "url": base}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+# -------------------- STATIC FRONTEND --------------------
+
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index():
+    index_file = STATIC_DIR / "index.html"
+    if not index_file.exists():
+        return {"message": "Warehouse AI Chatbot API is running."}
+    return FileResponse(str(index_file))

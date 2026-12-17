@@ -1,0 +1,2813 @@
+from __future__ import annotations
+
+import asyncio
+import csv
+import datetime as dt
+import hashlib
+import io
+import json
+import re
+import sqlite3
+import subprocess
+import threading
+from pathlib import Path
+from typing import Any
+
+import httpx
+from openpyxl import Workbook, load_workbook
+
+from app.config import DATA_DIR, DB_PATH, EXCEL_DIR, GOOGLE_SHEETS_CONFIG_PATH, GSHEETS_DIR, ensure_directories
+from app.text_utils import sanitize_identifier, strip_accents, tokenize_vn
+
+LAN_FOLDERS_CONFIG_PATH = DATA_DIR / "lan_folders.json"
+DEFAULT_LAN_HR_FOLDER = r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO"
+
+DEFAULT_LAN_FOLDERS: list[dict[str, Any]] = [
+    {
+        "path": r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO",
+        "label": "Hồ sơ Nhân sự & Chấm công PHÒNG KHO (Chỉ lọc PHÒNG KHO)",
+        "enabled": True,
+        "recent_only": True,
+        "filter_mode": "phong_kho_only",
+    },
+    {
+        "path": r"\\172.18.100.60\working ddcvt\04-KHO\02-Report",
+        "label": "Báo cáo Phòng Kho (02-Report)",
+        "enabled": True,
+        "recent_only": True,
+        "filter_mode": "all",
+    },
+    {
+        "path": r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\DATA_BO_SUNG",
+        "label": "Kho Data Bổ Sung (Thả file Sheet/Excel vào đây tự nạp)",
+        "enabled": True,
+        "recent_only": False,
+        "filter_mode": "all",
+    },
+]
+
+DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
+    {
+        "sheet_id": "1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc",
+        "slug": "tonghop",
+        "label": "DATA AI - Tổng hợp kho (Kho Thép, Kho Khí Dầu VLH, Kho VTP)",
+        "url": "https://docs.google.com/spreadsheets/d/1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc/edit",
+        "webapp_url": "https://script.google.com/macros/s/AKfycbwW5EwjhPfL24mSjK4k8jSessvKVuBdyZuduFhukbGtApLYnRjOe9GOPC7eczP-75Qm/exec",
+        "filename": "gs_tonghop.xlsx",
+        "allowed_tabs": [
+            "GiaoDich_NhapXuat",
+            "TonKho",
+            "KeHoach_GiaoHang",
+            "DanhMuc",
+            "TheoDoi_CapPhat_Nhan",
+        ],
+        "enabled": True,
+    },
+    {
+        "sheet_id": "1grXdXb05PGQbGyNq_UKF1Xe4gxenktbRQNioDIKQpuM",
+        "slug": "tandung",
+        "label": "Kho Thép Tận Dụng & Lịch sử Thép",
+        "url": "https://docs.google.com/spreadsheets/d/1grXdXb05PGQbGyNq_UKF1Xe4gxenktbRQNioDIKQpuM/edit",
+        "filename": "gs_tandung.xlsx",
+        "allowed_tabs": ["THEP_TAN_DUNG", "LICH_SU_THEP"],
+        "enabled": True,
+    },
+    {
+        "sheet_id": "1o5QXVyuNtCuRC38TfOmWfreooB4YBUZ9I6_Vjul0yK4",
+        "slug": "hinhanh",
+        "label": "Kho Hình Ảnh & Chứng từ PDF",
+        "url": "https://docs.google.com/spreadsheets/d/1o5QXVyuNtCuRC38TfOmWfreooB4YBUZ9I6_Vjul0yK4/edit",
+        "filename": "gs_hinhanh.xlsx",
+        "allowed_tabs": ["Hình Ảnh", "PDF"],
+        "enabled": True,
+    },
+]
+
+
+def _infer_sqlite_type(values: list[Any]) -> str:
+    non_null = [v for v in values if v is not None and str(v).strip() != ""]
+    if not non_null:
+        return "TEXT"
+    is_int = True
+    is_float = True
+    for v in non_null[:500]:
+        if isinstance(v, bool):
+            return "TEXT"
+        if isinstance(v, int):
+            continue
+        if isinstance(v, float):
+            if not v.is_integer():
+                is_int = False
+            continue
+        s = str(v).strip().replace(",", "")
+        # Không ép mã có số 0 đứng đầu (VD: 0903112456) thành số
+        if len(s) > 1 and s.startswith("0") and not s.startswith("0."):
+            return "TEXT"
+        try:
+            int(s)
+        except ValueError:
+            is_int = False
+            try:
+                float(s)
+            except ValueError:
+                is_float = False
+                break
+    if is_int:
+        return "INTEGER"
+    if is_float:
+        return "REAL"
+    return "TEXT"
+
+
+def _convert_value(val: Any, col_type: str) -> Any:
+    if val is None:
+        return None
+    if isinstance(val, (dt.datetime, dt.date, dt.time)):
+        return val.isoformat()
+    if isinstance(val, float) and val.is_integer():
+        # Excel/Google Sheets lưu mã vật tư, số lô, số chứng từ dạng số thực (10000117.0) -> chuẩn hóa về số nguyên
+        val = int(val)
+    s = str(val).strip()
+    if s == "":
+        return None
+    if col_type == "INTEGER":
+        try:
+            f_val = float(s.replace(",", ""))
+            return int(f_val) if f_val.is_integer() else f_val
+        except ValueError:
+            return s
+    if col_type == "REAL":
+        try:
+            f_val = float(s.replace(",", ""))
+            return int(f_val) if f_val.is_integer() else f_val
+        except ValueError:
+            return s
+    return s
+
+
+def _is_pure_number_or_index_row(non_empty_strs: list[str]) -> bool:
+    """Nhận diện dòng đánh số thứ tự cột (1, 2, 3, 4...) hoặc dòng thứ trong tuần (CN, T2, T3...) để bỏ qua."""
+    if not non_empty_strs:
+        return True
+    num_cnt = sum(1 for c in non_empty_strs if re.fullmatch(r"-?\d+(\.\d+)?", c.replace(",", "")))
+    if num_cnt / len(non_empty_strs) >= 0.75:
+        return True
+    dow_set = {"cn", "t2", "t3", "t4", "t5", "t6", "t7", "sun", "mon", "tue", "wed", "thu", "fri", "sat"}
+    dow_cnt = sum(1 for c in non_empty_strs if strip_accents(c) in dow_set)
+    if len(non_empty_strs) >= 5 and (dow_cnt / len(non_empty_strs)) >= 0.6:
+        return True
+    return False
+
+
+def _format_header_cell(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, (dt.datetime, dt.date)):
+        return f"Ngay_{val.strftime('%Y_%m_%d')}"
+    s = str(val).replace("\r", " ").replace("\n", " ").strip()
+    m_dt = re.match(r"^(\d{4}-\d{2}-\d{2})\s+00:00:00$", s)
+    if m_dt:
+        return f"Ngay_{m_dt.group(1).replace('-', '_')}"
+    return re.sub(r"\s+", " ", s)
+
+
+def _detect_header_row(rows: list[tuple[Any, ...]]) -> int:
+    """Tự động nhận diện dòng tiêu đề bảng chính xác cho cả bảng chuẩn (dòng 1) lẫn bảng chấm công nhiều tầng (tới dòng 18)."""
+    best_idx = 0
+    best_score = -999
+    scan_limit = min(len(rows), 18)
+    header_keywords = {
+        "stt", "ma nv", "ma so", "ho ten", "ho va ten", "phong ban", "xuong",
+        "bo phan", "chuc danh", "chuc vu", "vi tri", "ngay sinh", "ma vt", "ma vat tu",
+        "ten vt", "ten vat tu", "ton hien tai", "ma phieu", "loai phieu", "check in",
+        "check out", "ma sap", "so luong", "du an", "batch", "material", "phan nhom",
+    }
+
+    for idx in range(scan_limit):
+        row = rows[idx]
+        non_empty = [_format_header_cell(c) for c in row if c is not None and str(c).strip() != ""]
+        if len(non_empty) < 2 or _is_pure_number_or_index_row(non_empty):
+            continue
+
+        unique_count = len(set(non_empty))
+        num_cells = sum(1 for c in non_empty if re.fullmatch(r"-?\d+(\.\d+)?", c.replace(",", "")))
+        text_like = len(non_empty) - num_cells
+
+        # Chuẩn hóa dấu gạch dưới '_' thành khoảng trắng để khớp cả 'Ma_VT' lẫn 'MÃ VT'
+        norm_cells = [re.sub(r"[_/.-]+", " ", strip_accents(c)).strip() for c in non_empty]
+        # Chỉ tính điểm từ khóa trên các ô có độ dài ngắn kiểu tiêu đề cột (<= 36 ký tự), tránh nhầm văn bản mô tả dài trong dòng dữ liệu
+        short_headers_joined = " | ".join(nc for nc in norm_cells if len(nc) <= 36)
+        kw_hits = sum(1 for kw in header_keywords if kw in short_headers_joined)
+
+        all_text_bonus = 20 if (num_cells == 0 and unique_count == len(non_empty) and len(non_empty) >= 4) else 0
+        top_row_bonus = 12 if idx == 0 and num_cells == 0 else 0
+
+        score = unique_count * 3 + text_like * 2 - num_cells * 5 + kw_hits * 16 + all_text_bonus + top_row_bonus
+        if unique_count >= 3 and text_like >= 2 and score > best_score:
+            best_score = score
+            best_idx = idx
+    return best_idx
+
+
+def _build_merged_headers_and_clean_rows(
+    rows: list[tuple[Any, ...]], header_idx: int
+) -> tuple[list[str], list[tuple[Any, ...]]]:
+    """Hợp nhất tiêu đề nhiều tầng (VD: Ngày gộp ô + dòng phụ HC/TC bên dưới) và loại bỏ dòng đánh số cột trung gian."""
+    raw_h = list(rows[header_idx])
+    num_cols = len(raw_h)
+    headers = [_format_header_cell(c) for c in raw_h]
+
+    # Kiểm tra tối đa 4 dòng ngay dưới dòng tiêu đề xem có dòng phụ (HC/TC hoặc tên cột con) hay dòng đánh số 1,2,3 / T2,T3...
+    data_start = header_idx + 1
+    sub_hc_tc_row: tuple[Any, ...] | None = None
+    sub_desc_row: tuple[Any, ...] | None = None
+
+    for look_idx in range(header_idx + 1, min(len(rows), header_idx + 5)):
+        r = rows[look_idx]
+        non_empty = [_format_header_cell(c) for c in r if c is not None and str(c).strip() != ""]
+        if not non_empty:
+            data_start = look_idx + 1
+            continue
+
+        norm_tokens = [strip_accents(c) for c in non_empty]
+        hc_tc_cnt = sum(1 for t in norm_tokens if t in {"hc", "tc"})
+        if len(norm_tokens) >= 6 and (hc_tc_cnt / len(norm_tokens)) >= 0.5:
+            sub_hc_tc_row = r
+            data_start = look_idx + 1
+            continue
+
+        if _is_pure_number_or_index_row(non_empty):
+            data_start = look_idx + 1
+            continue
+
+        # Bỏ qua dòng tiêu đề bị lặp lần 2 (VD: sheet 'Thép' lặp lại dòng header ở dòng 2 kèm thêm cột Material Document)
+        if look_idx == header_idx + 1 and len(non_empty) >= 4:
+            same_cnt = sum(
+                1
+                for i in range(min(num_cols, len(r)))
+                if headers[i] and strip_accents(_format_header_cell(r[i])) == strip_accents(headers[i])
+            )
+            if same_cnt >= max(3, int(len(non_empty) * 0.6)):
+                for i in range(len(r)):
+                    extra_h = _format_header_cell(r[i])
+                    if i < num_cols:
+                        if not headers[i] and extra_h:
+                            headers[i] = extra_h
+                    elif extra_h:
+                        headers.append(extra_h)
+                        num_cols = len(headers)
+                data_start = look_idx + 1
+                continue
+
+        # Nếu dòng ngay dưới header chứa mô tả bổ sung ở các cột mà header chính bị trống (VD: sheet NHAP CONG R2 + R3)
+        first_3 = [strip_accents(_format_header_cell(r[i])) if i < len(r) else "" for i in range(min(4, len(r)))]
+        if look_idx == header_idx + 1 and all(x == "" for x in first_3) and len(non_empty) >= 4:
+            sub_desc_row = r
+            data_start = look_idx + 1
+            continue
+
+        # Dòng tiêu đề nhóm phân cách (chỉ có 1-4 ô chữ như 'TĂNG CA KHỐI VĂN PHÒNG')
+        if len(non_empty) <= 4 and len(headers) >= 10:
+            first_cell_norm = strip_accents(_format_header_cell(r[0] if len(r) > 0 else ""))
+            if any(k in first_cell_norm for k in ("tang ca", "bang cong", "khoi ", "ngay bat dau")):
+                data_start = look_idx + 1
+                continue
+
+        # Đã chạm tới dòng dữ liệu nhân viên/vật tư thật
+        break
+
+    if sub_desc_row is not None:
+        for i in range(num_cols):
+            sub_v = _format_header_cell(sub_desc_row[i]) if i < len(sub_desc_row) else ""
+            if not headers[i] and sub_v:
+                headers[i] = sub_v
+            elif headers[i] in {"TCHC", "TCTC"} and sub_v:
+                headers[i] = f"{headers[i]}_{sub_v}"
+
+    if sub_hc_tc_row is not None:
+        # Lan truyền ngày gộp ô (Merged Cell: cột chẵn có Ngay_2026_12_01, cột lẻ bên cạnh trống) rồi ghép _HC / _TC
+        last_date_h = ""
+        for i in range(num_cols):
+            if headers[i].startswith("Ngay_"):
+                last_date_h = headers[i]
+            elif not headers[i] and last_date_h:
+                headers[i] = last_date_h
+            sub_v = _format_header_cell(sub_hc_tc_row[i]) if i < len(sub_hc_tc_row) else ""
+            if sub_v.upper() in {"HC", "TC"} and headers[i]:
+                headers[i] = f"{headers[i]}_{sub_v.upper()}"
+
+    return headers, rows[data_start:]
+
+
+def resolve_lan_folder_path(raw_path: str) -> str:
+    """Tự động chuẩn hóa đường dẫn mạng LAN (kể cả khi người dùng gõ thiếu tên Share gốc như 172.18.100.60\\04-KHO\\...)."""
+    s = raw_path.strip().strip('"').replace("/", "\\")
+    if not s:
+        return ""
+    if re.match(r"^\d{1,3}(\.\d{1,3}){3}\\", s):
+        s = "\\\\" + s
+
+    p = Path(s)
+    if p.exists():
+        return str(p)
+
+    # Nếu đường dẫn dạng \\IP\Subfolder không tồn tại trực tiếp -> dò trong danh sách ổ mạng đã map (net use)
+    m_ip = re.match(r"^\\\\([^\\]+)\\(.+)$", s)
+    if m_ip:
+        host_ip, rest_rel = m_ip.group(1), m_ip.group(2)
+        try:
+            res = subprocess.run(["net", "use"], capture_output=True, text=True, timeout=4)
+            for line in res.stdout.splitlines():
+                m_share = re.search(rf"(\\\\{re.escape(host_ip)}\\[^\s]+(?:\s+[^\s]+)*?)\s+Microsoft Windows Network", line)
+                if m_share:
+                    share_root = m_share.group(1).strip()
+                    candidate = Path(share_root) / rest_rel
+                    if candidate.exists():
+                        return str(candidate)
+        except Exception:
+            pass
+    return s
+
+
+def extract_google_sheet_id(url_or_id: str) -> str | None:
+    s = url_or_id.strip()
+    if not s:
+        return None
+    m = re.search(r"/spreadsheets/d/([a-zA-Z0-9-_]+)", s)
+    if m:
+        return m.group(1)
+    if re.fullmatch(r"[a-zA-Z0-9-_]{20,}", s):
+        return s
+    return None
+
+
+class WarehouseDataEngine:
+    """Bộ nạp dữ liệu đa nguồn (Excel, CSV, Google Sheets) vào SQLite phục vụ truy vấn tức thì."""
+
+    def __init__(self, db_path: Path = DB_PATH, excel_dir: Path = EXCEL_DIR) -> None:
+        self.db_path = db_path
+        self.excel_dir = excel_dir
+        self._lock = threading.RLock()
+        self.last_sync_at: str | None = None
+        self.last_google_sync_status: dict[str, Any] = {}
+        self._lan_manifest: dict[str, tuple[float, int]] = {}
+        self._gsheets_manifest: dict[str, tuple[float, int]] = {}
+        self._catalog_cache: list[dict[str, Any]] | None = None
+
+    def get_lan_folders_config(self) -> list[dict[str, Any]]:
+        ensure_directories()
+        if not LAN_FOLDERS_CONFIG_PATH.exists():
+            LAN_FOLDERS_CONFIG_PATH.write_text(
+                json.dumps(DEFAULT_LAN_FOLDERS, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return [dict(item) for item in DEFAULT_LAN_FOLDERS]
+        try:
+            data = json.loads(LAN_FOLDERS_CONFIG_PATH.read_text(encoding="utf-8"))
+            return data if isinstance(data, list) else [dict(item) for item in DEFAULT_LAN_FOLDERS]
+        except Exception:
+            return [dict(item) for item in DEFAULT_LAN_FOLDERS]
+
+    def save_lan_folders_config(self, folders: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        ensure_directories()
+        LAN_FOLDERS_CONFIG_PATH.write_text(
+            json.dumps(folders, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return folders
+
+    def add_lan_folder(self, raw_path: str, label: str = "", recent_only: bool = True) -> dict[str, Any]:
+        resolved = resolve_lan_folder_path(raw_path)
+        p = Path(resolved)
+        if not p.exists() or not p.is_dir():
+            raise ValueError(f"Không truy cập được thư mục mạng '{raw_path}' (Đã dò: '{resolved}'). Hãy kiểm tra kết nối mạng LAN / ổ mạng Z:.")
+
+        folders = self.get_lan_folders_config()
+        for item in folders:
+            if item["path"].lower() == resolved.lower():
+                item["enabled"] = True
+                item["recent_only"] = recent_only
+                if label.strip():
+                    item["label"] = label.strip()
+                self.save_lan_folders_config(folders)
+                return item
+
+        new_item = {
+            "path": resolved,
+            "label": label.strip() or p.name,
+            "enabled": True,
+            "recent_only": recent_only,
+        }
+        folders.append(new_item)
+        self.save_lan_folders_config(folders)
+        return new_item
+
+    def remove_lan_folder(self, folder_path: str) -> list[dict[str, Any]]:
+        folders = [f for f in self.get_lan_folders_config() if f["path"].lower() != folder_path.strip().lower()]
+        self.save_lan_folders_config(folders)
+        self._lan_manifest.clear()
+        return folders
+
+    def _select_lan_files(self, folder: Path, recent_only: bool = True) -> list[Path]:
+        """Chọn file Excel/CSV trong thư mục LAN; chế độ recent_only lấy 2 file mới nhất mỗi thư mục con để nạp cực nhanh (~2 giây)."""
+        if not folder.exists():
+            return []
+        all_files = [
+            f
+            for f in list(folder.rglob("*.xlsx")) + list(folder.rglob("*.csv"))
+            if f.is_file() and not f.name.startswith("~$")
+        ]
+        if not recent_only or len(all_files) <= 4:
+            return sorted(all_files, key=lambda x: x.stat().st_mtime, reverse=True)
+
+        by_parent: dict[Path, list[Path]] = {}
+        for f in all_files:
+            by_parent.setdefault(f.parent, []).append(f)
+
+        selected: list[Path] = []
+        for _parent, group in by_parent.items():
+            # Ưu tiên trích xuất số tháng trong tên file (VD: THANG 12 > THANG 11 > THANG 10) kết hợp mtime
+            def _month_sort_key(fp: Path) -> tuple[int, float]:
+                m = re.search(r"thang\s*(\d{1,2})", strip_accents(fp.stem))
+                m_num = int(m.group(1)) if m else 0
+                return (m_num, fp.stat().st_mtime)
+
+            group_sorted = sorted(group, key=_month_sort_key, reverse=True)
+            selected.extend(group_sorted[:2])
+        return selected
+
+    def list_all_available_lan_files(self) -> list[dict[str, Any]]:
+        """Liệt kê toàn bộ file Excel/CSV đang có trên các thư mục mạng LAN (kể cả các tháng cũ chưa nạp sẵn)."""
+        out: list[dict[str, Any]] = []
+        for f_cfg in self.get_lan_folders_config():
+            if not f_cfg.get("enabled", True):
+                continue
+            root = Path(f_cfg["path"])
+            if not root.exists():
+                continue
+            for fp in sorted(list(root.rglob("*.xlsx")) + list(root.rglob("*.csv")), key=lambda p: p.name.lower()):
+                if fp.name.startswith("~$"):
+                    continue
+                st = fp.stat()
+                out.append({
+                    "filename": fp.name,
+                    "relative_path": str(fp.relative_to(root)),
+                    "full_path": str(fp),
+                    "folder_label": f_cfg.get("label", root.name),
+                    "size_kb": round(st.st_size / 1024, 1),
+                    "modified_at": dt.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                })
+        return out
+
+    def _connect(self, readonly: bool = False) -> sqlite3.Connection:
+        ensure_directories()
+        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.create_function("vn_norm", 1, lambda x: strip_accents(str(x or "")))
+        if readonly:
+            conn.execute("PRAGMA query_only = ON;")
+        return conn
+
+    def reload_all_files(self) -> dict[str, Any]:
+        """Đọc toàn bộ file .xlsx và .csv trong thư mục data/excel vào SQLite cache."""
+        with self._lock:
+            ensure_directories()
+            files = sorted(
+                list(self.excel_dir.glob("*.xlsx")) + list(self.excel_dir.glob("*.csv")),
+                key=lambda p: p.name.lower(),
+            )
+            # Bỏ qua file tạm của Excel (~$...)
+            files = [f for f in files if not f.name.startswith("~$")]
+
+            conn = self._connect(readonly=False)
+            try:
+                cur = conn.cursor()
+                # Xóa các bảng Excel cục bộ cũ (giữ lại các bảng Google Sheets gs_*, mạng LAN lan_*, bảng SAP sap_* và bảng trạng thái _*)
+                existing_tables = [
+                    r[0]
+                    for r in cur.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sap_%' AND name NOT LIKE 'lan_%' AND name NOT LIKE 'gs_%'"
+                    ).fetchall()
+                ]
+                for t in existing_tables:
+                    cur.execute(f'DROP TABLE IF EXISTS "{t}"')
+
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS _catalog_tables (
+                        table_name TEXT PRIMARY KEY,
+                        sheet_name TEXT NOT NULL,
+                        source_file TEXT NOT NULL,
+                        row_count INTEGER NOT NULL,
+                        columns_json TEXT NOT NULL,
+                        synced_at TEXT NOT NULL
+                    )
+                    """
+                )
+                cur.execute("DELETE FROM _catalog_tables WHERE table_name NOT LIKE 'sap_%' AND table_name NOT LIKE 'lan_%' AND table_name NOT LIKE 'gs_%'")
+
+                used_table_names: set[str] = {
+                    r[0]
+                    for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                used_table_names.add("_catalog_tables")
+                loaded_summary: list[dict[str, Any]] = []
+                now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+                for file_path in files:
+                    if file_path.suffix.lower() == ".xlsx":
+                        sheets_data = self._read_xlsx(file_path)
+                    else:
+                        sheets_data = self._read_csv(file_path)
+
+                    for sheet_name, rows in sheets_data:
+                        meta = self._ingest_sheet_into_cursor(
+                            cur=cur,
+                            rows=rows,
+                            base_table_name=sanitize_identifier(sheet_name, fallback="sheet"),
+                            sheet_display_name=sheet_name,
+                            source_label=file_path.name,
+                            used_table_names=used_table_names,
+                            now_iso=now_iso,
+                        )
+                        if meta:
+                            loaded_summary.append(meta)
+
+                conn.commit()
+                self._catalog_cache = None
+                self.last_sync_at = now_iso
+                return {
+                    "synced_at": now_iso,
+                    "files_count": len(files),
+                    "tables_count": len(loaded_summary),
+                    "tables": loaded_summary,
+                }
+            finally:
+                conn.close()
+
+    def _ingest_sheet_into_cursor(
+        self,
+        cur: sqlite3.Cursor,
+        rows: list[tuple[Any, ...]],
+        base_table_name: str,
+        sheet_display_name: str,
+        source_label: str,
+        used_table_names: set[str],
+        now_iso: str,
+        row_predicate: Any | None = None,
+    ) -> dict[str, Any] | None:
+        if not rows:
+            return None
+        header_idx = _detect_header_row(rows)
+        merged_headers, data_rows = _build_merged_headers_and_clean_rows(rows, header_idx)
+        data_rows = [
+            r
+            for r in data_rows
+            if any(c is not None and str(c).strip() != "" for c in r)
+            and (row_predicate is None or row_predicate(r))
+        ]
+        if not merged_headers or not data_rows:
+            return None
+
+        tname = base_table_name
+        suffix = 2
+        while tname in used_table_names:
+            tname = f"{base_table_name}_{suffix}"
+            suffix += 1
+        used_table_names.add(tname)
+
+        col_defs: list[dict[str, str]] = []
+        used_cols: set[str] = {"_row_id", "_search_norm"}
+        active_indices: list[int] = []
+
+        # Chỉ giới hạn tối đa 95 cột để bỏ qua các cột nháp trống ở xa bên phải bảng Excel
+        for col_idx, raw_h in enumerate(merged_headers[:95]):
+            h_str = str(raw_h or "").strip()
+            if h_str and strip_accents(h_str).startswith("sync_json"):
+                continue
+            col_vals = [r[col_idx] if col_idx < len(r) else None for r in data_rows[:300]]
+            if not h_str and not any(v is not None and str(v).strip() != "" for v in col_vals):
+                continue
+            if not h_str:
+                h_str = f"Cot_{col_idx + 1}"
+            c_clean = sanitize_identifier(h_str, fallback=f"col_{col_idx + 1}")
+            c_sql = c_clean
+            c_suffix = 2
+            while c_sql in used_cols:
+                c_sql = f"{c_clean}_{c_suffix}"
+                c_suffix += 1
+            used_cols.add(c_sql)
+
+            c_type = _infer_sqlite_type(col_vals)
+            col_defs.append(
+                {
+                    "name": c_sql,
+                    "original_name": h_str,
+                    "type": c_type,
+                }
+            )
+            active_indices.append(col_idx)
+
+        if not col_defs:
+            return None
+
+        cur.execute(f'DROP TABLE IF EXISTS "{tname}"')
+        cols_ddl = ", ".join(f'"{c["name"]}" {c["type"]}' for c in col_defs)
+        cur.execute(
+            f'CREATE TABLE "{tname}" (_row_id INTEGER PRIMARY KEY AUTOINCREMENT, {cols_ddl}, "_search_norm" TEXT)'
+        )
+
+        placeholders = ", ".join(["?"] * (len(col_defs) + 1))
+        insert_cols = ", ".join([f'"{c["name"]}"' for c in col_defs] + ['"_search_norm"'])
+        insert_sql = f'INSERT INTO "{tname}" ({insert_cols}) VALUES ({placeholders})'
+
+        batch: list[tuple[Any, ...]] = []
+        for r in data_rows:
+            converted_row: list[Any] = []
+            norm_parts: list[str] = []
+            for c_meta, orig_idx in zip(col_defs, active_indices):
+                raw_val = r[orig_idx] if orig_idx < len(r) else None
+                conv_val = _convert_value(raw_val, c_meta["type"])
+                converted_row.append(conv_val)
+                if conv_val is not None:
+                    norm_parts.append(strip_accents(str(conv_val)[:400]))
+            converted_row.append(" | ".join(norm_parts))
+            batch.append(tuple(converted_row))
+
+        if batch:
+            cur.executemany(insert_sql, batch)
+        cur.execute(f'CREATE INDEX IF NOT EXISTS "idx_{tname}_norm" ON "{tname}"("_search_norm")')
+
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO _catalog_tables (table_name, sheet_name, source_file, row_count, columns_json, synced_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tname,
+                sheet_display_name,
+                source_label,
+                len(batch),
+                json.dumps(col_defs, ensure_ascii=False),
+                now_iso,
+            ),
+        )
+        return {
+            "table_name": tname,
+            "sheet_name": sheet_display_name,
+            "source_file": source_label,
+            "row_count": len(batch),
+            "columns": col_defs,
+        }
+
+    def _read_xlsx(
+        self,
+        file_path: Path,
+        skip_sheets: set[str] | None = None,
+        skip_hidden: bool = True,
+    ) -> list[tuple[str, list[tuple[Any, ...]]]]:
+        """Đọc toàn bộ bytes vào RAM rồi đóng file ngay lập tức để KHÔNG khóa (lock) file Excel trên mạng LAN."""
+        raw_bytes = file_path.read_bytes()
+        wb = load_workbook(filename=io.BytesIO(raw_bytes), data_only=True, read_only=True)
+        result: list[tuple[str, list[tuple[Any, ...]]]] = []
+        try:
+            for sheet_name in wb.sheetnames:
+                if skip_sheets and sheet_name.strip().upper() in skip_sheets:
+                    continue
+                ws = wb[sheet_name]
+                if skip_hidden and getattr(ws, "sheet_state", "visible") != "visible":
+                    continue
+                rows = list(ws.iter_rows(values_only=True))
+                result.append((sheet_name, rows))
+        finally:
+            wb.close()
+        return result
+
+    def _short_lan_file_tag(self, fp: Path) -> str:
+        norm = strip_accents(fp.stem)
+        m_th = re.search(r"thang\s*(\d{1,2})", norm)
+        th = f"t{m_th.group(1)}" if m_th else sanitize_identifier(fp.stem[:14], "f")
+        prefix = "vp_" if ("tang ca" in norm or "nghi" in norm) else "bc_"
+        return f"lan_{prefix}{th}"
+
+    def sync_lan_folders(self, force: bool = False) -> dict[str, Any]:
+        """Đồng bộ thông minh (Zero-Lock, chỉ nạp lại khi file thay đổi) từ các thư mục mạng LAN đã cấu hình."""
+        with self._lock:
+            folders_cfg = self.get_lan_folders_config()
+            target_entries: list[tuple[Path, str]] = []
+            for f_cfg in folders_cfg:
+                if not f_cfg.get("enabled", True):
+                    continue
+                p = Path(f_cfg["path"])
+                f_mode = str(f_cfg.get("filter_mode") or ("phong_kho_only" if "nhan su" in strip_accents(f_cfg["path"]) else "all"))
+                if p.exists():
+                    for fp in self._select_lan_files(p, recent_only=bool(f_cfg.get("recent_only", True))):
+                        target_entries.append((fp, f_mode))
+
+            # Nếu đang tạm ngắt kết nối mạng LAN (không đọc được ổ mạng nào) thì giữ nguyên dữ liệu LAN đã lưu trong SQLite
+            if folders_cfg and not target_entries:
+                return {"changed": False, "synced_files": 0, "offline_cached": True}
+
+            current_manifest: dict[str, tuple[float, int]] = {}
+            for fp, _fmode in target_entries:
+                try:
+                    st = fp.stat()
+                    current_manifest[str(fp)] = (round(st.st_mtime, 1), st.st_size)
+                except OSError:
+                    continue
+
+            if not force:
+                if not self._lan_manifest and self.db_path.exists():
+                    conn_chk = self._connect(readonly=True)
+                    try:
+                        has_st = conn_chk.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_lan_sync_state'"
+                        ).fetchone()
+                        if has_st:
+                            self._lan_manifest = {
+                                r["file_path"]: (float(r["mtime"]), int(r["fsize"]))
+                                for r in conn_chk.execute("SELECT file_path, mtime, fsize FROM _lan_sync_state").fetchall()
+                            }
+                    except Exception:
+                        pass
+                    finally:
+                        conn_chk.close()
+
+                if self._lan_manifest and current_manifest == self._lan_manifest:
+                    return {"changed": False, "synced_files": len(current_manifest)}
+
+            conn = self._connect(readonly=False)
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS _catalog_tables (
+                        table_name TEXT PRIMARY KEY,
+                        sheet_name TEXT NOT NULL,
+                        source_file TEXT NOT NULL,
+                        row_count INTEGER NOT NULL,
+                        columns_json TEXT NOT NULL,
+                        synced_at TEXT NOT NULL
+                    )
+                    """
+                )
+                # Xóa các bảng LAN cũ để nạp mới
+                old_lan = [
+                    r[0]
+                    for r in cur.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'lan_%'"
+                    ).fetchall()
+                ]
+                for t in old_lan:
+                    cur.execute(f'DROP TABLE IF EXISTS "{t}"')
+                cur.execute("DELETE FROM _catalog_tables WHERE table_name LIKE 'lan_%'")
+
+                used_tables = {
+                    r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                loaded_tables: list[dict[str, Any]] = []
+                has_loaded_master_hr = False
+                pk_ids: set[str] = set()
+                pk_names: set[str] = set()
+
+                def _is_exact_phong_kho_row(row_tuple: tuple[Any, ...]) -> bool:
+                    return any(
+                        c is not None and strip_accents(str(c)).strip() == "phong kho"
+                        for c in row_tuple
+                    )
+
+                def _is_phong_kho_member_row(row_tuple: tuple[Any, ...]) -> bool:
+                    if _is_exact_phong_kho_row(row_tuple):
+                        return True
+                    if not pk_ids and not pk_names:
+                        return False
+                    for c in row_tuple[:7]:
+                        if c is None:
+                            continue
+                        s_raw = str(c).strip()
+                        if not s_raw:
+                            continue
+                        if s_raw.endswith(".0") and s_raw[:-2].isdigit():
+                            s_raw = s_raw[:-2]
+                        if s_raw in pk_ids:
+                            return True
+                        s_norm = re.sub(r"\s+", " ", strip_accents(s_raw)).strip()
+                        if len(s_norm) >= 5 and s_norm in pk_names:
+                            return True
+                    return False
+
+                # Đọc trước các file Excel LAN vào bộ nhớ và ưu tiên xử lý bảng gốc DU LIEU NHAN SU trước để lấy chuẩn danh sách mã NV PHÒNG KHO
+                preloaded_files: list[tuple[Path, str, list[tuple[str, list[tuple[Any, ...]]]]]] = []
+                for fp, f_mode in target_entries:
+                    try:
+                        if fp.suffix.lower() == ".xlsx":
+                            s_list = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "VAN TAY"})
+                        else:
+                            s_list = self._read_csv(fp)
+                        preloaded_files.append((fp, f_mode, s_list))
+                    except Exception:
+                        continue
+
+                # Bước 1: Trích lọc duy nhất các nhân viên có dữ liệu là 'PHÒNG KHO' từ DU LIEU NHAN SU mới nhất
+                for fp, f_mode, s_list in preloaded_files:
+                    if f_mode != "phong_kho_only":
+                        continue
+                    for sname, rows in s_list:
+                        if sname.strip().upper() == "DU LIEU NHAN SU" and not has_loaded_master_hr:
+                            meta_hr = self._ingest_sheet_into_cursor(
+                                cur=cur,
+                                rows=rows,
+                                base_table_name="lan_nhan_su_phong_kho",
+                                sheet_display_name=f"Hồ sơ Nhân sự PHÒNG KHO ({fp.stem})",
+                                source_label=f"LAN: {fp.name}",
+                                used_table_names=used_tables,
+                                now_iso=now_iso,
+                                row_predicate=_is_exact_phong_kho_row,
+                            )
+                            if meta_hr:
+                                has_loaded_master_hr = True
+                                loaded_tables.append(meta_hr)
+                                pk_ids, pk_names = self._extract_pk_identity_sets(cur, meta_hr["table_name"])
+                            break
+                    if has_loaded_master_hr:
+                        break
+
+                # Bước 2: Nạp các bảng còn lại (nhân sự/chấm công lọc chặt PHÒNG KHO; báo cáo/DATA_BO_SUNG nạp sạch toàn bộ)
+                for fp, f_mode, s_list in preloaded_files:
+                    if f_mode == "phong_kho_only":
+                        file_tag = self._short_lan_file_tag(fp)
+                        for sname, rows in s_list:
+                            if sname.strip().upper() == "DU LIEU NHAN SU":
+                                continue
+                            s_clean = sanitize_identifier(sname, fallback="sheet")
+                            base_t = f"{file_tag}_{s_clean}"
+                            meta = self._ingest_sheet_into_cursor(
+                                cur=cur,
+                                rows=rows,
+                                base_table_name=base_t,
+                                sheet_display_name=f"{sname} — PHÒNG KHO ({fp.stem})",
+                                source_label=f"LAN: {fp.name}",
+                                used_table_names=used_tables,
+                                now_iso=now_iso,
+                                row_predicate=_is_phong_kho_member_row,
+                            )
+                            if meta:
+                                loaded_tables.append(meta)
+                    else:
+                        f_slug = sanitize_identifier(fp.stem, fallback="excel")[:18]
+                        for sname, rows in s_list:
+                            s_clean = sanitize_identifier(sname, fallback="sheet")
+                            base_t = f"lan_data_{f_slug}_{s_clean}"
+                            meta = self._ingest_sheet_into_cursor(
+                                cur=cur,
+                                rows=rows,
+                                base_table_name=base_t,
+                                sheet_display_name=f"{sname} — {fp.stem}",
+                                source_label=f"LAN Share: {fp.name}",
+                                used_table_names=used_tables,
+                                now_iso=now_iso,
+                            )
+                            if meta:
+                                loaded_tables.append(meta)
+
+                cur.execute(
+                    "CREATE TABLE IF NOT EXISTS _lan_sync_state (file_path TEXT PRIMARY KEY, mtime REAL, fsize INTEGER)"
+                )
+                cur.execute("DELETE FROM _lan_sync_state")
+                for fpath_str, (mt, sz) in current_manifest.items():
+                    cur.execute(
+                        "INSERT INTO _lan_sync_state (file_path, mtime, fsize) VALUES (?, ?, ?)",
+                        (fpath_str, mt, sz),
+                    )
+
+                conn.commit()
+                self._catalog_cache = None
+                self._lan_manifest = current_manifest
+                self.last_sync_at = now_iso
+                return {
+                    "changed": True,
+                    "synced_at": now_iso,
+                    "synced_files": len(current_manifest),
+                    "tables_count": len(loaded_tables),
+                }
+            finally:
+                conn.close()
+
+    def _extract_pk_identity_sets(self, cur: sqlite3.Cursor, hr_table: str) -> tuple[set[str], set[str]]:
+        """Lấy tập hợp Mã NV và Họ tên chuẩn của nhân sự thuộc đúng PHÒNG KHO."""
+        pk_ids: set[str] = set()
+        pk_names: set[str] = set()
+        try:
+            rows = cur.execute(f'SELECT * FROM "{hr_table}"').fetchall()
+            for r in rows:
+                d = dict(r)
+                for k, v in d.items():
+                    if v is None:
+                        continue
+                    if k in ("ma_nv", "msnv", "ma_so", "ma_so_nhan_vien"):
+                        s_id = str(v).strip()
+                        if s_id.endswith(".0") and s_id[:-2].isdigit():
+                            s_id = s_id[:-2]
+                        if s_id:
+                            pk_ids.add(s_id)
+                    elif "ho_ten" in k or "ho_va_ten" in k:
+                        nm = re.sub(r"\s+", " ", strip_accents(str(v))).strip()
+                        if len(nm) >= 5:
+                            pk_names.add(nm)
+        except Exception:
+            pass
+        return pk_ids, pk_names
+
+    def load_lan_file_on_demand(self, filename_keyword: str) -> dict[str, Any]:
+        """Nạp thêm một file Excel lịch sử bất kỳ (VD: 'thang 6', 'thang 8') từ thư mục mạng LAN — chỉ lọc nhân sự PHÒNG KHO."""
+        avail = self.list_all_available_lan_files()
+        kw_norm = strip_accents(filename_keyword)
+        matched = [
+            item
+            for item in avail
+            if kw_norm in strip_accents(item["filename"] + " " + item["relative_path"])
+        ]
+        if not matched:
+            return {
+                "matched": 0,
+                "available_files": [a["relative_path"] for a in avail],
+                "message": f"Không tìm thấy file nào khớp '{filename_keyword}' trên thư mục LAN.",
+            }
+
+        target_info = matched[0]
+        fp = Path(target_info["full_path"])
+        with self._lock:
+            conn = self._connect(readonly=False)
+            try:
+                cur = conn.cursor()
+                pk_ids, pk_names = set(), set()
+                if self._has_table(conn, "lan_nhan_su_phong_kho"):
+                    pk_ids, pk_names = self._extract_pk_identity_sets(cur, "lan_nhan_su_phong_kho")
+
+                def _od_pk_filter(row_tuple: tuple[Any, ...]) -> bool:
+                    if any(c is not None and strip_accents(str(c)).strip() == "phong kho" for c in row_tuple):
+                        return True
+                    for c in row_tuple[:7]:
+                        if c is None:
+                            continue
+                        s_raw = str(c).strip()
+                        if s_raw.endswith(".0") and s_raw[:-2].isdigit():
+                            s_raw = s_raw[:-2]
+                        if s_raw and s_raw in pk_ids:
+                            return True
+                        s_norm = re.sub(r"\s+", " ", strip_accents(s_raw)).strip()
+                        if len(s_norm) >= 5 and s_norm in pk_names:
+                            return True
+                    return False
+
+                used_tables = {
+                    r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                file_tag = self._short_lan_file_tag(fp) + "_od"
+                sheets_data = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "VAN TAY"})
+                loaded: list[str] = []
+                for sname, rows in sheets_data:
+                    meta = self._ingest_sheet_into_cursor(
+                        cur=cur,
+                        rows=rows,
+                        base_table_name=f"{file_tag}_{sanitize_identifier(sname, 'sh')}",
+                        sheet_display_name=f"{sname} — PHÒNG KHO ({fp.stem})",
+                        source_label=f"LAN: {fp.name}",
+                        used_table_names=used_tables,
+                        now_iso=now_iso,
+                        row_predicate=_od_pk_filter,
+                    )
+                    if meta:
+                        loaded.append(f"{meta['table_name']} ({meta['row_count']} dòng)")
+
+                conn.commit()
+                self._catalog_cache = None
+                return {
+                    "loaded_file": target_info["relative_path"],
+                    "tables_created": loaded,
+                }
+            finally:
+                conn.close()
+
+    def _read_csv(self, file_path: Path) -> list[tuple[str, list[tuple[Any, ...]]]]:
+        content = file_path.read_bytes()
+        text = ""
+        for enc in ("utf-8-sig", "utf-8", "cp1258", "latin-1"):
+            try:
+                text = content.decode(enc)
+                break
+            except UnicodeDecodeError:
+                continue
+        reader = csv.reader(text.splitlines())
+        rows = [tuple(r) for r in reader]
+        return [(file_path.stem, rows)]
+
+    # -------------------- QUẢN LÝ ĐA NGUỒN GOOGLE SHEETS --------------------
+
+    def get_google_sheets_config(self) -> list[dict[str, Any]]:
+        ensure_directories()
+        if not GOOGLE_SHEETS_CONFIG_PATH.exists():
+            GOOGLE_SHEETS_CONFIG_PATH.write_text(
+                json.dumps(DEFAULT_GOOGLE_SHEETS, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            return [dict(item) for item in DEFAULT_GOOGLE_SHEETS]
+        try:
+            items = json.loads(GOOGLE_SHEETS_CONFIG_PATH.read_text(encoding="utf-8"))
+            return items if isinstance(items, list) else [dict(x) for x in DEFAULT_GOOGLE_SHEETS]
+        except Exception:
+            return [dict(item) for item in DEFAULT_GOOGLE_SHEETS]
+
+    def save_google_sheets_config(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        ensure_directories()
+        GOOGLE_SHEETS_CONFIG_PATH.write_text(
+            json.dumps(items, ensure_ascii=False, indent=2),
+            encoding="utf-8",
+        )
+        return items
+
+    def ingest_google_sheets_cache(self, force: bool = False) -> dict[str, Any]:
+        """Nạp các file .xlsx đã đồng bộ trong data/gsheets vào SQLite dưới tiền tố gs_<slug>_<tab> (chỉ nạp lại khi file đổi)."""
+        with self._lock:
+            ensure_directories()
+            cfg_list = [item for item in self.get_google_sheets_config() if item.get("enabled", True)]
+            current_manifest: dict[str, tuple[float, int]] = {}
+            valid_entries: list[tuple[dict[str, Any], Path]] = []
+
+            for item in cfg_list:
+                fp = GSHEETS_DIR / item["filename"]
+                if fp.exists():
+                    try:
+                        st = fp.stat()
+                        current_manifest[str(fp)] = (round(st.st_mtime, 1), st.st_size)
+                        valid_entries.append((item, fp))
+                    except OSError:
+                        continue
+
+            if not force and self.db_path.exists():
+                if not self._gsheets_manifest:
+                    conn_chk = self._connect(readonly=True)
+                    try:
+                        has_st = conn_chk.execute(
+                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_gsheets_sync_state'"
+                        ).fetchone()
+                        if has_st:
+                            self._gsheets_manifest = {
+                                r["file_path"]: (float(r["mtime"]), int(r["fsize"]))
+                                for r in conn_chk.execute("SELECT file_path, mtime, fsize FROM _gsheets_sync_state").fetchall()
+                            }
+                    except Exception:
+                        pass
+                    finally:
+                        conn_chk.close()
+
+                if self._gsheets_manifest and current_manifest == self._gsheets_manifest:
+                    return {"changed": False, "sheets_files": len(valid_entries)}
+
+            conn = self._connect(readonly=False)
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS _catalog_tables (
+                        table_name TEXT PRIMARY KEY,
+                        sheet_name TEXT NOT NULL,
+                        source_file TEXT NOT NULL,
+                        row_count INTEGER NOT NULL,
+                        columns_json TEXT NOT NULL,
+                        synced_at TEXT NOT NULL
+                    )
+                    """
+                )
+                old_gs = [
+                    r[0]
+                    for r in cur.execute(
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'gs_%'"
+                    ).fetchall()
+                ]
+                for t in old_gs:
+                    cur.execute(f'DROP TABLE IF EXISTS "{t}"')
+                cur.execute("DELETE FROM _catalog_tables WHERE table_name LIKE 'gs_%'")
+
+                used_tables = {
+                    r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                }
+                now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                loaded_tables: list[dict[str, Any]] = []
+
+                for item, fp in valid_entries:
+                    slug = sanitize_identifier(item.get("slug") or item["sheet_id"][:8], fallback="sheet")
+                    label = item.get("label") or fp.stem
+                    allowed_raw = item.get("allowed_tabs") or []
+                    allowed_norm = {strip_accents(t).strip() for t in allowed_raw if str(t).strip()}
+                    try:
+                        sheets_data = self._read_xlsx(fp, skip_hidden=True)
+                    except Exception:
+                        continue
+
+                    for sname, rows in sheets_data:
+                        if allowed_norm and strip_accents(sname).strip() not in allowed_norm:
+                            continue
+                        s_clean = sanitize_identifier(sname, fallback="tab")
+                        base_t = f"gs_{slug}_{s_clean}"
+                        meta = self._ingest_sheet_into_cursor(
+                            cur=cur,
+                            rows=rows,
+                            base_table_name=base_t,
+                            sheet_display_name=f"{sname.strip()} — {label}",
+                            source_label=f"Google Sheets: {label}",
+                            used_table_names=used_tables,
+                            now_iso=now_iso,
+                        )
+                        if meta:
+                            loaded_tables.append(meta)
+
+                cur.execute(
+                    "CREATE TABLE IF NOT EXISTS _gsheets_sync_state (file_path TEXT PRIMARY KEY, mtime REAL, fsize INTEGER)"
+                )
+                cur.execute("DELETE FROM _gsheets_sync_state")
+                for fpath_str, (mt, sz) in current_manifest.items():
+                    cur.execute(
+                        "INSERT INTO _gsheets_sync_state (file_path, mtime, fsize) VALUES (?, ?, ?)",
+                        (fpath_str, mt, sz),
+                    )
+
+                self.ensure_semantic_views(conn)
+                conn.commit()
+                self._catalog_cache = None
+                self._gsheets_manifest = current_manifest
+                self.last_sync_at = now_iso
+                return {
+                    "changed": True,
+                    "synced_at": now_iso,
+                    "sheets_files": len(valid_entries),
+                    "tables_count": len(loaded_tables),
+                }
+            finally:
+                conn.close()
+
+    def ensure_semantic_views(self, conn: sqlite3.Connection | None = None) -> list[str]:
+        """Tạo các SQLite VIEW chuẩn hóa (v_giao_dich, v_ton_kho, v_ke_hoach_giao_hang) để AI truy vấn SQL cực chuẩn, không nhầm cột."""
+        own_conn = conn is None
+        if own_conn:
+            conn = self._connect(readonly=False)
+        created: list[str] = []
+        try:
+            tables = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            if "gs_tonghop_giaodich_nhapxuat" in tables:
+                conn.execute("DROP VIEW IF EXISTS v_giao_dich")
+                conn.execute(
+                    """
+                    CREATE VIEW v_giao_dich AS
+                    SELECT
+                        CASE
+                            WHEN nguon_file LIKE '%thép%' OR nguon_file LIKE '%thep%' THEN 'Kho Thép'
+                            WHEN nguon_file LIKE '%CẨM LY%' OR nguon_file LIKE '%Cẩm Ly%' THEN 'Kho Khí Dầu VLH'
+                            WHEN nguon_file LIKE '%LƯƠNG%' OR nguon_file LIKE '%Lương%' THEN 'Kho VTP'
+                            ELSE nguon_file
+                        END AS kho,
+                        nguon_sheet AS sheet,
+                        CASE WHEN nguon_sheet IN ('Thép', 'GiaoDich', 'MB51') THEN 1 ELSE 0 END AS is_main,
+                        COALESCE(NULLIF(CAST(posting_date AS TEXT), ''), CAST(document_date AS TEXT)) AS ngay,
+                        CAST(material AS TEXT) AS ma_vt,
+                        material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt,
+                        CAST(batch AS TEXT) AS batch,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) AS so_luong,
+                        CASE
+                            WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
+                            WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) < 0 THEN 'XUAT'
+                            ELSE 'KHAC'
+                        END AS loai_gd,
+                        COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt,
+                        COALESCE(NULLIF(project_name, ''), don_vi_nhan) AS du_an,
+                        document_header_text AS dien_giai,
+                        CAST(material_document AS TEXT) AS so_phieu,
+                        CAST(purchase_order AS TEXT) AS so_po,
+                        CAST(movement_type AS TEXT) AS movement_type,
+                        CAST(storage_location AS TEXT) AS sloc,
+                        _search_norm
+                    FROM gs_tonghop_giaodich_nhapxuat
+                    """
+                )
+                created.append("v_giao_dich")
+
+            if "gs_tonghop_tonkho" in tables:
+                conn.execute("DROP VIEW IF EXISTS v_ton_kho")
+                conn.execute(
+                    """
+                    CREATE VIEW v_ton_kho AS
+                    SELECT
+                        CASE
+                            WHEN nguon_file LIKE '%thép%' OR nguon_file LIKE '%thep%' THEN 'Kho Thép'
+                            WHEN nguon_file LIKE '%CẨM LY%' OR nguon_file LIKE '%Cẩm Ly%' THEN 'Kho Khí Dầu VLH'
+                            WHEN nguon_file LIKE '%LƯƠNG%' OR nguon_file LIKE '%Lương%' THEN 'Kho VTP'
+                            ELSE nguon_file
+                        END AS kho,
+                        nguon_sheet AS sheet,
+                        loai_ton,
+                        CAST(ma_vat_tu_material AS TEXT) AS ma_vt,
+                        dien_giai_material_description AS ten_vt,
+                        phan_nhom_material_group AS nhom_vt,
+                        CAST(lo_batch AS TEXT) AS batch,
+                        CASE
+                            WHEN CAST(sl_ton_unrestricted_uu AS TEXT) GLOB '[12][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                            THEN ROUND(julianday(substr(CAST(sl_ton_unrestricted_uu AS TEXT), 1, 10)) - julianday('1899-12-30'), 2)
+                            ELSE CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_unrestricted_uu AS TEXT), ''), '0'), ',', '') AS REAL)
+                        END AS ton_kha_dung,
+                        CASE
+                            WHEN CAST(sl_ton_blocked AS TEXT) GLOB '[12][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                            THEN ROUND(julianday(substr(CAST(sl_ton_blocked AS TEXT), 1, 10)) - julianday('1899-12-30'), 2)
+                            ELSE CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_blocked AS TEXT), ''), '0'), ',', '') AS REAL)
+                        END AS ton_blocked,
+                        ROUND(
+                            (CASE
+                                WHEN CAST(sl_ton_unrestricted_uu AS TEXT) GLOB '[12][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                                THEN julianday(substr(CAST(sl_ton_unrestricted_uu AS TEXT), 1, 10)) - julianday('1899-12-30')
+                                ELSE CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_unrestricted_uu AS TEXT), ''), '0'), ',', '') AS REAL)
+                            END) +
+                            (CASE
+                                WHEN CAST(sl_ton_blocked AS TEXT) GLOB '[12][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'
+                                THEN julianday(substr(CAST(sl_ton_blocked AS TEXT), 1, 10)) - julianday('1899-12-30')
+                                ELSE CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_blocked AS TEXT), ''), '0'), ',', '') AS REAL)
+                            END),
+                            2
+                        ) AS tong_ton,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(sl_ton_thuc_te AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_thuc_te,
+                        dvt_chinh_base_unit AS dvt,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
+                        ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi,
+                        dvt_quy_doi_alt_unit AS dvt_quy_doi,
+                        ten_du_an_project_name AS du_an,
+                        TRIM(COALESCE(NULLIF(vi_tri, ''), COALESCE(khu_vuc_ke, '') || ' ' || COALESCE(ke_so_o, '') || ' ' || COALESCE(tang, ''))) AS vi_tri,
+                        CAST(kho_sloc AS TEXT) AS sloc,
+                        nha_may_plant AS plant,
+                        _search_norm
+                    FROM gs_tonghop_tonkho
+                    """
+                )
+                created.append("v_ton_kho")
+
+            if "gs_tonghop_kehoach_giaohang" in tables:
+                conn.execute("DROP VIEW IF EXISTS v_ke_hoach_giao_hang")
+                conn.execute(
+                    """
+                    CREATE VIEW v_ke_hoach_giao_hang AS
+                    SELECT
+                        CASE
+                            WHEN nguon_file LIKE '%thép%' OR nguon_file LIKE '%thep%' THEN 'Kho Thép'
+                            WHEN nguon_file LIKE '%CẨM LY%' OR nguon_file LIKE '%Cẩm Ly%' THEN 'Kho Khí Dầu VLH'
+                            WHEN nguon_file LIKE '%LƯƠNG%' OR nguon_file LIKE '%Lương%' THEN 'Kho VTP'
+                            ELSE nguon_file
+                        END AS kho,
+                        nguon_sheet AS sheet,
+                        ngay_du_kien_giao AS ngay_du_kien,
+                        CAST(so_ib_delivery AS TEXT) AS so_ib,
+                        nha_cung_cap_don_vi_giao AS ncc,
+                        CAST(ma_vat_tu AS TEXT) AS ma_vt,
+                        ten_vat_tu AS ten_vt,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS so_luong,
+                        CAST(REPLACE(COALESCE(NULLIF(CAST(sl_con_lai_remain_quantity AS TEXT), ''), '0'), ',', '') AS REAL) AS sl_con_lai,
+                        dvt,
+                        CAST(batch AS TEXT) AS batch,
+                        du_an,
+                        CAST(po_purchasing_doc AS TEXT) AS so_po,
+                        trang_thai,
+                        ngay_thuc_giao,
+                        ghi_chu,
+                        _search_norm
+                    FROM gs_tonghop_kehoach_giaohang
+                    """
+                )
+                created.append("v_ke_hoach_giao_hang")
+
+            if own_conn:
+                conn.commit()
+            return created
+        finally:
+            if own_conn:
+                conn.close()
+
+    async def _download_via_webapp(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
+        """Tải dữ liệu các tab từ Google Apps Script Web App API (?action=info & ?sheet=...) và ghi thành .xlsx."""
+        sid = item["sheet_id"]
+        webapp_url = str(item.get("webapp_url") or "").strip()
+        target_file = GSHEETS_DIR / item["filename"]
+        meta_file = GSHEETS_DIR / f"{item['filename']}.meta.json"
+        try:
+            info_resp = await client.get(webapp_url, params={"action": "info"})
+            if info_resp.status_code != 200:
+                return {
+                    "sheet_id": sid,
+                    "label": item.get("label", sid),
+                    "updated": False,
+                    "cached_available": target_file.exists(),
+                    "error": f"Web App HTTP {info_resp.status_code}",
+                }
+            info_json = info_resp.json()
+            if not info_json.get("ok"):
+                return {
+                    "sheet_id": sid,
+                    "label": item.get("label", sid),
+                    "updated": False,
+                    "cached_available": target_file.exists(),
+                    "error": str(info_json.get("error") or "Web App trả về lỗi"),
+                }
+
+            allowed = item.get("allowed_tabs") or []
+            allowed_norm = {a.strip().lower() for a in allowed} if allowed else None
+            sheets_meta = [
+                s for s in (info_json.get("sheets") or [])
+                if s.get("name") and (allowed_norm is None or s["name"].strip().lower() in allowed_norm)
+            ]
+
+            # Kiểm tra nhanh metadata (lastSync + số dòng từng tab) để tránh tải lại ~40MB khi chưa có thay đổi
+            sig_obj = {
+                "lastSync": info_json.get("lastSync"),
+                "tabs": [(s.get("name"), int(s.get("rows") or 0), len(s.get("columns") or [])) for s in sheets_meta],
+            }
+            sig_str = json.dumps(sig_obj, ensure_ascii=False, sort_keys=True)
+            if target_file.exists() and meta_file.exists():
+                if meta_file.read_text(encoding="utf-8").strip() == sig_str:
+                    return {"sheet_id": sid, "label": item.get("label", sid), "updated": False, "unchanged": True}
+
+            page_size = 5000
+            sem = asyncio.Semaphore(3)
+
+            async def _fetch_page(name: str, off: int) -> dict[str, Any]:
+                async with sem:
+                    last_err: Exception | None = None
+                    for attempt in range(2):
+                        try:
+                            r = await client.get(
+                                webapp_url,
+                                params={"sheet": name, "limit": page_size, "offset": off},
+                                timeout=180.0,
+                            )
+                            r.raise_for_status()
+                            return r.json()
+                        except Exception as e:
+                            last_err = e
+                            if attempt == 0:
+                                await asyncio.sleep(2.0)
+                    raise last_err  # type: ignore[misc]
+
+            async def _fetch_tab(meta: dict[str, Any]) -> tuple[str, list[str], list[list[Any]]]:
+                name = meta["name"]
+                total_rows = int(meta.get("rows") or 0)
+                cols: list[str] = list(meta.get("columns") or [])
+                if total_rows <= 0:
+                    return name, cols, []
+                offsets = list(range(0, total_rows, page_size))
+                pages = await asyncio.gather(*(_fetch_page(name, off) for off in offsets))
+                rows_2d: list[list[Any]] = []
+                for pg in pages:
+                    if not pg.get("ok"):
+                        raise RuntimeError(f"Tab {name}: {pg.get('error')}")
+                    if not cols and pg.get("columns"):
+                        cols = list(pg["columns"])
+                    for obj in (pg.get("data") or []):
+                        rows_2d.append([obj.get(c, "") for c in cols])
+                return name, cols, rows_2d
+
+            tab_results = await asyncio.gather(*(_fetch_tab(m) for m in sheets_meta))
+
+            wb = Workbook(write_only=True)
+            for name, cols, rows_2d in tab_results:
+                ws = wb.create_sheet(title=name[:31])
+                if cols:
+                    ws.append(cols)
+                for row in rows_2d:
+                    ws.append(row)
+            tmp_file = target_file.with_suffix(".tmp.xlsx")
+            wb.save(tmp_file)
+            wb.close()
+            tmp_file.replace(target_file)
+            meta_file.write_text(sig_str, encoding="utf-8")
+
+            return {
+                "sheet_id": sid,
+                "label": item.get("label", sid),
+                "updated": True,
+                "size_kb": round(target_file.stat().st_size / 1024, 1),
+            }
+        except Exception as exc:
+            return {
+                "sheet_id": sid,
+                "label": item.get("label", sid),
+                "updated": False,
+                "cached_available": target_file.exists(),
+                "error": f"Web App sync error: {type(exc).__name__}: {exc}",
+            }
+
+    async def _download_single_gsheet(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
+        if item.get("webapp_url"):
+            return await self._download_via_webapp(client, item)
+        sid = item["sheet_id"]
+        export_url = f"https://docs.google.com/spreadsheets/d/{sid}/export?format=xlsx"
+        target_file = GSHEETS_DIR / item["filename"]
+        try:
+            resp = await client.get(export_url)
+            if resp.status_code != 200 or not resp.content.startswith(b"PK\x03\x04"):
+                return {
+                    "sheet_id": sid,
+                    "label": item.get("label", sid),
+                    "updated": False,
+                    "cached_available": target_file.exists(),
+                    "error": f"HTTP {resp.status_code} hoặc chưa mở quyền xem qua link",
+                }
+            new_hash = hashlib.sha256(resp.content).hexdigest()
+            old_hash = hashlib.sha256(target_file.read_bytes()).hexdigest() if target_file.exists() else ""
+            if new_hash != old_hash:
+                target_file.write_bytes(resp.content)
+                return {"sheet_id": sid, "label": item.get("label", sid), "updated": True, "size_kb": round(len(resp.content) / 1024, 1)}
+            return {"sheet_id": sid, "label": item.get("label", sid), "updated": False, "unchanged": True}
+        except Exception as exc:
+            return {
+                "sheet_id": sid,
+                "label": item.get("label", sid),
+                "updated": False,
+                "cached_available": target_file.exists(),
+                "error": str(exc),
+            }
+
+    async def sync_all_google_sheets(self, force_reload: bool = False) -> dict[str, Any]:
+        """Tải song song toàn bộ danh sách Google Sheets đã kết nối, chỉ ghi đĩa & cập nhật SQLite khi nội dung thực sự thay đổi."""
+        ensure_directories()
+        items = self.get_google_sheets_config()
+        enabled_items = [it for it in items if it.get("enabled", True)]
+        if not enabled_items:
+            return {"synced_count": 0, "updated_files": 0, "results": []}
+
+        async with httpx.AsyncClient(follow_redirects=True, timeout=90.0) as client:
+            results = await asyncio.gather(*(self._download_single_gsheet(client, it) for it in enabled_items))
+
+        now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        res_by_id = {r["sheet_id"]: r for r in results}
+        any_updated = any(r.get("updated") for r in results)
+
+        for it in items:
+            r = res_by_id.get(it["sheet_id"])
+            if r and not r.get("error"):
+                it["last_synced_at"] = now_iso
+                it["last_error"] = ""
+            elif r and r.get("error"):
+                it["last_error"] = r["error"]
+        self.save_google_sheets_config(items)
+
+        ingest_res = self.ingest_google_sheets_cache(force=force_reload or any_updated)
+        return {
+            "synced_at": now_iso,
+            "total_configured": len(enabled_items),
+            "updated_files": sum(1 for r in results if r.get("updated")),
+            "results": results,
+            "ingest": ingest_res,
+        }
+
+    async def sync_from_google_sheet(self, sheet_url_or_id: str, label: str = "") -> dict[str, Any]:
+        """Thêm mới hoặc đồng bộ ngay 1 Google Sheets vào danh sách đa nguồn của KhoAI."""
+        sheet_id = extract_google_sheet_id(sheet_url_or_id)
+        if not sheet_id:
+            raise ValueError("Đường dẫn hoặc ID Google Sheets không hợp lệ. Vui lòng dán link dạng https://docs.google.com/spreadsheets/d/...")
+
+        export_url = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=xlsx"
+        async with httpx.AsyncClient(follow_redirects=True, timeout=30.0) as client:
+            resp = await client.get(export_url)
+
+        if resp.status_code != 200:
+            raise RuntimeError(
+                f"Không thể tải Google Sheets (Mã HTTP {resp.status_code}). Hãy kiểm tra quyền chia sẻ 'Bất kỳ ai có đường liên kết đều có thể xem'."
+            )
+        if not resp.content.startswith(b"PK\x03\x04"):
+            raise RuntimeError(
+                "Google Sheets đang ở chế độ Riêng tư (yêu cầu đăng nhập). Vui lòng mở nút 'Chia sẻ' trên Google Sheets -> chọn 'Bất kỳ ai có đường liên kết (Người xem)'."
+            )
+
+        ensure_directories()
+        items = self.get_google_sheets_config()
+        existing = next((it for it in items if it["sheet_id"] == sheet_id), None)
+        now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+        if existing:
+            if label.strip():
+                existing["label"] = label.strip()
+            existing["enabled"] = True
+            existing["last_synced_at"] = now_iso
+            existing["last_error"] = ""
+            target_name = existing["filename"]
+        else:
+            slug = sanitize_identifier(label.strip() or f"gs_{sheet_id[:8]}", fallback=f"s_{sheet_id[:6]}")[:18]
+            target_name = f"gs_{slug}_{sheet_id[:6]}.xlsx"
+            existing = {
+                "sheet_id": sheet_id,
+                "slug": slug,
+                "label": label.strip() or f"Google Sheets ({sheet_id[:8]})",
+                "url": f"https://docs.google.com/spreadsheets/d/{sheet_id}/edit",
+                "filename": target_name,
+                "enabled": True,
+                "last_synced_at": now_iso,
+                "last_error": "",
+            }
+            items.append(existing)
+
+        (GSHEETS_DIR / target_name).write_bytes(resp.content)
+        self.save_google_sheets_config(items)
+        ingest_info = self.ingest_google_sheets_cache(force=True)
+        self.last_google_sync_status = {
+            "success": True,
+            "sheet_id": sheet_id,
+            "label": existing["label"],
+            "saved_as": target_name,
+            "synced_at": now_iso,
+        }
+        return {
+            **self.last_google_sync_status,
+            "reload": ingest_info,
+        }
+
+    def remove_google_sheet(self, sheet_id: str) -> list[dict[str, Any]]:
+        items = self.get_google_sheets_config()
+        removed = [it for it in items if it["sheet_id"] == sheet_id]
+        remaining = [it for it in items if it["sheet_id"] != sheet_id]
+        for it in removed:
+            (GSHEETS_DIR / it["filename"]).unlink(missing_ok=True)
+        self.save_google_sheets_config(remaining)
+        self.ingest_google_sheets_cache(force=True)
+        return remaining
+
+    def get_catalog(self) -> list[dict[str, Any]]:
+        if self._catalog_cache is not None:
+            return self._catalog_cache
+        if not self.db_path.exists():
+            self.reload_all_files()
+        conn = self._connect(readonly=True)
+        try:
+            rows = conn.execute(
+                "SELECT table_name, sheet_name, source_file, row_count, columns_json, synced_at FROM _catalog_tables ORDER BY source_file, table_name"
+            ).fetchall()
+            result = []
+            for r in rows:
+                result.append(
+                    {
+                        "table_name": r["table_name"],
+                        "sheet_name": r["sheet_name"],
+                        "source_file": r["source_file"],
+                        "row_count": r["row_count"],
+                        "columns": json.loads(r["columns_json"]),
+                        "synced_at": r["synced_at"],
+                    }
+                )
+            self._catalog_cache = result
+            return result
+        finally:
+            conn.close()
+
+    def list_excel_files(self) -> list[dict[str, Any]]:
+        ensure_directories()
+        catalog = self.get_catalog()
+        sheets_by_file: dict[str, list[dict[str, Any]]] = {}
+        for item in catalog:
+            sheets_by_file.setdefault(item["source_file"], []).append(
+                {
+                    "sheet_name": item["sheet_name"],
+                    "table_name": item["table_name"],
+                    "row_count": item["row_count"],
+                    "column_count": len(item["columns"]),
+                }
+            )
+        out: list[dict[str, Any]] = []
+
+        # 1. Danh sách Google Sheets đang kết nối
+        for gs in self.get_google_sheets_config():
+            if not gs.get("enabled", True):
+                continue
+            fp = GSHEETS_DIR / gs["filename"]
+            if fp.exists():
+                stat = fp.stat()
+                src_label = f"Google Sheets: {gs['label']}"
+                out.append(
+                    {
+                        "filename": gs["filename"],
+                        "display_name": gs["label"],
+                        "sheet_id": gs["sheet_id"],
+                        "sheet_url": gs.get("url", ""),
+                        "size_kb": round(stat.st_size / 1024, 1),
+                        "modified_at": dt.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                        "is_google_sheet": True,
+                        "sheets": sheets_by_file.get(src_label, []),
+                    }
+                )
+
+        # 2. Danh sách file Excel/CSV cục bộ trong data/excel
+        files = sorted(
+            [f for f in list(self.excel_dir.glob("*.xlsx")) + list(self.excel_dir.glob("*.csv")) if not f.name.startswith("~$")],
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for f in files:
+            stat = f.stat()
+            out.append(
+                {
+                    "filename": f.name,
+                    "display_name": f.name,
+                    "size_kb": round(stat.st_size / 1024, 1),
+                    "modified_at": dt.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                    "is_google_sheet": f.name.startswith("google_sheets_"),
+                    "sheets": sheets_by_file.get(f.name, []),
+                }
+            )
+        return out
+
+    def preview_table(self, table_name: str, search: str = "", limit: int = 100) -> dict[str, Any]:
+        catalog = {t["table_name"]: t for t in self.get_catalog()}
+        if table_name not in catalog:
+            raise ValueError(f"Không tìm thấy bảng dữ liệu '{table_name}'.")
+        meta = catalog[table_name]
+        col_names = [c["name"] for c in meta["columns"]]
+        select_cols = ", ".join(f'"{c}"' for c in col_names)
+
+        conn = self._connect(readonly=True)
+        try:
+            params: list[Any] = []
+            where_sql = ""
+            if search.strip():
+                tokens = tokenize_vn(search)
+                clauses = ["_search_norm LIKE ?" for _ in tokens]
+                where_sql = "WHERE " + " AND ".join(clauses)
+                params.extend(f"%{tok}%" for tok in tokens)
+
+            sql = f'SELECT {select_cols} FROM "{table_name}" {where_sql} LIMIT ?'
+            params.append(min(max(1, limit), 500))
+            rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
+            return {
+                "table_name": table_name,
+                "sheet_name": meta["sheet_name"],
+                "source_file": meta["source_file"],
+                "total_rows": meta["row_count"],
+                "columns": meta["columns"],
+                "rows": rows,
+            }
+        finally:
+            conn.close()
+
+    def _has_table(self, conn: sqlite3.Connection, table_name: str) -> bool:
+        row = conn.execute(
+            "SELECT 1 FROM _catalog_tables WHERE table_name = ?", (table_name,)
+        ).fetchone()
+        return row is not None
+
+    def get_dashboard_summary(self, sop_count: int = 0) -> dict[str, Any]:
+        """Tính toán các chỉ số KPI tổng quan kho để hiển thị trên Dashboard & cung cấp cho AI."""
+        catalog = self.get_catalog()
+        conn = self._connect(readonly=True)
+        try:
+            summary: dict[str, Any] = {
+                "synced_at": self.last_sync_at,
+                "total_sheets": len(catalog),
+                "total_rows_all_sheets": sum(t["row_count"] for t in catalog),
+                "sop_documents_count": sop_count,
+                "materials": None,
+                "slips": None,
+                "staff": None,
+            }
+
+            gs_tables = [t for t in catalog if t["table_name"].startswith("gs_")]
+            summary["google_sheets_connected"] = len([g for g in self.get_google_sheets_config() if g.get("enabled", True)])
+
+            if self._has_table(conn, "vat_tu"):
+                try:
+                    total_sku = conn.execute('SELECT COUNT(*) FROM "vat_tu"').fetchone()[0]
+                    low_stock = conn.execute(
+                        'SELECT COUNT(*) FROM "vat_tu" WHERE ton_hien_tai <= ton_toi_thieu OR vn_norm(trang_thai) LIKE "%sap het%" OR vn_norm(trang_thai) LIKE "%nhap gap%"'
+                    ).fetchone()[0]
+                    urgent_items = [
+                        dict(r)
+                        for r in conn.execute(
+                            'SELECT ma_vt, ten_vt, don_vi, ton_hien_tai, ton_toi_thieu, vi_tri_ke, trang_thai FROM "vat_tu" WHERE ton_hien_tai <= ton_toi_thieu ORDER BY (CAST(ton_hien_tai AS REAL) / CASE WHEN ton_toi_thieu > 0 THEN ton_toi_thieu ELSE 1 END) ASC LIMIT 6'
+                        ).fetchall()
+                    ]
+                    total_value = conn.execute(
+                        'SELECT COALESCE(SUM(ton_hien_tai * don_gia_vnd), 0) FROM "vat_tu"'
+                    ).fetchone()[0]
+                    summary["materials"] = {
+                        "total_sku": total_sku,
+                        "low_stock_count": low_stock,
+                        "total_inventory_value_vnd": total_value,
+                        "urgent_items": urgent_items,
+                    }
+                except sqlite3.Error:
+                    pass
+            elif gs_tables:
+                # Tổng hợp tồn kho thực tế từ các bảng ZMM07, Tồn kho thực tế, Sơ đồ kệ & Thép tận dụng trên 5 Google Sheets
+                inv_tables = [
+                    t for t in gs_tables
+                    if any(k in t["table_name"] for k in ("zmm07", "ton_kho", "tonkho", "thep_tan_dung", "vtpluong_sheet5"))
+                ]
+                total_stock_rows = sum(t["row_count"] for t in inv_tables)
+                blocked_or_alert = 0
+                for t in inv_tables:
+                    if "zmm07" in t["table_name"] or "tonkho" in t["table_name"]:
+                        blk_cols = [c["name"] for c in t["columns"] if "block" in c["name"]]
+                        if blk_cols:
+                            try:
+                                bc = blk_cols[0]
+                                blocked_or_alert += conn.execute(
+                                    f'SELECT COUNT(*) FROM "{t["table_name"]}" WHERE CAST("{bc}" AS REAL) > 0'
+                                ).fetchone()[0]
+                            except sqlite3.Error:
+                                pass
+                summary["materials"] = {
+                    "source": "DATA AI Tổng hợp kho + Thép tận dụng",
+                    "total_sku": total_stock_rows,
+                    "low_stock_count": blocked_or_alert,
+                    "inventory_sheets": [{"table": t["table_name"], "sheet": t["sheet_name"], "rows": t["row_count"]} for t in inv_tables],
+                }
+
+            if self._has_table(conn, "phieu_kho"):
+                total_slips = conn.execute('SELECT COUNT(*) FROM "phieu_kho"').fetchone()[0]
+                by_type = [
+                    dict(r)
+                    for r in conn.execute(
+                        'SELECT loai_phieu, COUNT(*) AS so_luong, COALESCE(SUM(tong_gia_tri_vnd), 0) AS tong_gia_tri FROM "phieu_kho" GROUP BY loai_phieu'
+                    ).fetchall()
+                ]
+                by_status = [
+                    dict(r)
+                    for r in conn.execute(
+                        'SELECT trang_thai, COUNT(*) AS so_luong FROM "phieu_kho" GROUP BY trang_thai'
+                    ).fetchall()
+                ]
+                pending_slips = conn.execute(
+                    'SELECT COUNT(*) FROM "phieu_kho" WHERE vn_norm(trang_thai) NOT LIKE "%hoan thanh%"'
+                ).fetchone()[0]
+                recent_slips = [
+                    dict(r)
+                    for r in conn.execute(
+                        'SELECT ma_phieu, loai_phieu, ngay_lap, nguoi_lap, doi_tac_bo_phan, trang_thai FROM "phieu_kho" ORDER BY ngay_lap DESC, gio_lap DESC LIMIT 5'
+                    ).fetchall()
+                ]
+                summary["slips"] = {
+                    "total_slips": total_slips,
+                    "pending_count": pending_slips,
+                    "by_type": by_type,
+                    "by_status": by_status,
+                    "recent_slips": recent_slips,
+                }
+            elif gs_tables:
+                tx_tables = [
+                    t for t in gs_tables
+                    if any(k in t["table_name"] for k in ("gs_thep_thep", "giaodich", "mb51", "lich_su_thep", "z93"))
+                ]
+                plan_tables = [
+                    t for t in gs_tables
+                    if any(k in t["table_name"] for k in ("kh_giao_hang", "incoming_db", "trang_tinh4"))
+                ]
+                img_tables = [t for t in gs_tables if "hinhanh" in t["table_name"]]
+                summary["slips"] = {
+                    "source": "Google Sheets Giao dịch Nhập/Xuất (Thép, Cẩm Ly, MB51 VTP Lương, Lịch sử Thép)",
+                    "total_slips": sum(t["row_count"] for t in tx_tables),
+                    "pending_count": sum(t["row_count"] for t in plan_tables),
+                    "archived_images_pdfs": sum(t["row_count"] for t in img_tables),
+                    "by_type": [{"sheet": t["sheet_name"], "rows": t["row_count"]} for t in tx_tables],
+                }
+
+            if self._has_table(conn, "lan_nhan_su_phong_kho"):
+                total_staff = conn.execute('SELECT COUNT(*) FROM "lan_nhan_su_phong_kho"').fetchone()[0]
+                active_now = conn.execute(
+                    'SELECT COUNT(*) FROM "lan_nhan_su_phong_kho" WHERE _search_norm LIKE "%dang lam viec%"'
+                ).fetchone()[0]
+                resigned = conn.execute(
+                    'SELECT COUNT(*) FROM "lan_nhan_su_phong_kho" WHERE _search_norm LIKE "%nghi viec%"'
+                ).fetchone()[0]
+                summary["staff"] = {
+                    "source": "LAN 172.18.100.60 (Hồ sơ Nhân sự Phòng Kho)",
+                    "total_staff": total_staff,
+                    "active_on_shift": active_now,
+                    "by_status": [
+                        {"trang_thai_lam_viec": "Đang làm việc", "so_luong": active_now},
+                        {"trang_thai_lam_viec": "Nghỉ việc", "so_luong": resigned},
+                    ],
+                }
+            elif self._has_table(conn, "nhan_su_kho"):
+                total_staff = conn.execute('SELECT COUNT(*) FROM "nhan_su_kho"').fetchone()[0]
+                active_now = conn.execute(
+                    'SELECT COUNT(*) FROM "nhan_su_kho" WHERE vn_norm(trang_thai_lam_viec) LIKE "%dang lam%"'
+                ).fetchone()[0]
+                by_status = [
+                    dict(r)
+                    for r in conn.execute(
+                        'SELECT trang_thai_lam_viec, COUNT(*) AS so_luong FROM "nhan_su_kho" GROUP BY trang_thai_lam_viec'
+                    ).fetchall()
+                ]
+                summary["staff"] = {
+                    "total_staff": total_staff,
+                    "active_on_shift": active_now,
+                    "by_status": by_status,
+                }
+
+            return summary
+        finally:
+            conn.close()
+
+    # -------------------- CÔNG CỤ TRUY VẤN CHO AI AGENT --------------------
+
+    def _search_across_target_tables(
+        self,
+        conn: sqlite3.Connection,
+        target_tables: list[dict[str, Any]],
+        tokens: list[str],
+        limit_per_table: int = 15,
+        newest_first: bool = False,
+    ) -> dict[str, Any]:
+        matches_by_sheet: list[dict[str, Any]] = []
+        total_matched = 0
+        for meta in target_tables:
+            tname = meta["table_name"]
+            col_names = [c["name"] for c in meta["columns"][:20]]
+            if not col_names:
+                continue
+            select_cols = ", ".join(f'"{c}"' for c in col_names)
+            where_sql = ("WHERE " + " AND ".join(["_search_norm LIKE ?" for _ in tokens])) if tokens else ""
+            params = [f"%{tok}%" for tok in tokens]
+            cnt = conn.execute(f'SELECT COUNT(*) FROM "{tname}" {where_sql}', params).fetchone()[0]
+            if cnt > 0:
+                total_matched += cnt
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        f'SELECT {select_cols} FROM "{tname}" {where_sql} {"ORDER BY _row_id DESC" if newest_first else ""} LIMIT ?',
+                        [*params, limit_per_table],
+                    ).fetchall()
+                ]
+                matches_by_sheet.append(
+                    {
+                        "table_name": tname,
+                        "sheet_name": meta["sheet_name"],
+                        "total_matched_in_sheet": cnt,
+                        "rows": rows,
+                    }
+                )
+        return {
+            "matched_count": total_matched,
+            "sheets_matched": len(matches_by_sheet),
+            "matches_by_sheet": matches_by_sheet,
+        }
+
+    def search_materials(
+        self,
+        keyword: str = "",
+        zone: str = "",
+        only_low_stock: bool = False,
+        limit: int = 25,
+    ) -> dict[str, Any]:
+        conn = self._connect(readonly=True)
+        try:
+            if not self._has_table(conn, "vat_tu"):
+                catalog = self.get_catalog()
+                inv_tables = [
+                    t for t in catalog
+                    if any(k in t["table_name"] for k in ("zmm07", "ton_kho", "tonkho", "thep_tan_dung", "vtpluong_sheet5", "he_so_quy_doi", "danhmuc"))
+                ] or catalog
+                if only_low_stock and not keyword.strip() and not zone.strip():
+                    # Lấy các lô đang bị Block (Blocked stock > 0) trên ZMM07
+                    blocked_results = []
+                    for t in inv_tables:
+                        blk_cols = [c["name"] for c in t["columns"] if "block" in c["name"]]
+                        if blk_cols:
+                            bc = blk_cols[0]
+                            sel = ", ".join(f'"{c["name"]}"' for c in t["columns"][:14])
+                            b_rows = [
+                                dict(r)
+                                for r in conn.execute(
+                                    f'SELECT {sel} FROM "{t["table_name"]}" WHERE CAST("{bc}" AS REAL) > 0 LIMIT ?',
+                                    (min(limit, 25),),
+                                ).fetchall()
+                            ]
+                            if b_rows:
+                                blocked_results.append({"table_name": t["table_name"], "sheet_name": t["sheet_name"], "blocked_rows": b_rows})
+                    return {
+                        "source_sheet": "Google Sheets ZMM07 (Các lô đang có Blocked Stock > 0)",
+                        "matched_count": sum(len(x["blocked_rows"]) for x in blocked_results),
+                        "blocked_inventory": blocked_results,
+                    }
+                tokens = tokenize_vn(f"{keyword} {zone}".strip())
+                return self._search_across_target_tables(conn, inv_tables, tokens, limit_per_table=min(max(5, limit), 25))
+
+            clauses: list[str] = []
+            params: list[Any] = []
+            if keyword.strip():
+                for tok in tokenize_vn(keyword):
+                    clauses.append("_search_norm LIKE ?")
+                    params.append(f"%{tok}%")
+            if zone.strip():
+                clauses.append("vn_norm(khu_vuc || ' ' || vi_tri_ke) LIKE ?")
+                params.append(f"%{strip_accents(zone)}%")
+            if only_low_stock:
+                clauses.append(
+                    '(ton_hien_tai <= ton_toi_thieu OR vn_norm(trang_thai) LIKE "%sap het%" OR vn_norm(trang_thai) LIKE "%nhap gap%" OR vn_norm(trang_thai) LIKE "%can date%")'
+                )
+
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            sql = f"""
+                SELECT ma_vt, ten_vt, nhom_vt, don_vi, ton_hien_tai, ton_toi_thieu, ton_toi_da,
+                       vi_tri_ke, khu_vuc, don_gia_vnd, lo_hang, han_su_dung, nha_cung_cap, trang_thai
+                FROM "vat_tu"
+                {where_sql}
+                ORDER BY (CASE WHEN ton_hien_tai <= ton_toi_thieu THEN 0 ELSE 1 END), ma_vt
+                LIMIT ?
+            """
+            params.append(min(max(1, limit), 100))
+            items = [dict(r) for r in conn.execute(sql, params).fetchall()]
+            return {
+                "source_sheet": "Vat_Tu",
+                "matched_count": len(items),
+                "items": items,
+            }
+        finally:
+            conn.close()
+
+    def query_slips(
+        self,
+        slip_code: str = "",
+        slip_type: str = "",
+        status: str = "",
+        date_from: str = "",
+        date_to: str = "",
+        staff_name: str = "",
+        partner_or_dept: str = "",
+        keyword: str = "",
+        limit: int = 30,
+    ) -> dict[str, Any]:
+        conn = self._connect(readonly=True)
+        try:
+            if not self._has_table(conn, "phieu_kho"):
+                catalog = self.get_catalog()
+                tx_tables = [
+                    t for t in catalog
+                    if any(
+                        k in t["table_name"]
+                        for k in ("gs_thep_thep", "tiendo", "incoming", "giaodich", "nhap_lieu", "kh_giao_hang", "kehoach_giaohang", "theodoi_capphat", "mb51", "lich_su_thep", "z93")
+                    )
+                ] or catalog
+                combined_q = " ".join(
+                    x for x in (slip_code, slip_type, status, date_from, staff_name, partner_or_dept, keyword) if x.strip()
+                )
+                tokens = tokenize_vn(combined_q)
+                return self._search_across_target_tables(conn, tx_tables, tokens, limit_per_table=min(max(5, limit), 20), newest_first=True)
+
+            clauses: list[str] = []
+            params: list[Any] = []
+
+            if slip_code.strip():
+                clauses.append("vn_norm(ma_phieu) LIKE ?")
+                params.append(f"%{strip_accents(slip_code)}%")
+            if slip_type.strip():
+                clauses.append("vn_norm(loai_phieu) LIKE ?")
+                params.append(f"%{strip_accents(slip_type)}%")
+            if status.strip():
+                clauses.append("vn_norm(trang_thai) LIKE ?")
+                params.append(f"%{strip_accents(status)}%")
+            if date_from.strip():
+                clauses.append("ngay_lap >= ?")
+                params.append(date_from.strip())
+            if date_to.strip():
+                clauses.append("ngay_lap <= ?")
+                params.append(date_to.strip())
+            if staff_name.strip():
+                clauses.append("vn_norm(nguoi_lap || ' ' || nguoi_duyet || ' ' || ma_nv_lap) LIKE ?")
+                params.append(f"%{strip_accents(staff_name)}%")
+            if partner_or_dept.strip():
+                clauses.append("vn_norm(doi_tac_bo_phan || ' ' || khu_vuc_kho) LIKE ?")
+                params.append(f"%{strip_accents(partner_or_dept)}%")
+            if keyword.strip():
+                for tok in tokenize_vn(keyword):
+                    clauses.append("_search_norm LIKE ?")
+                    params.append(f"%{tok}%")
+
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+
+            stats_row = conn.execute(
+                f'SELECT COUNT(*) AS total_matched, COALESCE(SUM(tong_gia_tri_vnd), 0) AS total_value_vnd FROM "phieu_kho" {where_sql}',
+                params,
+            ).fetchone()
+
+            breakdown = [
+                dict(r)
+                for r in conn.execute(
+                    f'SELECT loai_phieu, trang_thai, COUNT(*) AS so_luong, COALESCE(SUM(tong_gia_tri_vnd), 0) AS tong_gia_tri_vnd FROM "phieu_kho" {where_sql} GROUP BY loai_phieu, trang_thai',
+                    params,
+                ).fetchall()
+            ]
+
+            slips = [
+                dict(r)
+                for r in conn.execute(
+                    f"""
+                    SELECT ma_phieu, loai_phieu, ngay_lap, gio_lap, ma_nv_lap, nguoi_lap,
+                           nguoi_duyet, doi_tac_bo_phan, khu_vuc_kho, tong_so_mat_Hang,
+                           tong_gia_tri_vnd, trang_thai, ghi_chu
+                    FROM "phieu_kho"
+                    {where_sql}
+                    ORDER BY ngay_lap DESC, gio_lap DESC
+                    LIMIT ?
+                    """,
+                    [*params, min(max(1, limit), 100)],
+                ).fetchall()
+            ]
+
+            return {
+                "source_sheet": "Phieu_Kho",
+                "total_matched": stats_row["total_matched"],
+                "total_value_vnd": stats_row["total_value_vnd"],
+                "breakdown_by_type_and_status": breakdown,
+                "slips": slips,
+            }
+        finally:
+            conn.close()
+
+    def get_slip_details(self, slip_code_or_material: str) -> dict[str, Any]:
+        """Truy xuất thông tin chi tiết của 1 phiếu kho cụ thể (VD: 4900129627, 1800007596, SL-000001) HOẶC lịch sử các phiếu chứa 1 mã/tên vật tư."""
+        conn = self._connect(readonly=True)
+        try:
+            if not self._has_table(conn, "phieu_kho") and not self._has_table(conn, "chi_tiet_phieu"):
+                tokens = tokenize_vn(slip_code_or_material)
+                return self._search_across_target_tables(conn, self.get_catalog(), tokens, limit_per_table=20)
+
+            q_norm = strip_accents(slip_code_or_material)
+            result: dict[str, Any] = {"source_sheets": ["Phieu_Kho", "Chi_Tiet_Phieu"]}
+
+            if self._has_table(conn, "phieu_kho"):
+                header = conn.execute(
+                    'SELECT ma_phieu, loai_phieu, ngay_lap, gio_lap, ma_nv_lap, nguoi_lap, nguoi_duyet, doi_tac_bo_phan, khu_vuc_kho, tong_so_mat_hang, tong_gia_tri_vnd, trang_thai, ghi_chu FROM "phieu_kho" WHERE vn_norm(ma_phieu) LIKE ? LIMIT 5',
+                    (f"%{q_norm}%",),
+                ).fetchall()
+                result["slip_headers"] = [dict(r) for r in header]
+
+            if self._has_table(conn, "chi_tiet_phieu"):
+                if result.get("slip_headers"):
+                    matched_codes = [h["ma_phieu"] for h in result["slip_headers"]]
+                    placeholders = ", ".join(["?"] * len(matched_codes))
+                    lines = conn.execute(
+                        f'SELECT ma_ct, ma_phieu, ma_vt, ten_vt, don_vi, sl_yeu_cau, sl_thuc_te, chenh_lech, vi_tri_ke, lo_hang, tinh_trang_hang, ghi_chu_dong FROM "chi_tiet_phieu" WHERE ma_phieu IN ({placeholders}) ORDER BY ma_phieu, ma_ct',
+                        matched_codes,
+                    ).fetchall()
+                else:
+                    tokens = tokenize_vn(slip_code_or_material)
+                    clauses = ["ct._search_norm LIKE ?" for _ in tokens] or ["1=1"]
+                    where_ct = " AND ".join(clauses)
+                    if self._has_table(conn, "phieu_kho"):
+                        lines = conn.execute(
+                            f"""
+                            SELECT ct.ma_ct, ct.ma_phieu, pk.loai_phieu, pk.ngay_lap, pk.nguoi_lap, pk.doi_tac_bo_phan, pk.trang_thai AS trang_thai_phieu,
+                                   ct.ma_vt, ct.ten_vt, ct.don_vi, ct.sl_yeu_cau, ct.sl_thuc_te, ct.chenh_lech, ct.vi_tri_ke, ct.lo_hang, ct.tinh_trang_hang, ct.ghi_chu_dong
+                            FROM "chi_tiet_phieu" ct
+                            LEFT JOIN "phieu_kho" pk ON ct.ma_phieu = pk.ma_phieu
+                            WHERE {where_ct}
+                            ORDER BY pk.ngay_lap DESC, ct.ma_ct ASC
+                            LIMIT 40
+                            """,
+                            [f"%{t}%" for t in tokens],
+                        ).fetchall()
+                    else:
+                        lines = conn.execute(
+                            f'SELECT * FROM "chi_tiet_phieu" ct WHERE {where_ct} LIMIT 40',
+                            [f"%{t}%" for t in tokens],
+                        ).fetchall()
+                result["line_items"] = [dict(r) for r in lines]
+
+            return result
+        finally:
+            conn.close()
+
+    # (bảng giao dịch, cột ngày, cột số lượng, cột đơn vị, cột mã, cột tên, nhãn kho)
+    TX_TABLE_SPECS: tuple[tuple[str, str, str, str, str, str, str], ...] = (
+        ("gs_thep_thep", "posting_date", "quantity", "base_unit_of_measure", "material", "material_description", "Kho Thép"),
+        ("gs_camly_giaodich", "document_date", "qty_in_unit_of_entry", "unit_of_entry", "material", "material_description", "Kho Khí Dầu VLH"),
+        ("gs_vtpluong_mb51", "posting_date", "quantity", "base_unit_of_measure", "material", "material_description", "Kho VTP"),
+    )
+
+    @staticmethod
+    def _parse_any_date(raw: Any) -> dt.date | None:
+        if raw is None:
+            return None
+        s = str(raw).strip()
+        if not s:
+            return None
+        if re.match(r"^\d{4}-\d{2}-\d{2}", s):
+            try:
+                return dt.date.fromisoformat(s[:10])
+            except ValueError:
+                return None
+        m = re.match(r"^(\d{1,2})[/.](\d{1,2})[/.](\d{4})", s)
+        if m:
+            a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            # Google Sheets định dạng en_US là M/D/YYYY; nếu số đầu > 12 thì là D/M/YYYY
+            month, day = (a, b) if a <= 12 else (b, a)
+            try:
+                return dt.date(y, month, day)
+            except ValueError:
+                return None
+        return None
+
+    def summarize_inventory(self, keyword: str = "") -> dict[str, Any]:
+        """Tổng hợp CHÍNH XÁC tổng tồn kho (gộp cả UU + Blocked = tong_ton, kèm số tấm/cây quy đổi và tồn thực tế)."""
+        conn = self._connect(readonly=True)
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')").fetchall()}
+            if "v_ton_kho" not in tables:
+                self.ensure_semantic_views()
+
+            kw_sql, kw_params = "", []
+            for tok in tokenize_vn(keyword) if keyword.strip() else []:
+                kw_sql += " AND _search_norm LIKE ?"
+                kw_params.append(f"%{tok}%")
+
+            base = "FROM v_ton_kho WHERE 1=1" + kw_sql
+
+            by_kho = [
+                dict(r) for r in conn.execute(
+                    f"""SELECT kho, loai_ton, dvt, COUNT(*) AS so_lo,
+                               ROUND(SUM(tong_ton), 2) AS tong_ton,
+                               ROUND(SUM(so_tam_quy_doi), 2) AS tong_so_quy_doi,
+                               MAX(NULLIF(dvt_quy_doi, '')) AS dvt_quy_doi,
+                               ROUND(SUM(ton_thuc_te), 2) AS tong_thuc_te
+                        {base}
+                        GROUP BY kho, loai_ton, dvt
+                        ORDER BY tong_ton DESC, tong_thuc_te DESC""",
+                    kw_params,
+                ).fetchall()
+            ]
+
+            by_group = [
+                dict(r) for r in conn.execute(
+                    f"""SELECT kho, nhom_vt, dvt, COUNT(*) AS so_lo,
+                               ROUND(SUM(tong_ton), 2) AS tong_ton,
+                               ROUND(SUM(so_tam_quy_doi), 2) AS tong_so_quy_doi,
+                               MAX(NULLIF(dvt_quy_doi, '')) AS dvt_quy_doi,
+                               ROUND(SUM(ton_thuc_te), 2) AS tong_thuc_te
+                        {base} AND nhom_vt IS NOT NULL AND nhom_vt != ''
+                        GROUP BY kho, nhom_vt, dvt
+                        ORDER BY (SUM(tong_ton) + SUM(ton_thuc_te)) DESC
+                        LIMIT 15""",
+                    kw_params,
+                ).fetchall()
+            ]
+
+            top_ton = [
+                dict(r) for r in conn.execute(
+                    f"""SELECT kho, ma_vt, ten_vt, dvt, COUNT(*) AS so_lo,
+                               ROUND(SUM(tong_ton), 2) AS tong_ton,
+                               ROUND(SUM(so_tam_quy_doi), 2) AS tong_so_quy_doi,
+                               MAX(NULLIF(dvt_quy_doi, '')) AS dvt_quy_doi
+                        {base} AND tong_ton > 0
+                        GROUP BY kho, ma_vt, ten_vt, dvt
+                        ORDER BY tong_ton DESC
+                        LIMIT 15""",
+                    kw_params,
+                ).fetchall()
+            ]
+
+            return {
+                "bo_loc": keyword or "toàn bộ kho",
+                "quy_uoc": "tong_ton = tổng tồn kho (đã cộng gộp cả UU + Blocked), tong_so_quy_doi = tổng số tấm/cây theo ĐVT quy đổi.",
+                "tong_theo_kho_va_loai": by_kho,
+                "tong_theo_nhom_vat_tu": by_group,
+                "top_vat_tu_ton_nhieu_nhat": top_ton,
+            }
+        finally:
+            conn.close()
+
+    def summarize_by_period(self, date_from: str, date_to: str, keyword: str = "") -> dict[str, Any]:
+        """Xu hướng / tổng hợp nhập-xuất trong 1 kỳ (YYYY-MM-DD..YYYY-MM-DD) trên CẢ 3 KHO:
+        tổng theo ĐVT, chia theo tuần, top vật tư nhập/xuất từng kho và so sánh với kỳ trước cùng độ dài."""
+        conn = self._connect(readonly=True)
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')").fetchall()}
+            if "v_giao_dich" not in tables:
+                self.ensure_semantic_views()
+            d0 = dt.date.fromisoformat(date_from)
+            d1 = dt.date.fromisoformat(date_to)
+            span = (d1 - d0).days + 1
+            p1 = d0 - dt.timedelta(days=1)
+            p0 = p1 - dt.timedelta(days=span - 1)
+
+            kw_sql, kw_params = "", []
+            for tok in tokenize_vn(keyword) if keyword.strip() else []:
+                kw_sql += " AND _search_norm LIKE ?"
+                kw_params.append(f"%{tok}%")
+
+            base = "FROM v_giao_dich WHERE is_main = 1 AND ngay LIKE '20__-__-__%' AND ngay BETWEEN ? AND ?" + kw_sql
+
+            def totals(a: str, b: str) -> dict[tuple, dict]:
+                out: dict[tuple, dict] = {}
+                for r in conn.execute(
+                    f"SELECT kho, loai_gd, dvt, COUNT(*) AS n, ROUND(SUM(ABS(so_luong)),2) AS sl {base} GROUP BY kho, loai_gd, dvt",
+                    [a, b, *kw_params],
+                ).fetchall():
+                    out[(r["kho"], r["loai_gd"], r["dvt"])] = {"so_dong": r["n"], "so_luong": r["sl"]}
+                return out
+
+            cur = totals(date_from, date_to)
+            prev = totals(p0.isoformat(), p1.isoformat())
+
+            by_kho: dict[str, dict[str, Any]] = {}
+            for (kho, loai, dvt), v in cur.items():
+                if loai not in ("NHAP", "XUAT"):
+                    continue
+                k = by_kho.setdefault(kho, {"kho": kho, "nhap": [], "xuat": [], "theo_tuan": [], "top_nhap": [], "top_xuat": []})
+                pv = prev.get((kho, loai, dvt), {}).get("so_luong") or 0
+                chg = None if not pv else round((v["so_luong"] - pv) / pv * 100, 1)
+                k["nhap" if loai == "NHAP" else "xuat"].append({
+                    "dvt": dvt, "so_luong": v["so_luong"], "so_dong": v["so_dong"],
+                    "ky_truoc": pv, "thay_doi_pct": chg,
+                })
+
+            for kho, k in by_kho.items():
+                k["nhap"].sort(key=lambda x: -x["so_luong"])
+                k["xuat"].sort(key=lambda x: -x["so_luong"])
+                weeks = conn.execute(
+                    f"""SELECT strftime('%Y-W%W', ngay) AS tuan, MIN(ngay) AS tu, MAX(ngay) AS den, loai_gd, dvt,
+                               ROUND(SUM(ABS(so_luong)),2) AS sl
+                        {base} AND kho = ? GROUP BY tuan, loai_gd, dvt ORDER BY tuan""",
+                    [date_from, date_to, *kw_params, kho],
+                ).fetchall()
+                wk: dict[str, dict] = {}
+                for w in weeks:
+                    e = wk.setdefault(w["tuan"], {"tuan": w["tuan"], "tu": w["tu"], "den": w["den"], "nhap": {}, "xuat": {}})
+                    e["tu"] = min(e["tu"], w["tu"])
+                    e["den"] = max(e["den"], w["den"])
+                    e["nhap" if w["loai_gd"] == "NHAP" else "xuat"][w["dvt"]] = w["sl"]
+                k["theo_tuan"] = list(wk.values())
+                for loai, key in (("NHAP", "top_nhap"), ("XUAT", "top_xuat")):
+                    k[key] = [
+                        dict(r) for r in conn.execute(
+                            f"""SELECT ma_vt, ten_vt, dvt, ROUND(SUM(ABS(so_luong)),2) AS so_luong, COUNT(*) AS so_luot
+                                {base} AND kho = ? AND loai_gd = ? GROUP BY ma_vt, ten_vt, dvt
+                                ORDER BY so_luong DESC LIMIT 8""",
+                            [date_from, date_to, *kw_params, kho, loai],
+                        ).fetchall()
+                    ]
+
+            return {
+                "ky": {"tu": date_from, "den": date_to, "so_ngay": span},
+                "ky_so_sanh": {"tu": p0.isoformat(), "den": p1.isoformat()},
+                "bo_loc": keyword or None,
+                "luu_y": "Số lượng tính theo từng ĐVT (không cộng lẫn kg với cái/lít). thay_doi_pct = % tăng/giảm so với kỳ trước cùng độ dài. Đã bỏ tab phụ NHẬP LIỆU/Z93 để không đếm trùng.",
+                "so_kho": len(by_kho),
+                "theo_kho": list(by_kho.values()),
+            }
+        finally:
+            conn.close()
+
+    def summarize_by_date(self, date_iso: str, keyword: str = "") -> dict[str, Any]:
+        """Tổng hợp CHÍNH XÁC toàn bộ giao dịch NHẬP / XUẤT trong 1 ngày (YYYY-MM-DD) trên tất cả các kho."""
+        conn = self._connect(readonly=True)
+        try:
+            if not self._has_table(conn, "gs_tonghop_giaodich_nhapxuat"):
+                return {"date": date_iso, "by_kho": [], "total_rows": 0}
+
+            clauses = ["(posting_date LIKE ? OR document_date LIKE ?)"]
+            params: list[Any] = [f"{date_iso}%", f"{date_iso}%"]
+            if keyword.strip():
+                for tok in tokenize_vn(keyword):
+                    clauses.append("_search_norm LIKE ?")
+                    params.append(f"%{tok}%")
+
+            where_sql = " AND ".join(clauses)
+            rows = conn.execute(
+                f"""
+                SELECT nguon_file, nguon_sheet, material, material_description,
+                       document_header_text, project_name, don_vi_nhan,
+                       COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT)) AS qty_raw,
+                       COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS unit_raw
+                FROM "gs_tonghop_giaodich_nhapxuat"
+                WHERE {where_sql}
+                """,
+                params,
+            ).fetchall()
+
+            # Nếu lọc theo từ khóa phụ không khớp dòng nào nhưng ngày đó vẫn có giao dịch -> lấy toàn bộ ngày đó để AI tự lọc/đối chiếu thay vì báo trống
+            fallback_all_day = False
+            if not rows and keyword.strip():
+                rows = conn.execute(
+                    """
+                    SELECT nguon_file, nguon_sheet, material, material_description,
+                           document_header_text, project_name, don_vi_nhan,
+                           COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT)) AS qty_raw,
+                           COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS unit_raw
+                    FROM "gs_tonghop_giaodich_nhapxuat"
+                    WHERE posting_date LIKE ? OR document_date LIKE ?
+                    """,
+                    [f"{date_iso}%", f"{date_iso}%"],
+                ).fetchall()
+                if rows:
+                    fallback_all_day = True
+
+            by_kho: dict[tuple[str, str], dict[str, Any]] = {}
+            by_mat: dict[tuple[str, str, str], dict[str, Any]] = {}
+            for r in rows:
+                try:
+                    q = float(str(r["qty_raw"]).replace(",", ""))
+                except (TypeError, ValueError):
+                    continue
+                raw_kho = str(r["nguon_file"] or "")
+                low_k = raw_kho.lower()
+                if "thép" in low_k or "thep" in low_k:
+                    disp_kho = "Kho Thép"
+                elif "cẩm ly" in low_k or "cam ly" in low_k:
+                    disp_kho = "Kho Khí Dầu VLH"
+                elif "lương" in low_k or "luong" in low_k or "vtp" in low_k:
+                    disp_kho = "Kho VTP"
+                else:
+                    disp_kho = raw_kho
+                key = (disp_kho, str(r["nguon_sheet"] or ""))
+                bucket = by_kho.setdefault(key, {
+                    "kho": key[0],
+                    "sheet": key[1],
+                    "so_luot_nhap": 0,
+                    "so_luot_xuat": 0,
+                    "tong_nhap_theo_dvt": {},
+                    "tong_xuat_theo_dvt": {},
+                    "theo_vat_tu": [],
+                })
+                unit = str(r["unit_raw"] or "").strip() or "đvt"
+                ma_vt = str(r["material"] or "").strip()
+                ten_vt = str(r["material_description"] or "").strip()
+                mkey = (key[0], key[1], f"{ma_vt}|{ten_vt}|{unit}")
+                mrec = by_mat.get(mkey)
+                if mrec is None:
+                    mrec = {
+                        "ma_vt": ma_vt,
+                        "ten_vt": ten_vt,
+                        "dvt": unit,
+                        "tong_nhap": 0.0,
+                        "luot_nhap": 0,
+                        "tong_xuat": 0.0,
+                        "luot_xuat": 0,
+                        "du_an_noi_nhan": [],
+                    }
+                    by_mat[mkey] = mrec
+                    bucket["theo_vat_tu"].append(mrec)
+
+                target = str(r["project_name"] or r["don_vi_nhan"] or "").strip()
+                if target and target not in mrec["du_an_noi_nhan"] and len(mrec["du_an_noi_nhan"]) < 5:
+                    mrec["du_an_noi_nhan"].append(target)
+
+                if q > 0:
+                    bucket["so_luot_nhap"] += 1
+                    bucket["tong_nhap_theo_dvt"][unit] = round(bucket["tong_nhap_theo_dvt"].get(unit, 0.0) + q, 2)
+                    mrec["tong_nhap"] = round(mrec["tong_nhap"] + q, 2)
+                    mrec["luot_nhap"] += 1
+                elif q < 0:
+                    bucket["so_luot_xuat"] += 1
+                    bucket["tong_xuat_theo_dvt"][unit] = round(bucket["tong_xuat_theo_dvt"].get(unit, 0.0) + abs(q), 2)
+                    mrec["tong_xuat"] = round(mrec["tong_xuat"] + abs(q), 2)
+                    mrec["luot_xuat"] += 1
+
+            return {
+                "ngay": date_iso,
+                "bo_loc": None if fallback_all_day else (keyword or None),
+                "luu_y": f"Không khớp từ khóa '{keyword}', đã lấy toàn bộ giao dịch ngày {date_iso} để đối chiếu." if fallback_all_day else None,
+                "tong_so_dong": len(rows),
+                "theo_kho": list(by_kho.values()),
+            }
+        finally:
+            conn.close()
+
+    def summarize_transactions(
+        self,
+        material_keyword: str,
+        month: int | None = None,
+        year: int | None = None,
+        direction: str = "",
+    ) -> dict[str, Any]:
+        """Tổng hợp chính xác số lượng NHẬP / XUẤT của 1 mã hoặc tên vật tư trên 3 kho (Thép, Cẩm Ly, VTP Lương).
+        Quy ước SAP MB51: số lượng dương = nhập kho, số lượng âm = xuất kho."""
+        tokens = tokenize_vn(material_keyword)
+        if not tokens:
+            return {"error": "Thiếu mã hoặc tên vật tư cần tổng hợp."}
+        conn = self._connect(readonly=True)
+        try:
+            per_kho: list[dict[str, Any]] = []
+
+            # Ưu tiên bảng hợp nhất gs_tonghop_giaodich_nhapxuat nếu đã nạp
+            if self._has_table(conn, "gs_tonghop_giaodich_nhapxuat"):
+                unified_specs = (
+                    ("báo cáo nhập xuất thép", "Thép", "posting_date", "quantity", "base_unit_of_measure", "Kho Thép"),
+                    ("KHO CẨM LY", "GiaoDich", "document_date", "qty_in_unit_of_entry", "unit_of_entry", "Kho Khí Dầu VLH"),
+                    ("KHO VTP LƯƠNG", "MB51", "posting_date", "quantity", "base_unit_of_measure", "Kho VTP"),
+                )
+                where = " AND ".join("_search_norm LIKE ?" for _ in tokens)
+                tok_params = [f"%{t}%" for t in tokens]
+                for src_file, src_sheet, c_date, c_qty, c_unit, kho_label in unified_specs:
+                    rows = conn.execute(
+                        f'SELECT "{c_date}" AS d, "{c_qty}" AS q, "{c_unit}" AS u, material AS m, '
+                        f'material_description AS n, document_header_text AS h '
+                        f'FROM "gs_tonghop_giaodich_nhapxuat" '
+                        f'WHERE nguon_file = ? AND nguon_sheet = ? AND {where}',
+                        [src_file, src_sheet, *tok_params],
+                    ).fetchall()
+                    agg = {"nhap": 0.0, "xuat": 0.0, "so_dong_nhap": 0, "so_dong_xuat": 0}
+                    units: set[str] = set()
+                    materials: dict[str, str] = {}
+                    latest: list[dict[str, Any]] = []
+                    for r in rows:
+                        try:
+                            qty = float(str(r["q"]).replace(",", ""))
+                        except (TypeError, ValueError):
+                            continue
+                        d = self._parse_any_date(r["d"])
+                        if year and (not d or d.year != year):
+                            continue
+                        if month and (not d or d.month != month):
+                            continue
+                        if qty >= 0:
+                            agg["nhap"] += qty
+                            agg["so_dong_nhap"] += 1
+                        else:
+                            agg["xuat"] += -qty
+                            agg["so_dong_xuat"] += 1
+                        if r["u"]:
+                            units.add(str(r["u"]))
+                        if r["m"] is not None:
+                            materials[str(r["m"])] = str(r["n"] or "")
+                        latest.append({
+                            "ngay": d.isoformat() if d else str(r["d"]),
+                            "loai": "Nhập" if qty >= 0 else "Xuất",
+                            "so_luong": abs(qty),
+                            "don_vi": r["u"],
+                            "ma_vt": r["m"],
+                            "dien_giai": r["h"],
+                        })
+                    if not latest:
+                        continue
+                    latest.sort(key=lambda x: x["ngay"], reverse=True)
+                    per_kho.append({
+                        "kho": kho_label,
+                        "tong_nhap": round(agg["nhap"], 3),
+                        "tong_xuat": round(agg["xuat"], 3),
+                        "so_dong_nhap": agg["so_dong_nhap"],
+                        "so_dong_xuat": agg["so_dong_xuat"],
+                        "don_vi": ", ".join(sorted(units)),
+                        "vat_tu": [{"ma_vt": k, "ten": v} for k, v in list(materials.items())[:5]],
+                        "giao_dich_gan_nhat": latest[:8],
+                    })
+                return {
+                    "vat_tu_tim": material_keyword,
+                    "thang": month,
+                    "nam": year,
+                    "chieu": direction or "nhập + xuất",
+                    "quy_uoc": "SAP MB51: số lượng dương = nhập, âm = xuất (nguồn: gs_tonghop_giaodich_nhapxuat)",
+                    "theo_kho": per_kho,
+                }
+
+            for tname, c_date, c_qty, c_unit, c_mat, c_desc, kho_label in self.TX_TABLE_SPECS:
+                if not self._has_table(conn, tname):
+                    continue
+                where = " AND ".join("_search_norm LIKE ?" for _ in tokens)
+                rows = conn.execute(
+                    f'SELECT "{c_date}" AS d, "{c_qty}" AS q, "{c_unit}" AS u, "{c_mat}" AS m, "{c_desc}" AS n, '
+                    f'document_header_text AS h FROM "{tname}" WHERE {where}',
+                    [f"%{t}%" for t in tokens],
+                ).fetchall()
+                agg = {"nhap": 0.0, "xuat": 0.0, "so_dong_nhap": 0, "so_dong_xuat": 0}
+                units: set[str] = set()
+                materials: dict[str, str] = {}
+                latest: list[dict[str, Any]] = []
+                for r in rows:
+                    try:
+                        qty = float(str(r["q"]).replace(",", ""))
+                    except (TypeError, ValueError):
+                        continue  # bỏ qua dòng tiêu đề lặp lại / dòng rỗng
+                    d = self._parse_any_date(r["d"])
+                    if year and (not d or d.year != year):
+                        continue
+                    if month and (not d or d.month != month):
+                        continue
+                    if qty >= 0:
+                        agg["nhap"] += qty
+                        agg["so_dong_nhap"] += 1
+                    else:
+                        agg["xuat"] += -qty
+                        agg["so_dong_xuat"] += 1
+                    if r["u"]:
+                        units.add(str(r["u"]))
+                    if r["m"] is not None:
+                        materials[str(r["m"])] = str(r["n"] or "")
+                    latest.append({
+                        "ngay": d.isoformat() if d else str(r["d"]),
+                        "loai": "Nhập" if qty >= 0 else "Xuất",
+                        "so_luong": abs(qty),
+                        "don_vi": r["u"],
+                        "ma_vt": r["m"],
+                        "dien_giai": r["h"],
+                    })
+                if not latest:
+                    continue
+                latest.sort(key=lambda x: x["ngay"], reverse=True)
+                per_kho.append({
+                    "kho": kho_label,
+                    "tong_nhap": round(agg["nhap"], 3),
+                    "tong_xuat": round(agg["xuat"], 3),
+                    "so_dong_nhap": agg["so_dong_nhap"],
+                    "so_dong_xuat": agg["so_dong_xuat"],
+                    "don_vi": ", ".join(sorted(units)),
+                    "vat_tu": [{"ma_vt": k, "ten": v} for k, v in list(materials.items())[:5]],
+                    "giao_dich_gan_nhat": latest[:8],
+                })
+            return {
+                "vat_tu_tim": material_keyword,
+                "thang": month,
+                "nam": year,
+                "chieu": direction or "nhập + xuất",
+                "quy_uoc": "SAP MB51: số lượng dương = nhập, âm = xuất",
+                "theo_kho": per_kho,
+            }
+        finally:
+            conn.close()
+
+    def search_images_and_pdfs(self, keyword: str = "", limit: int = 25) -> dict[str, Any]:
+        """Tra cứu link Google Drive của Hình ảnh hiện trạng & Chứng từ PDF từ Google Sheets 'Hình ảnh - PDF'."""
+        conn = self._connect(readonly=True)
+        try:
+            catalog = self.get_catalog()
+            img_tables = [t for t in catalog if "hinhanh" in t["table_name"] or "pdf" in t["table_name"]]
+            if not img_tables:
+                return {"matched_count": 0, "matches_by_sheet": []}
+            tokens = tokenize_vn(keyword)
+            return self._search_across_target_tables(conn, img_tables, tokens, limit_per_table=min(max(5, limit), 40))
+        finally:
+            conn.close()
+
+    def search_staff(
+        self,
+        keyword: str = "",
+        shift: str = "",
+        zone: str = "",
+        status: str = "",
+    ) -> dict[str, Any]:
+        conn = self._connect(readonly=True)
+        try:
+            # Ưu tiên tra cứu trên bảng Hồ sơ Nhân sự Phòng Kho thực tế đồng bộ từ mạng LAN 172.18.100.60
+            if self._has_table(conn, "lan_nhan_su_phong_kho"):
+                meta_row = conn.execute(
+                    "SELECT columns_json, source_file FROM _catalog_tables WHERE table_name = 'lan_nhan_su_phong_kho'"
+                ).fetchone()
+                all_cols = [c["name"] for c in json.loads(meta_row["columns_json"])] if meta_row else []
+                # Bỏ các cột phụ tách lẻ ngày/tháng/năm sinh hoặc mã lặp để dữ liệu gọn nhẹ, AI đọc cực nhanh trong 1 lượt
+                skip_redundant = {"stt", "ma_nv_2", "ngay_sinh_dd", "ngay_sinh_mm", "ngay_sinh_yyyy", "so_ngay_thu_viec"}
+                cols = [c for c in all_cols if c not in skip_redundant] or ["*"]
+                sel_cols = ", ".join(f'"{c}"' for c in cols) if cols != ["*"] else "*"
+
+                total_all = conn.execute('SELECT COUNT(*) FROM "lan_nhan_su_phong_kho"').fetchone()[0]
+                total_active = conn.execute(
+                    'SELECT COUNT(*) FROM "lan_nhan_su_phong_kho" WHERE _search_norm LIKE "%dang lam viec%"'
+                ).fetchone()[0]
+
+                clauses: list[str] = []
+                params: list[Any] = []
+                for raw_filter in (keyword, shift, zone, status):
+                    if raw_filter.strip():
+                        for tok in tokenize_vn(raw_filter):
+                            clauses.append("_search_norm LIKE ?")
+                            params.append(f"%{tok}%")
+                where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        f'SELECT {sel_cols} FROM "lan_nhan_su_phong_kho" {where_sql} LIMIT 60',
+                        params,
+                    ).fetchall()
+                ]
+                return {
+                    "source_sheet": f"lan_nhan_su_phong_kho ({meta_row['source_file'] if meta_row else 'LAN 172.18.100.60'})",
+                    "total_hr_records": total_all,
+                    "active_working_count": total_active,
+                    "resigned_count": total_all - total_active,
+                    "matched_count": len(rows),
+                    "staff": rows,
+                }
+
+            if not self._has_table(conn, "nhan_su_kho"):
+                return self.fuzzy_search_all_sheets(keyword or shift or zone or "nhan su")
+
+            clauses: list[str] = []
+            params: list[Any] = []
+            if keyword.strip():
+                for tok in tokenize_vn(keyword):
+                    clauses.append("_search_norm LIKE ?")
+                    params.append(f"%{tok}%")
+            if shift.strip():
+                clauses.append("vn_norm(ca_lam_viec_hom_nay) LIKE ?")
+                params.append(f"%{strip_accents(shift)}%")
+            if zone.strip():
+                clauses.append("vn_norm(khu_vuc_phu_trach) LIKE ?")
+                params.append(f"%{strip_accents(zone)}%")
+            if status.strip():
+                clauses.append("vn_norm(trang_thai_lam_viec) LIKE ?")
+                params.append(f"%{strip_accents(status)}%")
+
+            where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
+            staff_rows = [
+                dict(r)
+                for r in conn.execute(
+                    f"""
+                    SELECT ma_nv, ho_ten, chuc_vu, khu_vuc_phu_trach, ca_lam_viec_hom_nay,
+                           so_dien_thoai, so_noi_bo, email, chung_chi_nghiep_vu,
+                           trang_thai_lam_viec, ghi_chu
+                    FROM "nhan_su_kho"
+                    {where_sql}
+                    ORDER BY ma_nv
+                    """,
+                    params,
+                ).fetchall()
+            ]
+
+            if self._has_table(conn, "phieu_kho") and staff_rows:
+                slip_counts = {
+                    r["ma_nv_lap"]: r["cnt"]
+                    for r in conn.execute(
+                        'SELECT ma_nv_lap, COUNT(*) AS cnt FROM "phieu_kho" GROUP BY ma_nv_lap'
+                    ).fetchall()
+                }
+                for st in staff_rows:
+                    st["so_phieu_da_lap"] = slip_counts.get(st["ma_nv"], 0)
+
+            return {
+                "source_sheet": "Nhan_Su_Kho",
+                "matched_count": len(staff_rows),
+                "staff": staff_rows,
+            }
+        finally:
+            conn.close()
+
+    def fuzzy_search_all_sheets(self, query: str, limit_per_sheet: int = 10) -> dict[str, Any]:
+        """Tìm kiếm không dấu trên TẤT CẢ các Sheet Excel/Google Sheets đã nạp (hỗ trợ cả file tùy chỉnh bất kỳ)."""
+        catalog = self.get_catalog()
+        tokens = tokenize_vn(query)
+        if not tokens:
+            return {"query": query, "matches_by_sheet": []}
+
+        conn = self._connect(readonly=True)
+        try:
+            matches_by_sheet = []
+            for meta in catalog:
+                tname = meta["table_name"]
+                col_names = [c["name"] for c in meta["columns"]]
+                select_cols = ", ".join(f'"{c}"' for c in col_names)
+                where_sql = " AND ".join(["_search_norm LIKE ?" for _ in tokens])
+                params = [f"%{tok}%" for tok in tokens]
+                params.append(min(max(1, limit_per_sheet), 30))
+
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        f'SELECT {select_cols} FROM "{tname}" WHERE {where_sql} LIMIT ?',
+                        params,
+                    ).fetchall()
+                ]
+                if rows:
+                    matches_by_sheet.append(
+                        {
+                            "table_name": tname,
+                            "sheet_name": meta["sheet_name"],
+                            "source_file": meta["source_file"],
+                            "matched_rows": rows,
+                        }
+                    )
+            return {
+                "query": query,
+                "sheets_matched": len(matches_by_sheet),
+                "matches_by_sheet": matches_by_sheet,
+            }
+        finally:
+            conn.close()
+
+    def save_sap_result_table(self, tcode: str, columns: list[str], rows: list[dict[str, Any]]) -> str | None:
+        """Lưu kết quả vừa trích xuất từ SAP GUI thành bảng SQLite sap_<tcode> để AI và người dùng lọc/tính toán tức thì."""
+        if not columns or not rows:
+            return None
+        with self._lock:
+            tname = f"sap_{sanitize_identifier(tcode, fallback='report')}"
+            conn = self._connect(readonly=False)
+            try:
+                cur = conn.cursor()
+                cur.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS _catalog_tables (
+                        table_name TEXT PRIMARY KEY,
+                        sheet_name TEXT NOT NULL,
+                        source_file TEXT NOT NULL,
+                        row_count INTEGER NOT NULL,
+                        columns_json TEXT NOT NULL,
+                        synced_at TEXT NOT NULL
+                    )
+                    """
+                )
+                cur.execute(f'DROP TABLE IF EXISTS "{tname}"')
+
+                col_defs: list[dict[str, str]] = []
+                used_cols: set[str] = {"_row_id", "_search_norm"}
+                for idx, orig_col in enumerate(columns):
+                    c_clean = sanitize_identifier(orig_col, fallback=f"col_{idx + 1}")
+                    c_sql = c_clean
+                    sfx = 2
+                    while c_sql in used_cols:
+                        c_sql = f"{c_clean}_{sfx}"
+                        sfx += 1
+                    used_cols.add(c_sql)
+                    sample_vals = [r.get(orig_col) for r in rows[:100]]
+                    c_type = _infer_sqlite_type(sample_vals)
+                    col_defs.append({
+                        "name": c_sql,
+                        "original_name": orig_col,
+                        "type": c_type,
+                    })
+
+                cols_ddl = ", ".join(f'"{c["name"]}" {c["type"]}' for c in col_defs)
+                cur.execute(
+                    f'CREATE TABLE "{tname}" (_row_id INTEGER PRIMARY KEY AUTOINCREMENT, {cols_ddl}, "_search_norm" TEXT)'
+                )
+                placeholders = ", ".join(["?"] * (len(col_defs) + 1))
+                insert_cols = ", ".join([f'"{c["name"]}"' for c in col_defs] + ['"_search_norm"'])
+                insert_sql = f'INSERT INTO "{tname}" ({insert_cols}) VALUES ({placeholders})'
+
+                batch: list[tuple[Any, ...]] = []
+                for r in rows:
+                    conv_row: list[Any] = []
+                    norm_parts: list[str] = []
+                    for c_meta in col_defs:
+                        raw_v = r.get(c_meta["original_name"])
+                        cv = _convert_value(raw_v, c_meta["type"])
+                        conv_row.append(cv)
+                        if cv is not None:
+                            norm_parts.append(strip_accents(str(cv)))
+                    conv_row.append(" | ".join(norm_parts))
+                    batch.append(tuple(conv_row))
+
+                if batch:
+                    cur.executemany(insert_sql, batch)
+                cur.execute(f'CREATE INDEX IF NOT EXISTS "idx_{tname}_norm" ON "{tname}"("_search_norm")')
+
+                now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                cur.execute(
+                    """
+                    INSERT OR REPLACE INTO _catalog_tables (table_name, sheet_name, source_file, row_count, columns_json, synced_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        tname,
+                        f"SAP {tcode.upper()}",
+                        "SAP Live GUI",
+                        len(batch),
+                        json.dumps(col_defs, ensure_ascii=False),
+                        now_iso,
+                    ),
+                )
+                conn.commit()
+                self._catalog_cache = None
+                self.last_sync_at = now_iso
+                return tname
+            finally:
+                conn.close()
+
+    def execute_readonly_sql(self, sql_query: str) -> dict[str, Any]:
+        """Thực thi câu lệnh SQL SELECT chỉ đọc trên SQLite để tính toán thống kê, đếm phiếu, tổng giá trị, JOIN bảng."""
+        cleaned = sql_query.strip().rstrip(";")
+        first_word = cleaned.split(None, 1)[0].upper() if cleaned else ""
+        if first_word not in {"SELECT", "WITH"}:
+            return {
+                "error": "Chỉ cho phép câu lệnh truy vấn đọc dữ liệu (SELECT hoặc WITH).",
+            }
+        forbidden = re.search(
+            r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|PRAGMA|REPLACE)\b",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        if forbidden:
+            return {
+                "error": f"Từ khóa không được phép trong truy vấn chỉ đọc: {forbidden.group(1)}",
+            }
+
+        conn = self._connect(readonly=True)
+        try:
+            cur = conn.execute(cleaned)
+            rows = [dict(r) for r in cur.fetchmany(150)]
+            return {
+                "sql": cleaned,
+                "returned_rows": len(rows),
+                "rows": rows,
+            }
+        except Exception as exc:
+            return {
+                "sql": cleaned,
+                "error": str(exc),
+                "hint": "Hãy kiểm tra lại tên bảng và tên cột thông qua công cụ list_data_sheets_and_schema. Có thể dùng hàm vn_norm(cot) để so sánh tiếng Việt không dấu.",
+            }
+        finally:
+            conn.close()

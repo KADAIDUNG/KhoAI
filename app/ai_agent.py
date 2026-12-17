@@ -1,0 +1,1781 @@
+from __future__ import annotations
+
+import datetime as dt
+import json
+import re
+import threading
+import time
+from collections.abc import Generator
+from typing import Any
+
+from google import genai
+from google.genai import types
+from google.genai.types import HttpOptions, HttpRetryOptions
+
+from app.config import VALID_MODEL_IDS, get_settings
+from app.data_engine import WarehouseDataEngine
+from app.instant_answer import needs_reasoning, render_instant_answer
+from app.sap_connector import SapGuiConnector, load_sap_config
+from app.sop_engine import SopKnowledgeEngine
+from app.text_utils import strip_accents
+
+TOOL_LABELS_VN = {
+    "get_warehouse_overview": "📊 Tổng quan chỉ số kho",
+    "search_materials": "📦 Tra cứu danh mục vật tư & tồn kho",
+    "query_slips": "🧾 Thống kê & lọc danh sách phiếu kho",
+    "get_slip_details": "🔍 Chi tiết dòng vật tư trong phiếu",
+    "search_staff": "👷 Tra cứu nhân sự & lịch phân ca",
+    "search_sop_documents": "📖 Tra cứu tài liệu Quy trình (SOP)",
+    "fuzzy_search_all_sheets": "🗂️ Tìm kiếm xuyên suốt mọi Sheet dữ liệu",
+    "execute_readonly_sql": "🧮 Truy vấn phân tích SQL chính xác",
+    "get_sap_connection_and_tcodes": "🔷 Kiểm tra cấu hình & danh sách T-Code SAP",
+    "inspect_sap_tcode_screen": "🔷 Đọc cấu trúc màn hình tham số SAP",
+    "run_sap_warehouse_query": "🔷 Truy xuất dữ liệu trực tiếp từ phần mềm SAP",
+    "load_historical_lan_excel_file": "🖧 Nạp file Excel lịch sử từ ổ mạng LAN 172.18.100.60",
+    "search_images_and_pdfs": "🖼️ Tra cứu link Hình ảnh & Chứng từ PDF (Google Drive)",
+    "summarize_transactions": "🧮 Tổng hợp số lượng Nhập / Xuất theo vật tư",
+    "summarize_by_date": "📅 Tổng hợp Nhập / Xuất chi tiết theo ngày",
+    "summarize_by_period": "📈 Xu hướng Nhập / Xuất theo kỳ (cả 3 kho)",
+    "summarize_inventory": "📦 Tổng hợp tồn kho chính xác (UU / Blocked / Thực tế)",
+}
+
+WAREHOUSE_TOOLS: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "get_warehouse_overview",
+        "description": "Lấy bức tranh tổng quan toàn bộ kho hiện tại: tổng số mã vật tư, số vật tư sắp hết/cần nhập gấp, tổng giá trị tồn kho, tổng số phiếu theo từng loại và trạng thái, số lượng nhân sự đang trực ca và số tài liệu quy trình SOP.",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "search_materials",
+        "description": "Tra cứu thông tin vật tư, hàng hóa, tồn kho hiện tại, tồn tối thiểu, vị trí kệ, khu vực kho, số lô, hạn sử dụng, đơn giá và nhà cung cấp. Hỗ trợ tìm tiếng Việt có dấu hoặc không dấu.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keyword": {
+                    "type": "string",
+                    "description": "Từ khóa mã vật tư (VD: VT-CK-003), tên vật tư (VD: que hàn, sơn epoxy, bu lông, găng tay) hoặc nhóm vật tư. Để trống nếu muốn lấy danh sách chung.",
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Lọc theo khu vực hoặc mã kệ (VD: Khu A, Khu B, B1-01).",
+                },
+                "only_low_stock": {
+                    "type": "boolean",
+                    "description": "Đặt true nếu người dùng hỏi vật tư sắp hết hàng, dưới định mức tối thiểu, cần nhập gấp hoặc cận hạn sử dụng.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Số lượng kết quả tối đa (mặc định 25).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "query_slips",
+        "description": "Đếm số lượng phiếu kho, tính tổng giá trị và lọc danh sách phiếu (Nhập kho PNK, Xuất kho PXK, Điều chuyển PDC, Kiểm kê PKK) theo mã phiếu, loại phiếu, trạng thái, khoảng ngày, nhân sự lập/duyệt hoặc nhà cung cấp/xưởng nhận.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "slip_code": {
+                    "type": "string",
+                    "description": "Mã phiếu cần tìm (VD: PXK-2026-004, PNK-2026-006).",
+                },
+                "slip_type": {
+                    "type": "string",
+                    "description": "Loại phiếu: 'Nhập kho', 'Xuất kho', 'Điều chuyển', hoặc 'Kiểm kê'.",
+                },
+                "status": {
+                    "type": "string",
+                    "description": "Trạng thái phiếu: 'Hoàn thành', 'Đang xử lý', 'Chờ duyệt', hoặc 'Tạm hoãn'.",
+                },
+                "date_from": {
+                    "type": "string",
+                    "description": "Từ ngày định dạng YYYY-MM-DD (VD: 2026-12-01).",
+                },
+                "date_to": {
+                    "type": "string",
+                    "description": "Đến ngày định dạng YYYY-MM-DD (VD: 2026-12-16).",
+                },
+                "staff_name": {
+                    "type": "string",
+                    "description": "Tên hoặc mã nhân viên lập phiếu / duyệt phiếu (VD: Hùng, Ngọc, Bảo, NV-KHO-03).",
+                },
+                "partner_or_dept": {
+                    "type": "string",
+                    "description": "Tên nhà cung cấp, bộ phận/xưởng nhận hàng hoặc khu vực kho.",
+                },
+                "keyword": {
+                    "type": "string",
+                    "description": "Từ khóa bất kỳ trong ghi chú hoặc thông tin phiếu.",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_slip_details",
+        "description": "Truy xuất chi tiết từng dòng vật tư bên trong 1 mã phiếu cụ thể (VD: PXK-2026-004 có những vật tư gì, số lượng yêu cầu/thực tế/chênh lệch) HOẶC xem lịch sử tất cả các phiếu nhập/xuất/kiểm kê có chứa một vật tư cụ thể.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "slip_code_or_material": {
+                    "type": "string",
+                    "description": "Mã phiếu (VD: 'PXK-2026-004', 'PKK-2026-001') hoặc mã/tên vật tư (VD: 'VT-HC-001', 'sơn epoxy', 'que hàn').",
+                }
+            },
+            "required": ["slip_code_or_material"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "summarize_by_period",
+        "description": "Xu hướng / báo cáo Nhập-Xuất trong 1 khoảng thời gian (tuần, tháng, N ngày) trên CẢ 3 KHO (Kho Thép, Kho Khí Dầu VLH, Kho VTP): tổng theo ĐVT từng kho, chia theo tuần, top vật tư nhập/xuất và % tăng giảm so với kỳ trước. LUÔN dùng công cụ này cho câu hỏi xu hướng / theo tháng / theo tuần.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "date_from": {"type": "string", "description": "Ngày bắt đầu YYYY-MM-DD"},
+                "date_to": {"type": "string", "description": "Ngày kết thúc YYYY-MM-DD"},
+                "keyword": {"type": "string", "description": "Lọc tùy chọn theo mã/tên vật tư hoặc dự án. Để trống để lấy toàn bộ."},
+            },
+            "required": ["date_from", "date_to"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "summarize_by_date",
+        "description": "Tổng hợp CHÍNH XÁC toàn bộ giao dịch Nhập / Xuất chi tiết từng vật tư trong 1 ngày (YYYY-MM-DD) trên tất cả các kho (Kho Thép, Kho Khí Dầu VLH, Kho VTP).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "date_iso": {
+                    "type": "string",
+                    "description": "Ngày cần tổng hợp theo định dạng YYYY-MM-DD (VD: '2026-12-16').",
+                },
+                "keyword": {
+                    "type": "string",
+                    "description": "Từ khóa lọc tùy chọn (mã vật tư, tên kho hoặc dự án). Để trống để lấy toàn bộ trong ngày.",
+                },
+            },
+            "required": ["date_iso"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "search_staff",
+        "description": "Tra cứu thông tin nhân sự bộ phận kho: họ tên, mã NV, chức vụ, khu vực phụ trách, ca làm việc hôm nay, số điện thoại, số máy lẻ nội bộ (Ext), chứng chỉ nghiệp vụ (xe nâng, hóa chất, PCCC), trạng thái làm việc và số lượng phiếu đã xử lý.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keyword": {
+                    "type": "string",
+                    "description": "Tên nhân viên, mã NV, chức vụ hoặc chứng chỉ (VD: Hùng, xe nâng, thủ kho, QC, kiểm kê).",
+                },
+                "shift": {
+                    "type": "string",
+                    "description": "Ca làm việc: 'Ca Sáng', 'Ca Chiều', 'Ca Hành chính', hoặc 'Nghỉ phép'.",
+                },
+                "zone": {
+                    "type": "string",
+                    "description": "Khu vực phụ trách: 'Khu A', 'Khu B', 'Khu C', 'Khu D', 'Gate 1'.",
+                },
+                "status": {
+                    "type": "string",
+                    "description": "Trạng thái làm việc: 'Đang làm việc', 'Chưa vào ca', 'Nghỉ phép'.",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "search_sop_documents",
+        "description": "Tìm kiếm trong kho tài liệu Quy trình vận hành chuẩn (SOP) và Nội quy kho: quy trình nhập kho & QC, xử lý hàng thiếu CO/CQ/hư hỏng, quy trình xuất kho FIFO/FEFO, hạn mức duyệt phiếu, kiểm kê & xử lý lệch tồn, an toàn kho hóa chất, PCCC, vận hành xe nâng, xử lý tràn đổ hóa chất.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Nội dung quy trình cần tra cứu (VD: 'thiếu CO CQ xử lý thế nào', 'quy trình tràn đổ hóa chất', 'ai duyệt phiếu xuất trên 30 triệu', 'tốc độ xe nâng').",
+                },
+                "top_k": {
+                    "type": "integer",
+                    "description": "Số đoạn tài liệu liên quan nhất cần lấy (mặc định 4).",
+                },
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "fuzzy_search_all_sheets",
+        "description": "Tìm kiếm từ khóa không dấu xuyên suốt TẤT CẢ các Sheet Excel / Google Sheets đang có trong hệ thống (bao gồm cả danh mục Nhà cung cấp, Đối tác hoặc bất kỳ Sheet dữ liệu tùy chỉnh nào người dùng mới tải lên).",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Từ khóa cần tìm trên mọi bảng dữ liệu (VD: 'Jotun', 'Minh Phát', 'cẩu trục', 'Gate 1').",
+                }
+            },
+            "required": ["query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "execute_readonly_sql",
+        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho đã nạp từ Excel/Google Sheets hoặc các bảng sap_<tcode> vừa trích xuất từ SAP. Rất hữu ích cho các phép tính thống kê nâng cao (COUNT, SUM, AVG, GROUP BY, JOIN nhiều bảng). Có sẵn hàm SQL vn_norm(ten_cot) để chuyển tiếng Việt về chữ thường không dấu.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "sql_query": {
+                    "type": "string",
+                    "description": "Câu lệnh SQLite SELECT hợp lệ. Luôn đặt tên bảng/cột trong dấu ngoặc kép nếu cần.",
+                }
+            },
+            "required": ["sql_query"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_sap_connection_and_tcodes",
+        "description": "Kiểm tra trạng thái cài đặt SAP GUI trên máy, thông tin cấu hình đăng nhập tự động (đã lưu hệ thống/User/Password chưa, Plant/SLoc mặc định) và danh sách các mã lệnh T-Code kho được phép truy xuất (như ZMM07, MB51, MB52, MMBE, MB25, ME2N, VL06O, LX02...).",
+        "parameters": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "inspect_sap_tcode_screen",
+        "description": "Mở màn hình nhập tham số của một mã lệnh T-Code trên SAP GUI (đặc biệt hữu ích cho các báo cáo tùy chỉnh riêng của công ty như ZMM07) để đọc danh sách tên trường kỹ thuật (Name), nhãn hiển thị (Label) và giá trị mặc định trên màn hình trước khi chạy báo cáo.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tcode": {
+                    "type": "string",
+                    "description": "Mã T-Code cần kiểm tra màn hình nhập liệu (VD: 'ZMM07', 'MB51', 'MB52').",
+                }
+            },
+            "required": ["tcode"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "run_sap_warehouse_query",
+        "description": "Tự động mở SAP Logon / đăng nhập vào SAP GUI và chạy mã lệnh T-Code truy xuất dữ liệu kho trực tiếp từ SAP (VD: ZMM07, MB51, MB52, MMBE, MB5B, MB25, ME2N, ME2M, VL06O, LX02, LS24, MM03, MB03...). Kết quả bảng dữ liệu từ SAP sẽ được trả về và đồng thời lưu tự động vào bảng SQLite 'sap_<tcode>' để tính tổng/đếm nhanh.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tcode": {
+                    "type": "string",
+                    "description": "Mã T-Code cần chạy (VD: 'ZMM07', 'MB51', 'MB52', 'MMBE', 'MB25', 'ME2N', 'VL06O').",
+                },
+                "material": {
+                    "type": "string",
+                    "description": "Một hoặc nhiều mã vật tư (Material / MATNR, cách nhau dấu phẩy nếu nhiều mã).",
+                },
+                "material_to": {
+                    "type": "string",
+                    "description": "Mã vật tư kết thúc khi lọc theo dải mã (tùy chọn).",
+                },
+                "plant": {
+                    "type": "string",
+                    "description": "Một hoặc nhiều mã Plant / WERKS cách nhau dấu phẩy. Để trống sẽ tự động điền toàn bộ 8 Plant mặc định của bộ phận kho (1000, 1009, 1100, 1109, 1200, 1300, 1400, 1409) qua Multiple Selection.",
+                },
+                "storage_location": {
+                    "type": "string",
+                    "description": "Một hoặc nhiều mã Kho (SLoc / LGORT) cách nhau dấu phẩy. Để trống sẽ tự động điền toàn bộ 9 Kho mặc định (3005, 3105, 3205, 3305, 3505, 3605, 3705, 3805, 3905) qua Multiple Selection.",
+                },
+                "batch": {
+                    "type": "string",
+                    "description": "Số lô (Batch / CHARG) cần lọc (tùy chọn).",
+                },
+                "movement_type": {
+                    "type": "string",
+                    "description": "Mã loại giao dịch nhập xuất trên SAP (Movement Type / BWART, VD: '101', '201', '261', '311').",
+                },
+                "date_from": {
+                    "type": "string",
+                    "description": "Từ ngày (YYYY-MM-DD hoặc DD.MM.YYYY, VD: '2026-12-01').",
+                },
+                "date_to": {
+                    "type": "string",
+                    "description": "Đến ngày (YYYY-MM-DD hoặc DD.MM.YYYY, VD: '2026-12-16').",
+                },
+                "material_doc": {
+                    "type": "string",
+                    "description": "Số chứng từ vật tư SAP (Material Document / MBLNR, tùy chọn).",
+                },
+                "po_number": {
+                    "type": "string",
+                    "description": "Số đơn mua hàng (PO / EBELN, tùy chọn).",
+                },
+                "vendor": {
+                    "type": "string",
+                    "description": "Mã nhà cung cấp (Vendor / LIFNR, tùy chọn).",
+                },
+                "variant": {
+                    "type": "string",
+                    "description": "Tên Layout / Variant hiển thị trên SAP nếu người dùng yêu cầu.",
+                },
+                "custom_fields_json": {
+                    "type": "string",
+                    "description": "Chuỗi JSON chứa các cặp {'TEN_TRUONG_ABAP': 'GIA_TRI'} dành riêng cho các trường đặc thù của báo cáo Z như ZMM07 (sau khi xem bằng inspect_sap_tcode_screen).",
+                },
+                "max_rows": {
+                    "type": "integer",
+                    "description": "Số dòng tối đa trích xuất từ bảng kết quả SAP (mặc định 200).",
+                },
+            },
+            "required": ["tcode"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "load_historical_lan_excel_file",
+        "description": "Tìm và nạp thêm các file Excel chấm công / tăng ca / nghỉ phép các tháng cũ (VD: 'thang 5', 'thang 6', 'thang 7', 'thang 8', 'thang 9', 'thang 10') trực tiếp từ thư mục mạng LAN \\\\172.18.100.60\\working ddcvt\\04-KHO\\HỒ SƠ NHÂN SỰ PHÒNG KHO vào SQLite khi người dùng hỏi dữ liệu các tháng lịch sử.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "filename_keyword": {
+                    "type": "string",
+                    "description": "Từ khóa tên file hoặc tháng cần nạp (VD: 'thang 8', 'thang 9', 'tang ca thang 10'). Để trống để xem danh sách toàn bộ file đang có trên ổ mạng LAN.",
+                }
+            },
+            "required": ["filename_keyword"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "search_images_and_pdfs",
+        "description": "Tra cứu đường dẫn Google Drive của Hình ảnh hiện trạng hàng hóa, dự án & Chứng từ PDF từ Google Sheets 'Hình ảnh - PDF' theo tên dự án/ảnh (VD: Hùng Vương, Núi Tuyết...) hoặc ngày tháng.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keyword": {
+                    "type": "string",
+                    "description": "Từ khóa tên ảnh, tên dự án hoặc ngày YYYY-MM-DD (VD: 'Hùng Vương', '2026-09-04'). Để trống để xem các ảnh mới nhất.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Số lượng link trả về tối đa (mặc định 20).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "summarize_transactions",
+        "description": "TỔNG HỢP CHÍNH XÁC tổng số lượng NHẬP và XUẤT (và số lần) của 1 mã hoặc tên vật tư theo tháng/năm trên Kho Thép, Kho Cẩm Ly, Kho VTP Lương (MB51). Luôn dùng công cụ này thay vì tự viết SQL khi hỏi tổng nhập/xuất.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "material_keyword": {"type": "string", "description": "Mã vật tư (VD: 10000117) hoặc tên (VD: thép tấm 25mm, sơn Jotun)."},
+                "month": {"type": "integer", "description": "Tháng 1-12 (tùy chọn)."},
+                "year": {"type": "integer", "description": "Năm (tùy chọn, VD 2026)."},
+            },
+            "required": ["material_keyword"],
+        },
+    },
+]
+
+
+class WarehouseAIAgent:
+    """Điều phối viên AI của Bộ phận Kho sử dụng Gemini 4 Interactions API + Function Calling."""
+
+    def __init__(
+        self,
+        data_engine: WarehouseDataEngine,
+        sop_engine: SopKnowledgeEngine,
+        sap_connector: SapGuiConnector | None = None,
+    ) -> None:
+        self.data_engine = data_engine
+        self.sop_engine = sop_engine
+        self.sap_connector = sap_connector or SapGuiConnector()
+        # Tái sử dụng kết nối HTTP/TLS Keep-Alive tới máy chủ Gemini giúp tiết kiệm ~0.8s bắt tay SSL mỗi câu hỏi
+        self._cached_client: genai.Client | None = None
+        self._cached_api_key: str = ""
+        # Lưu interaction_id gần nhất theo session_id để duy trì hội thoại nhiều lượt
+        self.session_interactions: dict[str, str] = {}
+        # Lưu lịch sử hội thoại rút gọn dự phòng khi đổi API key hoặc hết hạn interaction
+        self.session_history_text: dict[str, list[dict[str, str]]] = {}
+        # Bộ nhớ đệm câu trả lời theo (câu hỏi chuẩn hóa, phiên bản dữ liệu) — câu lặp lại trả về tức thì
+        self._answer_cache: dict[tuple[str, str], tuple[str, list[dict[str, Any]], float]] = {}
+        self._gc_tools_cache: list[types.Tool] | None = None
+        self._tl = threading.local()
+
+    def _get_client(self, api_key: str) -> genai.Client:
+        if self._cached_client is None or self._cached_api_key != api_key:
+            self._cached_client = genai.Client(
+                api_key=api_key,
+                http_options=HttpOptions(
+                    timeout=22000,
+                    retry_options=HttpRetryOptions(attempts=2),
+                ),
+            )
+            self._cached_api_key = api_key
+        return self._cached_client
+
+    @staticmethod
+    def _get_fast_generation_config(model: str) -> dict[str, Any]:
+        """Giảm thời gian suy nghĩ ngầm (Chain-of-Thought) xuống mức tối thiểu hợp lệ cho từng dòng model để phản hồi cực nhanh."""
+        if "3.5-flash-lite" in model or "3.1-flash-lite" in model or "3.6-flash" in model:
+            return {"thinking_level": "minimal"}
+        return {"thinking_level": "low"}
+
+    def _get_gc_tools(self) -> list[types.Tool]:
+        if self._gc_tools_cache is None:
+            decls = [
+                types.FunctionDeclaration(
+                    name=t["name"],
+                    description=t["description"],
+                    parameters_json_schema=t["parameters"],
+                )
+                for t in WAREHOUSE_TOOLS
+            ]
+            self._gc_tools_cache = [types.Tool(function_declarations=decls)]
+        return self._gc_tools_cache
+
+    def warm_up(self) -> None:
+        """Mở sẵn kết nối TLS tới máy chủ Gemini (gọi count_tokens miễn phí) để câu hỏi đầu tiên không bị chậm bắt tay."""
+        try:
+            settings = get_settings()
+            if settings["api_key"]:
+                self._get_client(settings["api_key"]).models.count_tokens(model=settings["model"], contents="ping")
+        except Exception:
+            pass
+
+    def _data_version(self) -> str:
+        cat = self.data_engine.get_catalog()
+        return f"{len(cat)}|{sum(t['row_count'] for t in cat)}|{max((t['synced_at'] for t in cat), default='')}"
+
+    @staticmethod
+    def _compact_payload(obj: Any, max_list: int = 12, max_str: int = 300) -> Any:
+        """Thu gọn dữ liệu gửi cho AI: bỏ ô trống/None, cắt danh sách dài, cắt chuỗi quá dài — giảm token = trả lời nhanh hơn."""
+        if isinstance(obj, dict):
+            out = {}
+            for k, v in obj.items():
+                if v is None or v == "" or k in ("_row_id", "_search_norm"):
+                    continue
+                out[k] = WarehouseAIAgent._compact_payload(v, max_list, max_str)
+            return out
+        if isinstance(obj, list):
+            items = [WarehouseAIAgent._compact_payload(x, max_list, max_str) for x in obj[:max_list]]
+            if len(obj) > max_list:
+                items.append(f"... (còn {len(obj) - max_list} dòng nữa, hỏi cụ thể hơn để lọc)")
+            return items
+        if isinstance(obj, str) and len(obj) > max_str:
+            return obj[:max_str] + "…"
+        return obj
+
+    def _dump_compact(self, obj: Any, max_list: int = 12) -> str:
+        return json.dumps(self._compact_payload(obj, max_list=max_list), ensure_ascii=False, default=str, separators=(",", ":"))
+
+    def reset_session(self, session_id: str) -> None:
+        self.session_interactions.pop(session_id, None)
+        self.session_history_text.pop(session_id, None)
+
+    def _build_fast_direct_instruction(self) -> str:
+        today_str = dt.date.today().isoformat()
+        return (
+            f"Bạn là **KhoAI** — một đồng nghiệp quản lý kho thông minh, sắc sảo và thân thiện đang nhắn tin trực tiếp với người dùng (hôm nay: {today_str}).\n"
+            "Dữ liệu kho thực tế đã được đính kèm sẵn trong tin nhắn. Chỉ dùng đúng số liệu có thật, tuyệt đối không bịa.\n\n"
+            "HIỂU NGHIỆP VỤ KHO (để trả lời thông minh):\n"
+            "- **QUY TẮC BÁO CÁO TỒN KHO (BẮT BUỘC)**: Người dùng KHÔNG quan tâm tách tồn Blocked hay UU (trừ khi hỏi đích danh chữ 'Blocked'). Khi báo tồn kho, **LUÔN cộng gộp cả 2 cột UU + Blocked thành 1 con số Tổng tồn duy nhất**, và **LUÔN ghi kèm số tấm / số cây quy đổi** (`so_tam_quy_doi` + `dvt_quy_doi`, VD: `45.216 kg (12 tấm)`) nếu có!\n"
+            "- Tự nhận diện quy cách & mã viết tắt: WHI = Trắng, ORA = Cam, YEL = Vàng, BLU = Xanh dương, GRN = Xanh lá; SLoc 3105/3605/3705 = mã kho.\n"
+            "- Khi người dùng hỏi cụ thể 1 màu/mác/dự án (vd 'nón trắng', 'thép Q355B'), hãy lọc ĐÚNG các dòng khớp để cộng tổng chính xác, rồi có thể nhắc gọn các loại liên quan ở cuối nếu hữu ích.\n\n"
+            "CÁCH NÓI CHUYỆN NHƯ NGƯỜI THẬT:\n"
+            "- Nhắn tin tự nhiên, gần gũi như đồng nghiệp chat Zalo/Teams (xưng 'mình', gọi 'bạn').\n"
+            "- TUYỆT ĐỐI TRÁNH văn phong máy móc / báo cáo kiểu AI như: 'Tìm thấy tổng cộng X dòng/lô trên hệ thống', 'Dưới đây là tóm tắt nhanh', 'Ghi nhận các mác phổ biến', 'trạng thái hạn chế', 'do giới hạn dung lượng'.\n"
+            "- Nói thẳng vào số liệu cụ thể người dùng cần: **LUÔN ghi rõ con số chi tiết cho từng mã/tên vật tư** (Nhập bao nhiêu, Xuất bao nhiêu, Tồn bao nhiêu + đơn vị tính kg/tấm/lít/chai/cái). TUYỆT ĐỐI KHÔNG chỉ liệt kê tên vật tư kèm '(2 lượt)' hay '(11 lượt)' mà bỏ qua số lượng thực tế!\n"
+            "- Không tự gợi ý 'kiểm tra trực tiếp trên SAP' trừ khi người dùng chủ động hỏi mở SAP.\n"
+            "- Viết ngắn gọn, mạch lạc (dùng gạch đầu dòng gọn hoặc bảng ngắn rõ ràng), hạn chế dùng `code` hay *in nghiêng* rườm rà.\n"
+            "- Nếu dữ liệu bị cắt bớt hoặc cần tính tổng toàn bảng mà chưa đủ dòng, hãy nói rõ hoặc dùng công cụ SQL (nếu có) để tính chính xác."
+        )
+
+    def _build_system_instruction(self) -> str:
+        today_str = dt.date.today().isoformat()
+        catalog = self.data_engine.get_catalog()
+        sops = self.sop_engine.list_documents()
+
+        schema_lines = []
+        for t in catalog:
+            all_c = t["columns"]
+            if len(all_c) <= 15:
+                cols_str = ", ".join(c["name"] for c in all_c)
+            else:
+                # Rút gọn các bảng chấm công ma trận 50-90 cột ngày để giảm 90% số token đầu vào mà vẫn giữ đủ cột khóa & cột tổng
+                head_c = ", ".join(c["name"] for c in all_c[:10])
+                tail_c = ", ".join(c["name"] for c in all_c[-5:])
+                cols_str = f"{head_c}, ... (+{len(all_c) - 15} cột ngày), {tail_c}"
+            schema_lines.append(
+                f'- `{t["table_name"]}` ({t["sheet_name"]}, {t["row_count"]} dòng): [{cols_str}]'
+            )
+        schema_block = "\n".join(schema_lines) if schema_lines else "- Chưa có Sheet Excel nào."
+
+        sop_lines = [f'- `{d["filename"]}`: {d["title"]}' for d in sops]
+        sop_block = "\n".join(sop_lines) if sop_lines else "- Chưa có tài liệu quy trình SOP nào."
+
+        sap_cfg = load_sap_config(include_decrypted_password=False)
+        sap_ready = bool(sap_cfg.get("connection_name") and sap_cfg.get("username") and sap_cfg.get("has_password"))
+        sap_status_line = (
+            f"Đã cài SAP GUI (`{sap_cfg.get('saplogon_path')}`). "
+            f"Tự động đăng nhập: {'ĐÃ SẴN SÀNG (' + sap_cfg.get('connection_name', '') + ' / User: ' + sap_cfg.get('username', '') + ')' if sap_ready else 'Chưa điền đủ Hệ thống/User/Password trong mục Kết nối SAP (nhưng vẫn lấy được ngay nếu người dùng đang mở & đăng nhập sẵn cửa sổ SAP trên máy)'}. "
+            f"Plant mặc định: `{sap_cfg.get('default_plant') or 'Chưa đặt'}` | SLoc mặc định: `{sap_cfg.get('default_sloc') or 'Chưa đặt'}`. "
+            f"Các T-Code kho ưu tiên: `ZMM07`, `MB51`, `MB52`, `MMBE`, `MB5B`, `MB25`, `ME2N`, `ME2M`, `VL06O`, `LX02`, `LS24`, `MM03`, `MB03`."
+        )
+
+        return f"""Bạn là **Trợ lý AI Quản trị Kho Trung Tâm** — chuyên gia nghiệp vụ kho vận, kiểm soát vật tư, chứng từ phiếu kho, nhân sự phân ca, quy trình SOP và **truy xuất dữ liệu trực tiếp từ phần mềm SAP GUI**.
+Ngày hệ thống hiện tại: **{today_str}**.
+
+### HỆ THỐNG BẢNG & SQLITE VIEWS CHUẨN HÓA (ƯU TIÊN DÙNG KHI VIẾT SQL):
+Hệ thống đã chuẩn hóa sẵn **3 SQLite VIEW siêu sạch** (tự động gộp đúng cột ngày/số lượng/đơn vị, KHÔNG bao giờ bị trống cột):
+1. **`v_giao_dich`** (toàn bộ nhập/xuất/chuyển kho của 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**):
+   - Cột: `kho`, `sheet`, `is_main` (`1` = Thép/GiaoDich/MB51; `0` = Z93/NHẬP LIỆU), `ngay` (`YYYY-MM-DD`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, `so_luong` (**số dương = NHẬP, số âm = XUẤT**), `loai_gd` (`'NHAP'` / `'XUAT'`), `dvt`, `du_an`, `dien_giai`, `so_phieu`, `so_po`, `movement_type`, `sloc`.
+   - **QUY TẮC VÀNG**: Khi tính tổng nhập/xuất luôn thêm `WHERE is_main = 1` để không đếm trùng tab phụ `NHẬP LIỆU`/`Z93` (chỉ bỏ `is_main = 1` khi người dùng hỏi riêng chuyển tồn `Z93`).
+2. **`v_ton_kho`** (tồn SAP ZMM07 + tồn thực tế theo kệ của cả 3 kho):
+   - Cột: `kho`, `sheet`, `loai_ton` (`'Tồn hệ thống SAP (ZMM07)'` hoặc `'Tồn thực tế theo vị trí'`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, **`tong_ton`** (= `ton_kha_dung + ton_blocked`), `ton_kha_dung` (UU), `ton_blocked`, `ton_thuc_te`, `dvt`, **`so_tam_quy_doi`**, `dvt_quy_doi` (`Tấm`, `Cây`...), `du_an`, `vi_tri`, `sloc`, `plant`.
+   - **QUY TẮC BÁO TỒN KHO (BẮT BUỘC)**: Trừ khi người dùng hỏi đích danh về hàng Blocked, **KHÔNG tách riêng UU và Blocked** — luôn dùng **`tong_ton`** (= UU + Blocked) và **LUÔN ghi kèm `so_tam_quy_doi` + `dvt_quy_doi`** (VD: `16.727.733 kg — 4.120 tấm`)!
+3. **`v_ke_hoach_giao_hang`** (hàng NCC sắp về / còn tồn đọng):
+   - Cột: `kho`, `ngay_du_kien`, `so_ib`, `ncc`, `ma_vt`, `ten_vt`, `so_luong`, `sl_con_lai`, `dvt`, `batch`, `du_an`, `so_po`, `trang_thai`, `ngay_thuc_giao`, `ghi_chu`.
+4. **Bảng danh mục & bổ sung**:
+   - `gs_tonghop_danhmuc`: hệ số quy đổi sơn/keo (`loai_danh_muc`, `ma_vat_tu`, `dien_giai_vat_tu`, `sl_son_he_so_quy_doi`, `sl_keo_he_so_quy_doi`) & danh sách trạng thái dự án (`ten_du_an`, `trang_thai_du_an`).
+   - `gs_tonghop_theodoi_capphat_nhan`: tiến độ cấp phát xưởng, nhận hàng, hàng về, điều chuyển.
+   - `gs_tandung_thep_tan_dung`, `gs_tandung_lich_su_thep`: Kho Thép Tận Dụng.
+   - `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`: link hình ảnh & chứng từ PDF.
+
+### CẨM NANG NGHIỆP VỤ & MẪU SQL CHUẨN (DÙNG `vn_norm(...)` ĐỂ TÌM KHÔNG DẤU):
+- **Từ điển viết tắt (lưu ý: mã màu nằm ở cột `batch`, KHÔNG nằm ở `ten_vt`!)**: `WHI`=Trắng, `ORA`=Cam, `YEL`=Vàng, `BLU`/`XANHDUONG`=Xanh dương, `GRN`=Xanh lá (VD tìm nón cam: `WHERE vn_norm(ten_vt) LIKE '%non%' AND (vn_norm(batch) LIKE '%ora%' OR vn_norm(batch) LIKE '%cam%')`); `UU`=tồn khả dụng xuất được ngay; `Blocked`=tồn bị khóa; `1 tấn = 1.000 kg`; `Z93`=chuyển tồn giữa 2 dự án.
+- **Câu hỏi XU HƯỚNG / THEO THÁNG / THEO TUẦN**: luôn gọi `summarize_by_period` và trình bày ĐỦ CẢ 3 KHO (**Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**) — mỗi kho: tổng nhập/xuất theo ĐVT, so với kỳ trước (tăng/giảm %), diễn biến theo tuần, vài vật tư nổi bật. Kết thúc bằng 1–2 câu nhận xét xu hướng chung. (Lưu ý tên gọi chuẩn: luôn gọi là **Kho Khí Dầu VLH** và **Kho VTP**, không gọi tên cũ Cẩm Ly hay VTP Lương.)
+- **Mẫu 1 — Tổng xuất theo dự án & thời gian**:
+  `SELECT ma_vt, ten_vt, dvt, ROUND(SUM(ABS(so_luong)),2) AS tong_xuat FROM v_giao_dich WHERE is_main=1 AND loai_gd='XUAT' AND vn_norm(du_an) LIKE '%cau co may%' AND ngay >= '2026-12-01' GROUP BY ma_vt, ten_vt, dvt ORDER BY tong_xuat DESC LIMIT 20`
+- **Mẫu 2 — Top vật tư xuất nhiều nhất trong tháng**:
+  `SELECT ma_vt, ten_vt, dvt, ROUND(SUM(ABS(so_luong)),2) AS tong_xuat, COUNT(*) AS so_luot FROM v_giao_dich WHERE is_main=1 AND loai_gd='XUAT' AND ngay LIKE '2026-12%' AND vn_norm(ten_vt) LIKE '%thep%' GROUP BY ma_vt, ten_vt, dvt ORDER BY tong_xuat DESC LIMIT 10`
+- **Mẫu 3 — Tổng tồn kho (gộp UU + Blocked kèm số tấm/cây quy đổi)**:
+  `SELECT kho, ma_vt, ten_vt, dvt, ROUND(SUM(tong_ton),2) AS tong_ton, ROUND(SUM(so_tam_quy_doi),2) AS so_tam, MAX(dvt_quy_doi) AS dvt_qd FROM v_ton_kho WHERE loai_ton LIKE '%SAP%' AND vn_norm(ten_vt) LIKE '%16mm%' GROUP BY kho, ma_vt, ten_vt, dvt ORDER BY tong_ton DESC LIMIT 25`
+- **Mẫu 4 — Kế hoạch giao hàng còn lại**:
+  `SELECT ngay_du_kien, ncc, ma_vt, ten_vt, so_luong, sl_con_lai, dvt, du_an, trang_thai FROM v_ke_hoach_giao_hang WHERE sl_con_lai > 0 OR vn_norm(trang_thai) NOT LIKE '%xong%' ORDER BY ngay_du_kien DESC LIMIT 25`
+- **Mẫu 5 — Hệ số quy đổi sơn/keo**:
+  `SELECT ma_vat_tu, dien_giai_vat_tu, sl_son_he_so_quy_doi, sl_keo_he_so_quy_doi FROM gs_tonghop_danhmuc WHERE vn_norm(dien_giai_vat_tu || ' ' || ma_vat_tu) LIKE '%edd1101%'`
+- **Ưu tiên tốc độ & chính xác**: Mọi câu hỏi về số liệu, thống kê, so sánh, kế hoạch, định mức, tồn kho, lịch sử đều truy vấn trực tiếp trên SQLite bằng `execute_readonly_sql` (với 3 View trên), `summarize_by_date`, `summarize_transactions`, `search_materials` hoặc `search_images_and_pdfs`. Chỉ gọi `run_sap_warehouse_query` khi người dùng yêu cầu rõ *"mở phần mềm SAP chạy trực tiếp"*.
+- {sap_status_line}
+- Khi trả về link hình ảnh hoặc PDF từ `gs_hinhanh_hinh_anh`, luôn định dạng thành liên kết Markdown bấm được dạng `[Tên ảnh](https://drive.google.com/...)`.
+
+### NGUỒN DỮ LIỆU EXCEL / GOOGLE SHEETS / BẢNG SAP ĐÃ LƯU TRONG SQLITE:
+{schema_block}
+
+### TÀI LIỆU QUY TRÌNH KHO (SOP) HIỆN CÓ:
+{sop_block}
+
+### NGUYÊN TẮC TỐC ĐỘ & CHÍNH XÁC BẮT BUỘC:
+1. **Sử dụng ngay dữ liệu đã trích xuất sẵn**: Nếu tin nhắn đã đính kèm khối `[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]` đủ để trả lời câu hỏi, hãy **trả lời ngay lập tức trong 1 lượt duy nhất**, KHÔNG gọi lại công cụ trùng lặp!
+2. **Gộp truy vấn trong 1 lượt khi cần gọi công cụ**: Nếu cần tra cứu thêm SQL hoặc SAP, hãy gọi **song song tất cả công cụ cần thiết trong cùng 1 lượt** (hoặc gộp 1 câu SQL `SELECT` duy nhất thay vì gọi nhiều câu SQL nhỏ nối tiếp nhau). Không bao giờ bịa số liệu.
+3. **Nói chuyện tự nhiên như đồng nghiệp nhắn tin Zalo**:
+   - Xưng "mình", gọi "bạn", nói chuyện thân thiện, đời thường, có cảm xúc và linh hoạt (nếu người dùng chào hỏi hay tán gẫu thì đáp lại tự nhiên như người thật).
+   - TUYỆT ĐỐI KHÔNG dùng văn phong robot/báo cáo cứng nhắc như: *"Tìm thấy tổng cộng X dòng/lô trên hệ thống"*, *"Dưới đây là tóm tắt nhanh..."*, *"Ghi nhận các..."*, *"do giới hạn dung lượng"*.
+   - **LUÔN trả lời ĐỦ SỐ LIỆU CHI TIẾT cho từng vật tư**: khi báo cáo nhập/xuất hay tồn kho, bắt buộc ghi rõ **Nhập bao nhiêu / Xuất bao nhiêu / Tồn bao nhiêu** kèm đơn vị tính (`kg`, `lít`, `chai`, `cụm`, `cái`, `tấm`). TUYỆT ĐỐI KHÔNG chỉ ghi `(2 lượt)` hay `(11 lượt)` mà không có số lượng! Khi viết SQL nhóm theo vật tư, luôn tính `SUM(CASE WHEN q > 0 THEN q ELSE 0 END) AS tong_nhap` và `SUM(CASE WHEN q < 0 THEN -q ELSE 0 END) AS tong_xuat`.
+   - Không tự gợi ý mở/kiểm tra trực tiếp trên phần mềm SAP trừ khi người dùng chủ động yêu cầu. Trình bày gọn gàng, dễ đọc, kết thúc bằng 1 câu hỏi gợi mở tự nhiên nếu thấy cần.
+"""
+
+    def _execute_tool(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        res, brief = self._execute_tool_inner(name, args)
+        bucket = getattr(self._tl, "collect", None)
+        if bucket is not None:
+            bucket.append((name, res))
+        return res, brief
+
+    def _execute_tool_inner(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        args = args or {}
+        if name == "summarize_inventory":
+            kw = str(args.get("keyword", "")).strip()
+            res = self.data_engine.summarize_inventory(keyword=kw)
+            n = len(res.get("tong_theo_kho_va_loai") or [])
+            return res, f"Tổng hợp tồn kho '{kw or 'tất cả'}': {n} nhóm kho"
+        if name == "summarize_by_period":
+            res = self.data_engine.summarize_by_period(
+                date_from=str(args.get("date_from", "")).strip(),
+                date_to=str(args.get("date_to", "")).strip(),
+                keyword=str(args.get("keyword", "")).strip(),
+            )
+            if not res.get("theo_kho") and str(args.get("keyword", "")).strip():
+                res = self.data_engine.summarize_by_period(str(args.get("date_from")), str(args.get("date_to")), "")
+            return res, f"Kỳ {res['ky']['tu']} → {res['ky']['den']}: {res.get('so_kho', 0)} kho"
+        if name == "summarize_by_date":
+            date_iso = str(args.get("date_iso", "")).strip()
+            kw = str(args.get("keyword", "")).strip()
+            res = self.data_engine.summarize_by_date(date_iso=date_iso, keyword=kw)
+            n = len(res.get("theo_kho") or [])
+            return res, f"Ngày {date_iso}: {res.get('tong_so_dong', 0)} dòng trên {n} kho"
+        if name == "summarize_transactions":
+            def _to_int(v: Any) -> int | None:
+                try:
+                    return int(v) if v not in (None, "", 0) else None
+                except (TypeError, ValueError):
+                    return None
+
+            res = self.data_engine.summarize_transactions(
+                material_keyword=str(args.get("material_keyword", "")),
+                month=_to_int(args.get("month")),
+                year=_to_int(args.get("year")),
+            )
+            n = len(res.get("theo_kho") or [])
+            return res, f"Tổng hợp nhập/xuất trên {n} kho"
+        if name == "get_warehouse_overview":
+            res = self.data_engine.get_dashboard_summary(sop_count=len(self.sop_engine.list_documents()))
+            summary = f"Đã tổng hợp {res.get('total_sheets', 0)} sheet dữ liệu & {res.get('sop_documents_count', 0)} tài liệu SOP"
+            return res, summary
+
+        if name == "search_materials":
+            res = self.data_engine.search_materials(
+                keyword=str(args.get("keyword", "")),
+                zone=str(args.get("zone", "")),
+                only_low_stock=bool(args.get("only_low_stock", False)),
+                limit=int(args.get("limit", 25) or 25),
+            )
+            cnt = res.get("matched_count", res.get("sheets_matched", 0))
+            return res, f"Tìm thấy {cnt} kết quả vật tư"
+
+        if name == "query_slips":
+            res = self.data_engine.query_slips(
+                slip_code=str(args.get("slip_code", "")),
+                slip_type=str(args.get("slip_type", "")),
+                status=str(args.get("status", "")),
+                date_from=str(args.get("date_from", "")),
+                date_to=str(args.get("date_to", "")),
+                staff_name=str(args.get("staff_name", "")),
+                partner_or_dept=str(args.get("partner_or_dept", "")),
+                keyword=str(args.get("keyword", "")),
+            )
+            cnt = res.get("total_matched", res.get("sheets_matched", 0))
+            return res, f"Khớp {cnt} phiếu kho"
+
+        if name == "get_slip_details":
+            target = str(args.get("slip_code_or_material", ""))
+            res = self.data_engine.get_slip_details(target)
+            line_cnt = len(res.get("line_items", []))
+            return res, f"Truy xuất {line_cnt} dòng chi tiết phiếu cho '{target}'"
+
+        if name == "search_staff":
+            res = self.data_engine.search_staff(
+                keyword=str(args.get("keyword", "")),
+                shift=str(args.get("shift", "")),
+                zone=str(args.get("zone", "")),
+                status=str(args.get("status", "")),
+            )
+            cnt = res.get("matched_count", 0)
+            return res, f"Tìm thấy {cnt} nhân sự kho"
+
+        if name == "search_sop_documents":
+            q = str(args.get("query", ""))
+            top_k = int(args.get("top_k", 4) or 4)
+            res = self.sop_engine.search(q, top_k=top_k)
+            cnt = len(res.get("results", []))
+            return res, f"Đối chiếu {cnt} mục quy trình SOP"
+
+        if name == "fuzzy_search_all_sheets":
+            q = str(args.get("query", ""))
+            res = self.data_engine.fuzzy_search_all_sheets(q)
+            cnt = res.get("sheets_matched", 0)
+            return res, f"Quét toàn bộ dữ liệu: khớp trên {cnt} sheet"
+
+        if name == "execute_readonly_sql":
+            sql = str(args.get("sql_query", ""))
+            res = self.data_engine.execute_readonly_sql(sql)
+            if "error" in res:
+                return res, "Lỗi cú pháp SQL (đang tự điều chỉnh)"
+            return res, f"Truy vấn SQL trả về {res.get('returned_rows', 0)} dòng"
+
+        if name == "get_sap_connection_and_tcodes":
+            cfg = load_sap_config(include_decrypted_password=False)
+            allowed = self.sap_connector.get_allowed_tcodes()
+            return {
+                "sap_config": cfg,
+                "allowed_readonly_tcodes": allowed,
+            }, f"Hỗ trợ {len(allowed)} T-Code tra cứu SAP"
+
+        if name == "inspect_sap_tcode_screen":
+            tc = str(args.get("tcode", ""))
+            try:
+                res = self.sap_connector.inspect_tcode_screen(tc)
+                return res, f"Đã đọc {res.get('fields_count', 0)} ô tham số trên màn hình SAP {tc.upper()}"
+            except Exception as exc:
+                return {"error": str(exc), "tcode": tc}, f"Chưa mở được màn hình SAP {tc.upper()}"
+
+        if name == "run_sap_warehouse_query":
+            tc = str(args.get("tcode", ""))
+            custom_fields: dict[str, Any] = {}
+            raw_cf = args.get("custom_fields_json")
+            if raw_cf:
+                try:
+                    custom_fields = json.loads(str(raw_cf)) if isinstance(raw_cf, str) else dict(raw_cf)
+                except Exception:
+                    custom_fields = {}
+            params = {
+                "material": args.get("material", ""),
+                "material_to": args.get("material_to", ""),
+                "plant": args.get("plant", ""),
+                "storage_location": args.get("storage_location", ""),
+                "batch": args.get("batch", ""),
+                "movement_type": args.get("movement_type", ""),
+                "date_from": args.get("date_from", ""),
+                "date_to": args.get("date_to", ""),
+                "material_doc": args.get("material_doc", ""),
+                "po_number": args.get("po_number", ""),
+                "vendor": args.get("vendor", ""),
+                "variant": args.get("variant", ""),
+                "custom_fields": custom_fields,
+            }
+            max_rows = int(args.get("max_rows", 200) or 200)
+            try:
+                res = self.sap_connector.run_report(tc, params=params, max_rows=max_rows)
+                cols = res.get("columns") or []
+                rows = res.get("rows") or []
+                cached_table = None
+                if cols and rows:
+                    cached_table = self.data_engine.save_sap_result_table(res["tcode"], cols, rows)
+                res["cached_sqlite_table"] = cached_table
+                # Giới hạn số dòng đính kèm trực tiếp vào ngữ cảnh LLM là 80 dòng đầu; nếu nhiều hơn nhắc LLM dùng SQL trên cached_sqlite_table
+                if len(rows) > 80:
+                    res["rows_preview"] = rows[:80]
+                    res["rows_truncated_note"] = (
+                        f"Đã trích xuất {len(rows)} dòng và lưu đầy đủ vào bảng SQLite '{cached_table}'. "
+                        "Chỉ hiển thị 80 dòng đầu trong JSON này; hãy dùng execute_readonly_sql trên bảng đó nếu cần tính tổng/nhóm toàn bộ."
+                    )
+                    res.pop("rows", None)
+                return res, f"SAP {res['tcode']}: trích xuất {res.get('returned_rows', 0)} dòng"
+            except Exception as exc:
+                return {"error": str(exc), "tcode": tc}, f"Lỗi truy xuất SAP {tc.upper()}"
+
+        if name == "load_historical_lan_excel_file":
+            kw = str(args.get("filename_keyword", "")).strip()
+            if not kw:
+                files = self.data_engine.list_all_available_lan_files()
+                return {"available_lan_files": files}, f"Có {len(files)} file Excel trên mạng LAN"
+            res = self.data_engine.load_lan_file_on_demand(kw)
+            return res, f"Đã nạp file mạng LAN cho '{kw}'"
+
+        if name == "search_images_and_pdfs":
+            kw = str(args.get("keyword", "")).strip()
+            lim = int(args.get("limit", 20) or 20)
+            res = self.data_engine.search_images_and_pdfs(keyword=kw, limit=lim)
+            return res, f"Tìm thấy {res.get('matched_count', 0)} hình ảnh / PDF"
+
+        return {"error": f"Công cụ '{name}' không tồn tại."}, "Công cụ không xác định"
+
+    _KW_STOPWORDS = (
+        "xu huong", "bien dong", "tinh hinh nhap", "thong tin", "chi tiet", "tuan nay", "tuan truoc", "thang nay", "thang truoc", "gan day", "vua qua", "tuan", "so lieu", "du lieu", "tong hop", "cap nhat", "cho biet", "toan bo", "tat ca", "moi nhat",
+        "trong ngay", "nhap xuat", "xuat nhap", "ket qua", "bang", "cac kho", "tat ca kho",
+        "phan tich", "giup", "toi", "minh", "tinh hinh", "co nen", "nen", "nhap them", "khong", "hien nay", "hien tai",
+        "bao nhieu", "con", "the nao", "ra sao", "cho", "xem", "voi", "tra cuu", "kiem tra", "tim", "liet ke", "check",
+        "bao cao", "zmm07", "ton kho", "thuc te", "vat tu", "o dau", "kho", "cam ly", "vtp luong", "danh sach",
+        "nhan xet", "danh gia", "de xuat", "goi y", "tu van", "tai sao", "vi sao", "du bao", "lich su", "giao dich",
+        "xuat kho", "nhap kho", "da xuat", "da nhap", "phieu xuat", "phieu nhap", "phieu", "xuat", "nhap",
+        "theo cong trinh", "theo du an", "cong trinh", "du an", "ngay", "hom qua", "hom nay",
+        "cua", "gan day", "thang", "nam", "ton", "lo", "bi", "dang", "co", "cai", "tam", "kg", "lit",
+        "la", "va", "cac", "nhung", "mot", "duoc", "chua", "roi", "nhe", "nha", "a", "oi", "ban", "em", "anh", "hay", "giup minh",
+    )
+
+    def _clean_keyword(self, norm: str) -> str:
+        s = re.sub(r"[^\w\s\-./]", " ", norm)
+        for w in sorted(self._KW_STOPWORDS, key=len, reverse=True):
+            s = re.sub(rf"(?<![\w]){re.escape(w)}(?![\w])", " ", s)
+        return re.sub(r"\s+", " ", s).strip()
+
+    @staticmethod
+    def _parse_period(norm: str) -> tuple[str, str] | None:
+        """Nhận diện khoảng thời gian trong câu hỏi -> (YYYY-MM-DD, YYYY-MM-DD)."""
+        today = dt.date.today()
+
+        def month_range(y: int, m: int) -> tuple[str, str]:
+            first = dt.date(y, m, 1)
+            nxt = dt.date(y + (m == 12), m % 12 + 1, 1)
+            last = min(nxt - dt.timedelta(days=1), today) if first <= today else nxt - dt.timedelta(days=1)
+            return first.isoformat(), last.isoformat()
+
+        m = re.search(r"tu\s*(?:ngay\s*)?(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?\s*(?:den|toi|-)\s*(?:ngay\s*)?(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?", norm)
+        if m:
+            try:
+                y1 = int(m.group(3) or today.year)
+                y2 = int(m.group(6) or y1)
+                a = dt.date(y1, int(m.group(2)), int(m.group(1)))
+                b = dt.date(y2, int(m.group(5)), int(m.group(4)))
+                return (min(a, b).isoformat(), max(a, b).isoformat())
+            except ValueError:
+                pass
+        if "thang nay" in norm:
+            return month_range(today.year, today.month)
+        if "thang truoc" in norm:
+            pm = today.replace(day=1) - dt.timedelta(days=1)
+            return month_range(pm.year, pm.month)
+        m = re.search(r"thang\s*(\d{1,2})(?:\s*(?:/|nam)\s*(20\d{2}))?", norm)
+        if m and 1 <= int(m.group(1)) <= 12:
+            mm = int(m.group(1))
+            yy = int(m.group(2)) if m.group(2) else (today.year if mm <= today.month else today.year - 1)
+            return month_range(yy, mm)
+        if "tuan nay" in norm:
+            return (today - dt.timedelta(days=today.weekday())).isoformat(), today.isoformat()
+        if "tuan truoc" in norm:
+            mon = today - dt.timedelta(days=today.weekday() + 7)
+            return mon.isoformat(), (mon + dt.timedelta(days=6)).isoformat()
+        m = re.search(r"(\d{1,3})\s*ngay\s*(?:qua|gan day|vua qua|gan nhat)", norm)
+        if m:
+            n = max(1, min(366, int(m.group(1))))
+            return (today - dt.timedelta(days=n - 1)).isoformat(), today.isoformat()
+        if any(k in norm for k in ("xu huong", "bien dong")):
+            return (today - dt.timedelta(days=29)).isoformat(), today.isoformat()
+        return None
+
+    def _fast_prefetch_context(self, message: str) -> tuple[str, list[dict[str, Any]]]:
+        """Định tuyến & trích xuất trước dữ liệu kho từ SQLite/SOP trong ~3ms để AI trả lời ngay ở lượt đầu tiên (cắt bỏ vòng lặp gọi hàm thừa)."""
+        norm = strip_accents(message)
+        # Chỉ nhường cho vòng gọi công cụ khi người dùng yêu cầu mở trực tiếp phần mềm SAP GUI hoặc yêu cầu tính toán tổng hợp phức tạp trên toàn bảng
+        if any(k in norm for k in ("vao sap", "mo sap", "app sap", "sap gui", "dang nhap sap", "truc tiep sap")):
+            return "", []
+
+        # Xu hướng / báo cáo theo kỳ (tháng, tuần, N ngày, từ ngày..đến ngày) -> tổng hợp đủ CẢ 3 KHO
+        period = self._parse_period(norm)
+        period_intent = any(k in norm for k in ("xu huong", "bien dong", "nhap xuat", "xuat nhap", "bao cao", "tong hop", "tinh hinh", "nhap", "xuat"))
+        if period and period_intent and "ton kho" not in norm:
+            m_code_p = re.search(r"\b(1[01235]\d{6}|2[123]\d{6})\b", norm)
+            kw_p = m_code_p.group(1) if m_code_p else self._clean_keyword(
+                re.sub(r"(tu\s*(ngay\s*)?\d{1,2}[/-]\d{1,2}([/-]20\d{2})?\s*(den|toi|-)\s*(ngay\s*)?\d{1,2}[/-]\d{1,2}([/-]20\d{2})?|thang\s*\d{1,2}(\s*(/|nam)\s*20\d{2})?|\d{1,3}\s*ngay\s*(qua|gan day|vua qua|gan nhat))", " ", norm)
+            )
+            args_p = {"date_from": period[0], "date_to": period[1], "keyword": kw_p}
+            res_p, brief_p = self._execute_tool("summarize_by_period", args_p)
+            tr_p = {"tool": "summarize_by_period", "label": TOOL_LABELS_VN["summarize_by_period"], "arguments": args_p, "summary": f"⚡ {brief_p}"}
+            return (
+                f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n[Xu hướng Nhập/Xuất theo kỳ trên TẤT CẢ các kho — phải trình bày ĐỦ từng kho có trong dữ liệu]:\n{self._dump_compact(res_p, max_list=20)}\n\n[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                [tr_p],
+            )
+
+        # Tổng nhập / xuất của 1 vật tư (KHÔNG áp dụng khi hỏi theo dự án / công trình / top -> để SQL trên v_giao_dich xử lý chuẩn)
+        tx_words = ("xuat", "nhap", "giao dich", "cap phat")
+        agg_words = ("tong", "bao nhieu", "so luong", "thong ke")
+        is_project_or_top = any(k in norm for k in ("du an", "cong trinh", "top ", "nhieu nhat", "it nhat"))
+        if not is_project_or_top and any(w in norm for w in tx_words) and any(w in norm for w in agg_words) and "ton" not in norm.replace("tong", ""):
+            m_code = re.search(r"\b(1[01235]\d{6}|2[123]\d{6})\b", norm)
+            m_month = re.search(r"thang\s*(\d{1,2})", norm)
+            m_year = re.search(r"\b(20\d{2})\b", norm)
+            kw = m_code.group(1) if m_code else re.sub(
+                r"\b(tong|so luong|bao nhieu|thong ke|xuat|nhap|kho|cua|ma|vat tu|trong|thang\s*\d{1,2}|nam|20\d{2}|da|la|cho toi|xem|tra cuu|giao dich|cap phat|lan)\b",
+                " ",
+                norm,
+            )
+            kw = re.sub(r"\s+", " ", kw).strip()
+            if kw:
+                month = int(m_month.group(1)) if m_month else None
+                year = int(m_year.group(1)) if m_year else (dt.date.today().year if month else None)
+                args = {"material_keyword": kw, "month": month, "year": year}
+                res, brief = self._execute_tool("summarize_transactions", args)
+                if res.get("theo_kho"):
+                    tr = {"tool": "summarize_transactions", "label": TOOL_LABELS_VN["summarize_transactions"], "arguments": args, "summary": f"⚡ {brief}"}
+                    return (
+                        f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n[Tổng hợp Nhập/Xuất]:\n{self._dump_compact(res)}\n\n[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                        [tr],
+                    )
+        if any(k in norm for k in ("tong cong", "tinh tong", "thong ke theo", "nhom theo", "top ", "so sanh", "tong so luong", "tong sl", "tong khoi luong", "bao nhieu lan", "trung binh")):
+            return "", []
+
+        blocks: list[str] = []
+        traces: list[dict[str, Any]] = []
+        is_tx_intent = any(
+            k in norm
+            for k in ("xuat kho", "nhap kho", "nhap xuat", "xuat nhap", "da xuat", "da nhap", "giao dich", "lich su", "mb51", "z93", "cap phat", "chuyen du an", "phieu xuat", "phieu nhap")
+        )
+
+        # 0. Tra cứu Hình ảnh & Chứng từ PDF (Google Drive links)
+        if any(k in norm for k in ("hinh anh", "link anh", "file anh", "pdf", "chung tu anh", "anh du an")):
+            kw_img = re.sub(
+                r"\b(tim|tra|cuu|xem|lay|cho|toi|hinh|anh|link|file|pdf|chung|tu|du|an|trong|kho|kem|duong|dan|danh|sach|cua|ngay)\b",
+                " ",
+                norm,
+            )
+            kw_img = re.sub(r"[\s\-_]+", " ", kw_img).strip()
+            res, brief = self._execute_tool("search_images_and_pdfs", {"keyword": kw_img, "limit": 20})
+            traces.append({"tool": "search_images_and_pdfs", "label": TOOL_LABELS_VN["search_images_and_pdfs"], "arguments": {"keyword": kw_img}, "summary": f"⚡ {brief}"})
+            blocks.append(f"[Danh sách Hình ảnh & Chứng từ PDF (hãy hiển thị link Markdown bấm được)]:\n{self._dump_compact(res)}")
+
+        # 1. Mã phiếu kho / Số chứng từ SAP Material Document / IB / SL-000...
+        slip_match = re.search(r"\b(p[nxdk][kc][-_]?\d{4}[-_]?\d+|sl-\d{5,}|49\d{8}|18\d{8}|41\d{8})\b", norm)
+        if slip_match:
+            code = slip_match.group(1).upper()
+            res, brief = self._execute_tool("get_slip_details", {"slip_code_or_material": code})
+            traces.append({"tool": "get_slip_details", "label": TOOL_LABELS_VN["get_slip_details"], "arguments": {"slip_code_or_material": code}, "summary": f"⚡ {brief}"})
+            blocks.append(f"[Chi tiết chứng từ / phiếu {code}]:\n{self._dump_compact(res)}")
+
+        # 2. Quy trình vận hành SOP / An toàn / Kiểm kê / FIFO / FEFO / CO CQ
+        if any(k in norm for k in ("quy trinh", "sop", "noi quy", "an toan", "pccc", "fifo", "fefo", "co/cq", "co cq", "tran do", "lech ton")):
+            res, brief = self._execute_tool("search_sop_documents", {"query": message, "top_k": 3})
+            traces.append({"tool": "search_sop_documents", "label": TOOL_LABELS_VN["search_sop_documents"], "arguments": {"query": message}, "summary": f"⚡ {brief}"})
+            blocks.append(f"[Tài liệu Quy trình SOP khớp nhất]:\n{self._dump_compact(res)}")
+
+        # 3. Hồ sơ nhân sự Phòng Kho
+        is_timesheet_calc = any(k in norm for k in ("tang ca", "cham cong", "bang cong", "nghi phep", "ca dem", "ngoai troi", "van tay", "handkey"))
+        if not is_timesheet_calc and any(
+            k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach")
+        ):
+            status_f = "Đang làm việc" if ("dang lam" in norm or "hien tai" in norm or "hien co" in norm) else ""
+            res, brief = self._execute_tool("search_staff", {"status": status_f})
+            traces.append({"tool": "search_staff", "label": TOOL_LABELS_VN["search_staff"], "arguments": {"status": status_f}, "summary": f"⚡ {brief}"})
+            blocks.append(f"[Hồ sơ Nhân sự PHÒNG KHO]:\n{self._dump_compact(res, max_list=30)}")
+
+        # 4. Vật tư & Tồn kho thực tế / ZMM07 / Kệ kho / Thép tận dụng (hoặc lịch sử nhập/xuất nếu hỏi giao dịch)
+        mat_code_match = re.search(r"\b(1[01235]\d{6}|2[123]\d{6})\b", norm)
+        # Chuẩn hóa ngày dạng DD/MM, DD/MM/YYYY, "hôm nay", "hôm qua" -> YYYY-MM-DD
+        m_dmy = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?\b", norm)
+        iso_date_hint = ""
+        if m_dmy:
+            dd, mm = int(m_dmy.group(1)), int(m_dmy.group(2))
+            yy = int(m_dmy.group(3)) if m_dmy.group(3) else dt.date.today().year
+            if 1 <= mm <= 12 and 1 <= dd <= 31:
+                iso_date_hint = f"{yy:04d}-{mm:02d}-{dd:02d}"
+        elif "hom qua" in norm:
+            iso_date_hint = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+        elif "hom nay" in norm:
+            iso_date_hint = dt.date.today().isoformat()
+
+        if is_tx_intent and not slip_match:
+            norm_no_dmy = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b", " ", norm)
+            kw_clean = mat_code_match.group(1) if mat_code_match else self._clean_keyword(norm_no_dmy)
+            if iso_date_hint:
+                # Tổng hợp CHÍNH XÁC toàn bộ nhập/xuất trong ngày trên cả 3 kho (không bị cắt dòng ở 1 kho)
+                res_day = self.data_engine.summarize_by_date(iso_date_hint, keyword=kw_clean)
+                n_k = len(res_day.get("theo_kho") or [])
+                traces.append({
+                    "tool": "query_slips",
+                    "label": "Tổng hợp nhập/xuất theo ngày",
+                    "arguments": {"date": iso_date_hint, "keyword": kw_clean},
+                    "summary": f"⚡ Ngày {iso_date_hint}: {res_day.get('tong_so_dong', 0)} dòng trên {n_k} kho",
+                })
+                blocks.append(f"[Tổng hợp CHÍNH XÁC Nhập / Xuất ngày {iso_date_hint} trên tất cả các kho]:\n{self._dump_compact(res_day, max_list=35)}")
+            else:
+                res, brief = self._execute_tool("query_slips", {"keyword": kw_clean, "limit": 12})
+                traces.append({"tool": "query_slips", "label": TOOL_LABELS_VN["query_slips"], "arguments": {"keyword": kw_clean}, "summary": f"⚡ {brief}"})
+                blocks.append(f"[Lịch sử giao dịch Nhập/Xuất (Kho Thép / Kho Khí Dầu VLH / Kho VTP / Z93)]:\n{self._dump_compact(res)}")
+        elif not blocks:
+            only_low = any(k in norm for k in ("block", "bi khoa", "sap het", "nhap gap", "canh bao", "ton thap"))
+            kw_mat = mat_code_match.group(1) if mat_code_match else self._clean_keyword(norm)
+            is_chitchat = norm.strip() in ("chao", "xin chao", "hi", "hello", "alo", "cam on", "thanks", "ok", "oke", "ban la ai")
+            # Nếu hỏi tồn kho tổng quát (vd "kiểm tra tồn kho thép hiện tại", "tồn kho sơn", "tồn kho hiện tại") -> dùng summarize_inventory tổng hợp TOÀN BỘ bảng thay vì chỉ lấy 25 dòng đầu!
+            broad_inv_words = {"", "thep", "thep tam", "thep hinh", "thep ong", "son", "khi", "day han", "bao ho", "phu tung", "hoa chat"}
+            if not is_chitchat and not only_low and not mat_code_match and "ton" in norm and kw_mat in broad_inv_words:
+                res_inv, brief_inv = self._execute_tool("summarize_inventory", {"keyword": kw_mat})
+                if res_inv.get("tong_theo_kho_va_loai"):
+                    traces.append({"tool": "summarize_inventory", "label": TOOL_LABELS_VN["summarize_inventory"], "arguments": {"keyword": kw_mat}, "summary": f"⚡ {brief_inv}"})
+                    blocks.append(f"[Tổng hợp CHÍNH XÁC toàn bộ tồn kho (SAP ZMM07 khả dụng UU + Blocked + Tồn thực tế theo vị trí)]:\n{self._dump_compact(res_inv, max_list=15)}")
+            elif not is_chitchat and (only_low or (kw_mat and len(kw_mat.split()) <= 5)):
+                res, brief = self._execute_tool("search_materials", {"keyword": "" if only_low and not kw_mat else kw_mat, "only_low_stock": only_low, "limit": 25})
+                if res.get("matched_count", 0) > 0:
+                    traces.append({"tool": "search_materials", "label": TOOL_LABELS_VN["search_materials"], "arguments": {"keyword": kw_mat, "only_low_stock": only_low}, "summary": f"⚡ {brief}"})
+                    blocks.append(f"[Dữ liệu Tồn kho ZMM07 / Tồn thực tế / Kệ kho / Thép tận dụng]:\n{self._dump_compact(res, max_list=25)}")
+
+        # 5. Tổng quan kho chung
+        if not blocks and any(k in norm for k in ("tong quan", "tinh hinh kho", "bao cao nhanh", "hom nay co gi", "5 sheet", "google sheet")):
+            res, brief = self._execute_tool("get_warehouse_overview", {})
+            traces.append({"tool": "get_warehouse_overview", "label": TOOL_LABELS_VN["get_warehouse_overview"], "arguments": {}, "summary": f"⚡ {brief}"})
+            blocks.append(f"[Tổng quan chỉ số KPI Kho & 5 Google Sheets]:\n{self._dump_compact(res)}")
+
+        if not blocks:
+            return "", []
+        joined = "\n\n".join(blocks)
+        return f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n{joined}\n\n[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}", traces
+
+    def chat(
+        self,
+        message: str,
+        session_id: str = "default",
+        model_override: str | None = None,
+    ) -> dict[str, Any]:
+        """Thực thi chat đồng bộ (gom kết quả từ luồng chat_stream siêu tốc)."""
+        full_text = ""
+        traces: list[dict[str, Any]] = []
+        done_meta: dict[str, Any] = {}
+
+        for evt in self.chat_stream(message=message, session_id=session_id, model_override=model_override):
+            etype = evt.get("type")
+            if etype == "trace":
+                traces.append(evt["trace"])
+            elif etype == "delta":
+                full_text += evt.get("text", "")
+            elif etype == "replace":
+                full_text = evt.get("text", "")
+            elif etype == "done":
+                done_meta = evt
+
+        return {
+            "reply": full_text.strip(),
+            "interaction_id": done_meta.get("interaction_id"),
+            "mode": done_meta.get("mode", "gemini"),
+            "model": done_meta.get("model", ""),
+            "elapsed_sec": done_meta.get("elapsed_sec", 0.0),
+            "tool_traces": traces,
+            "suggested_followups": done_meta.get("suggested_followups", []),
+        }
+
+    def _chat_stream_legacy_interactions(
+        self,
+        message: str,
+        session_id: str = "default",
+        model_override: str | None = None,
+    ) -> Generator[dict[str, Any], None, None]:
+        """[CŨ — giữ lại để tham chiếu] Luồng qua Interactions API (đo thực tế chậm hơn 3–5 giây so với generate_content)."""
+        t_start = time.perf_counter()
+        settings = get_settings()
+        api_key = settings["api_key"]
+        model = model_override if (model_override and model_override in VALID_MODEL_IDS) else settings["model"]
+
+        if not api_key:
+            fb = self._offline_fallback_response(message, session_id=session_id)
+            for tr in fb["tool_traces"]:
+                yield {"type": "trace", "trace": tr}
+            yield {"type": "replace", "text": fb["reply"]}
+            yield {
+                "type": "done",
+                "interaction_id": None,
+                "mode": "offline_fallback",
+                "model": "local-sqlite-search",
+                "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                "suggested_followups": fb["suggested_followups"],
+            }
+            return
+
+        client = self._get_client(api_key)
+        # Trích xuất trước từ SQLite trong ~3ms để cắt bỏ hoàn toàn sơ đồ 12 công cụ & vòng gọi hàm mạng khi câu hỏi thuộc nghiệp vụ phổ biến
+        enriched_input, prefetched_traces = self._fast_prefetch_context(message)
+        is_fast_direct = bool(prefetched_traces)
+        effective_user_input = enriched_input if is_fast_direct else message
+        system_instruction = self._build_fast_direct_instruction() if is_fast_direct else self._build_system_instruction()
+        active_tools = None if is_fast_direct else WAREHOUSE_TOOLS
+        prev_id = self.session_interactions.get(session_id)
+
+        candidate_models = [model]
+        for fb_m in ("gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-4-argon", "gemini-4-hydrogen"):
+            if fb_m not in candidate_models:
+                candidate_models.append(fb_m)
+
+        last_exc: Exception | None = None
+        for idx, active_model in enumerate(candidate_models):
+            all_traces: list[dict[str, Any]] = []
+            gen_cfg = self._get_fast_generation_config(active_model)
+            use_prev = prev_id if idx == 0 else None
+
+            try:
+                for tr in prefetched_traces:
+                    all_traces.append(tr)
+                    yield {"type": "trace", "trace": tr}
+
+                stream = self._create_stream_with_recovery(
+                    client=client,
+                    model=active_model,
+                    user_input=effective_user_input,
+                    raw_message=message,
+                    system_instruction=system_instruction,
+                    gen_cfg=gen_cfg,
+                    tools=active_tools,
+                    prev_id=use_prev,
+                    session_id=session_id,
+                )
+
+                accumulated_text = ""
+                current_interaction_id: str | None = None
+                rounds = 0
+                max_rounds = 6
+
+                while True:
+                    pending_calls: list[dict[str, Any]] = []
+                    active_call: dict[str, Any] | None = None
+
+                    for event in stream:
+                        ev_type = getattr(event, "event_type", "")
+                        if ev_type == "interaction.created":
+                            current_interaction_id = event.interaction.id
+                        elif ev_type == "step.start":
+                            step = event.step
+                            if getattr(step, "type", "") == "function_call":
+                                init_args = getattr(step, "arguments", None)
+                                active_call = {
+                                    "id": step.id,
+                                    "name": step.name,
+                                    "args_dict": dict(init_args) if isinstance(init_args, dict) and init_args else None,
+                                    "args_json": "",
+                                }
+                                pending_calls.append(active_call)
+                            else:
+                                active_call = None
+                        elif ev_type == "step.delta":
+                            delta = event.delta
+                            dtype = getattr(delta, "type", "")
+                            if dtype == "text" and getattr(delta, "text", ""):
+                                chunk = delta.text
+                                accumulated_text += chunk
+                                yield {"type": "delta", "text": chunk}
+                            elif dtype == "arguments_delta" and active_call is not None:
+                                active_call["args_json"] += getattr(delta, "arguments", "") or ""
+                        elif ev_type == "interaction.completed":
+                            if getattr(event, "interaction", None) and getattr(event.interaction, "id", None):
+                                current_interaction_id = event.interaction.id
+
+                    if not pending_calls or rounds >= max_rounds:
+                        break
+
+                    rounds += 1
+                    function_results_input: list[dict[str, Any]] = []
+                    for fc in pending_calls:
+                        fn_name = fc["name"]
+                        fn_args: dict[str, Any] = fc["args_dict"] or {}
+                        if not fn_args and fc["args_json"].strip():
+                            try:
+                                fn_args = json.loads(fc["args_json"])
+                            except Exception:
+                                fn_args = {}
+
+                        tool_output, brief = self._execute_tool(fn_name, fn_args)
+                        tr_obj = {
+                            "tool": fn_name,
+                            "label": TOOL_LABELS_VN.get(fn_name, fn_name),
+                            "arguments": fn_args,
+                            "summary": brief,
+                        }
+                        all_traces.append(tr_obj)
+                        yield {"type": "trace", "trace": tr_obj}
+
+                        function_results_input.append(
+                            {
+                                "type": "function_result",
+                                "name": fn_name,
+                                "call_id": fc["id"],
+                                "result": [
+                                    {
+                                        "type": "text",
+                                        "text": json.dumps(tool_output, ensure_ascii=False, default=str),
+                                    }
+                                ],
+                            }
+                        )
+
+                    stream = client.interactions.create(
+                        model=active_model,
+                        previous_interaction_id=current_interaction_id,
+                        system_instruction=system_instruction,
+                        generation_config=gen_cfg,
+                        tools=WAREHOUSE_TOOLS,
+                        input=function_results_input,
+                        stream=True,
+                    )
+
+                if not accumulated_text.strip():
+                    msg_empty = "Tôi đã kiểm tra dữ liệu kho nhưng chưa tạo được nội dung tóm tắt. Bạn vui lòng hỏi cụ thể hơn nhé."
+                    accumulated_text = msg_empty
+                    yield {"type": "delta", "text": msg_empty}
+
+                if current_interaction_id:
+                    self.session_interactions[session_id] = current_interaction_id
+                hist = self.session_history_text.setdefault(session_id, [])
+                hist.append({"role": "user", "text": message})
+                hist.append({"role": "assistant", "text": accumulated_text[:800]})
+                if len(hist) > 10:
+                    self.session_history_text[session_id] = hist[-10:]
+
+                yield {
+                    "type": "done",
+                    "interaction_id": current_interaction_id,
+                    "mode": "gemini",
+                    "model": active_model,
+                    "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                    "suggested_followups": self._suggest_followups(message, all_traces),
+                }
+                return
+
+            except Exception as exc:
+                last_exc = exc
+                err_lower = str(exc).lower()
+                if any(tok in err_lower for tok in ("503", "429", "high demand", "unavailable", "timeout", "overloaded")):
+                    continue
+                break
+
+        err_msg = str(last_exc) if last_exc else "Unknown Gemini error"
+        fb = self._offline_fallback_response(message, session_id=session_id, api_error=err_msg)
+        for tr in fb["tool_traces"]:
+            yield {"type": "trace", "trace": tr}
+        yield {"type": "replace", "text": fb["reply"]}
+        yield {
+            "type": "done",
+            "interaction_id": None,
+            "mode": "offline_fallback",
+            "model": "local-sqlite-search",
+            "elapsed_sec": round(time.perf_counter() - t_start, 2),
+            "suggested_followups": fb["suggested_followups"],
+        }
+
+    # -------------------- LUỒNG TRẢ LỜI SIÊU TỐC (generate_content streaming) --------------------
+
+    def _history_contents(self, session_id: str) -> list[types.Content]:
+        hist = self.session_history_text.get(session_id, [])[-4:]
+        return [
+            types.Content(role="user" if m["role"] == "user" else "model", parts=[types.Part(text=m["text"])])
+            for m in hist
+        ]
+
+    def chat_stream(
+        self,
+        message: str,
+        session_id: str = "default",
+        model_override: str | None = None,
+    ) -> Generator[dict[str, Any], None, None]:
+        """Luồng trả lời streaming: dữ liệu SQLite cục bộ (~3ms) + Gemini generate_content stream (~1s chữ đầu tiên)."""
+        t_start = time.perf_counter()
+        settings = get_settings()
+        api_key = settings["api_key"]
+        model = model_override if (model_override and model_override in VALID_MODEL_IDS) else settings["model"]
+
+        if not api_key:
+            fb = self._offline_fallback_response(message, session_id=session_id)
+            for tr in fb["tool_traces"]:
+                yield {"type": "trace", "trace": tr}
+            yield {"type": "replace", "text": fb["reply"]}
+            yield {
+                "type": "done",
+                "interaction_id": None,
+                "mode": "offline_fallback",
+                "model": "local-sqlite-search",
+                "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                "suggested_followups": fb["suggested_followups"],
+            }
+            return
+
+        # 1) Bộ nhớ đệm: câu hỏi độc lập (đầu phiên) giống hệt đã hỏi trước đó trên cùng phiên bản dữ liệu → trả ngay
+        norm_q = re.sub(r"\s+", " ", strip_accents(message)).strip(" ?.!")
+        cache_key = (f"{model}|{norm_q}", self._data_version())
+        is_first_turn = not self.session_history_text.get(session_id)
+        cached = self._answer_cache.get(cache_key) if is_first_turn else None
+        if cached and (time.time() - cached[2]) < 1800:
+            for tr in cached[1]:
+                yield {"type": "trace", "trace": tr}
+            yield {"type": "delta", "text": cached[0]}
+            self._remember_turn(session_id, message, cached[0])
+            yield {
+                "type": "done",
+                "interaction_id": None,
+                "mode": "cache",
+                "model": model,
+                "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                "suggested_followups": self._suggest_followups(message, cached[1]),
+            }
+            return
+
+        client = self._get_client(api_key)
+        self._tl.collect = []
+        try:
+            enriched_input, prefetched_traces = self._fast_prefetch_context(message)
+            collected = list(self._tl.collect)
+        finally:
+            self._tl.collect = None
+        is_fast_direct = bool(prefetched_traces)
+
+        # 2) Luôn để AI diễn đạt tự nhiên như con người từ dữ liệu đã trích xuất sẵn
+        # (chỉ dùng render_instant_answer làm phương án dự phòng nếu API Gemini gặp lỗi)
+        # Chỉ tắt công cụ ở câu 1-shot đơn giản (tổng hợp ngày / tổng quan / tổng nhập xuất 1 mã).
+        # Mọi câu phức tạp (theo dự án, top, so sánh, định mức, kế hoạch, lệch tồn, câu hỏi nối tiếp) luôn mở công cụ SQL để AI tự suy luận chuẩn 100%.
+        is_exact_oneshot = (
+            is_fast_direct
+            and is_first_turn
+            and all(tr.get("tool") in ("summarize_transactions", "get_warehouse_overview", "summarize_by_period", "summarize_inventory") or "Tổng hợp nhập/xuất theo ngày" in str(tr.get("label", "")) for tr in prefetched_traces)
+            and not any(k in norm_q for k in ("so sanh", "top ", "lech ton", "ke hoach", "sap ve", "he so", "ty le", "dinh muc"))
+        )
+        needs_tools = not is_exact_oneshot
+        user_text = enriched_input if is_fast_direct else message
+        system_instruction = self._build_system_instruction() if needs_tools else self._build_fast_direct_instruction()
+
+        candidate_models = [model]
+        for fb_m in ("gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"):
+            if fb_m not in candidate_models:
+                candidate_models.append(fb_m)
+
+        for tr in prefetched_traces:
+            yield {"type": "trace", "trace": tr}
+
+        def _extract_text_non_stream(mdl: str, conv: list[types.Content], gen_cfg: types.GenerateContentConfig) -> str:
+            resp = client.models.generate_content(model=mdl, contents=conv, config=gen_cfg)
+            cand = (resp.candidates or [None])[0]
+            if not cand or not cand.content or not cand.content.parts:
+                return ""
+            return "".join(p.text for p in cand.content.parts if p.text and not p.thought).strip()
+
+        last_exc: Exception | None = None
+        for active_model in candidate_models:
+            all_traces: list[dict[str, Any]] = list(prefetched_traces)
+            cfg = types.GenerateContentConfig(
+                system_instruction=system_instruction,
+                thinking_config=types.ThinkingConfig(
+                    thinking_level=self._get_fast_generation_config(active_model)["thinking_level"]
+                ),
+                tools=self._get_gc_tools() if needs_tools else None,
+                automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+            )
+            contents: list[types.Content] = self._history_contents(session_id)
+            contents.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
+            accumulated_text = ""
+            emitted_any = False
+
+            try:
+                for _round in range(5):
+                    calls: list[types.FunctionCall] = []
+                    model_parts: list[types.Part] = []
+                    round_text = ""
+                    for chunk in client.models.generate_content_stream(model=active_model, contents=contents, config=cfg):
+                        cand = (chunk.candidates or [None])[0]
+                        if not cand or not cand.content or not cand.content.parts:
+                            continue
+                        for part in cand.content.parts:
+                            model_parts.append(part)
+                            if part.function_call:
+                                calls.append(part.function_call)
+                            elif part.text and not part.thought:
+                                round_text += part.text
+                                accumulated_text += part.text
+                                emitted_any = True
+                                yield {"type": "delta", "text": part.text}
+
+                    if not calls:
+                        break
+
+                    # Nếu lượt gọi công cụ lỡ phát kèm vài ký tự vụn (vd "Ủ") -> bỏ đi để không ghép rác vào câu trả lời thật
+                    if round_text:
+                        accumulated_text = ""
+                        emitted_any = False
+                        yield {"type": "replace", "text": ""}
+
+                    contents.append(types.Content(role="model", parts=model_parts))
+                    resp_parts: list[types.Part] = []
+                    for fc in calls:
+                        fn_args = dict(fc.args or {})
+                        tool_output, brief = self._execute_tool(fc.name, fn_args)
+                        tr_obj = {
+                            "tool": fc.name,
+                            "label": TOOL_LABELS_VN.get(fc.name, fc.name),
+                            "arguments": fn_args,
+                            "summary": brief,
+                        }
+                        all_traces.append(tr_obj)
+                        yield {"type": "trace", "trace": tr_obj}
+                        resp_parts.append(
+                            types.Part.from_function_response(
+                                name=fc.name,
+                                response={"result": self._compact_payload(tool_output, max_list=40)},
+                            )
+                        )
+                    contents.append(types.Content(role="user", parts=resp_parts))
+
+                # Nếu câu trả lời rỗng hoặc bị cắt cụt bất thường (< 12 ký tự, vd "Ủ") -> gọi lại non-stream (ổn định hơn stream) để lấy câu trả lời đầy đủ
+                if len(accumulated_text.strip()) < 12:
+                    final_cfg = types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        thinking_config=types.ThinkingConfig(
+                            thinking_level=self._get_fast_generation_config(active_model)["thinking_level"]
+                        ),
+                        tools=None,
+                    )
+                    retry_contents = list(contents)
+                    if all_traces:
+                        retry_contents.append(
+                            types.Content(
+                                role="user",
+                                parts=[types.Part(text="Hãy tổng hợp và trả lời đầy đủ, tự nhiên dựa trên dữ liệu công cụ vừa lấy ở trên.")],
+                            )
+                        )
+                    recovered = _extract_text_non_stream(active_model, retry_contents, final_cfg)
+                    if len(recovered) >= 12:
+                        accumulated_text = recovered
+                        yield {"type": "replace", "text": accumulated_text}
+                    else:
+                        # Thử model dự phòng tiếp theo thay vì trả về câu cụt/rỗng
+                        last_exc = RuntimeError(f"Model {active_model} trả về quá ngắn: {accumulated_text!r}")
+                        continue
+
+                self._remember_turn(session_id, message, accumulated_text)
+                if is_first_turn:
+                    if len(self._answer_cache) > 300:
+                        self._answer_cache.clear()
+                    self._answer_cache[cache_key] = (accumulated_text, all_traces, time.time())
+
+                yield {
+                    "type": "done",
+                    "interaction_id": None,
+                    "mode": "gemini",
+                    "model": active_model,
+                    "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                    "suggested_followups": self._suggest_followups(message, all_traces),
+                }
+                return
+            except Exception as exc:
+                last_exc = exc
+                # Thử phục hồi nhanh bằng non-stream nếu đã có đủ dữ liệu công cụ
+                if all_traces or len(accumulated_text.strip()) < 30:
+                    try:
+                        final_cfg = types.GenerateContentConfig(
+                            system_instruction=system_instruction,
+                            thinking_config=types.ThinkingConfig(
+                                thinking_level=self._get_fast_generation_config(active_model)["thinking_level"]
+                            ),
+                            tools=None,
+                        )
+                        recovered = _extract_text_non_stream(active_model, contents, final_cfg)
+                        if len(recovered) >= 12:
+                            self._remember_turn(session_id, message, recovered)
+                            yield {"type": "replace", "text": recovered}
+                            yield {
+                                "type": "done",
+                                "interaction_id": None,
+                                "mode": "gemini",
+                                "model": active_model,
+                                "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                                "suggested_followups": self._suggest_followups(message, all_traces),
+                            }
+                            return
+                    except Exception:
+                        pass
+                # Chuyển sang model dự phòng tiếp theo thay vì dừng ở câu cụt
+                continue
+
+        err_msg = str(last_exc) if last_exc else "Unknown Gemini error"
+        fb = self._offline_fallback_response(message, session_id=session_id, api_error=err_msg)
+        for tr in fb["tool_traces"]:
+            yield {"type": "trace", "trace": tr}
+        yield {"type": "replace", "text": fb["reply"]}
+        yield {
+            "type": "done",
+            "interaction_id": None,
+            "mode": "offline_fallback",
+            "model": "local-sqlite-search",
+            "elapsed_sec": round(time.perf_counter() - t_start, 2),
+            "suggested_followups": fb["suggested_followups"],
+        }
+
+    def _remember_turn(self, session_id: str, message: str, answer: str) -> None:
+        hist = self.session_history_text.setdefault(session_id, [])
+        hist.append({"role": "user", "text": message})
+        hist.append({"role": "assistant", "text": answer[:2000]})
+        if len(hist) > 14:
+            self.session_history_text[session_id] = hist[-14:]
+
+    def _create_stream_with_recovery(
+        self,
+        client: genai.Client,
+        model: str,
+        user_input: str,
+        raw_message: str,
+        system_instruction: str,
+        gen_cfg: dict[str, Any],
+        tools: list[dict[str, Any]] | None,
+        prev_id: str | None,
+        session_id: str,
+    ):
+        req_kwargs: dict[str, Any] = {
+            "model": model,
+            "system_instruction": system_instruction,
+            "generation_config": gen_cfg,
+            "stream": True,
+        }
+        if tools:
+            req_kwargs["tools"] = tools
+
+        if prev_id:
+            try:
+                return client.interactions.create(
+                    previous_interaction_id=prev_id,
+                    input=user_input,
+                    **req_kwargs,
+                )
+            except Exception:
+                self.session_interactions.pop(session_id, None)
+
+        recent = self.session_history_text.get(session_id, [])
+        if recent:
+            context_str = "\n".join(
+                f"{'Người dùng' if m['role'] == 'user' else 'Trợ lý'}: {m['text']}"
+                for m in recent[-4:]
+            )
+            augmented_input = f"[Ngữ cảnh hội thoại gần đây]\n{context_str}\n\n{user_input}"
+        else:
+            augmented_input = user_input
+
+        return client.interactions.create(
+            input=augmented_input,
+            **req_kwargs,
+        )
+
+    def _suggest_followups(self, message: str, traces: list[dict[str, Any]]) -> list[str]:
+        used_tools = {t["tool"] for t in traces}
+        norm = strip_accents(message)
+        suggestions: list[str] = []
+
+        if "search_materials" in used_tools or "vat tu" in norm or "ton kho" in norm:
+            suggestions.append("Liệt kê các vật tư đang dưới mức tồn tối thiểu cần nhập gấp")
+            suggestions.append("Những phiếu nhập/xuất nào gần đây có liên quan đến vật tư này?")
+        if "query_slips" in used_tools or "phieu" in norm:
+            suggestions.append("Xem chi tiết vật tư trong các phiếu đang xử lý hoặc chờ duyệt hôm nay")
+            suggestions.append("Thống kê tổng số lượng và giá trị phiếu theo từng loại phiếu")
+        if "search_staff" in used_tools or "nhan su" in norm or "ca" in norm:
+            suggestions.append("Ai đang phụ trách vận hành xe nâng và QC kiểm hàng ca sáng?")
+            suggestions.append("Thống kê số lượng phiếu đã lập của từng nhân sự kho")
+        if "search_sop_documents" in used_tools or "quy trinh" in norm:
+            suggestions.append("Khi hàng nhập kho thiếu chứng chỉ CO/CQ thì xử lý thế nào?")
+            suggestions.append("Quy định xử lý sự cố tràn đổ hóa chất tại Khu B ra sao?")
+
+        if len(suggestions) < 3:
+            defaults = [
+                "Tổng quan tình hình kho hôm nay có gì cần chú ý?",
+                "Tra cứu danh sách phiếu đang chờ duyệt và đang xử lý",
+                "Kiểm tra các lô sơn và hóa chất sắp hết hạn sử dụng (FEFO)",
+            ]
+            for d in defaults:
+                if d not in suggestions:
+                    suggestions.append(d)
+        return suggestions[:3]
+
+    # -------------------- CHẾ ĐỘ TRA CỨU CỤC BỘ DỰ PHÒNG (KHI CHƯA NHẬP API KEY) --------------------
+
+    def _offline_fallback_response(
+        self,
+        message: str,
+        session_id: str = "default",
+        api_error: str | None = None,
+    ) -> dict[str, Any]:
+        """Trả lời tra cứu kho trực tiếp từ SQLite & SOP ngay cả khi chưa cấu hình GEMINI_API_KEY."""
+        norm = strip_accents(message)
+        traces: list[dict[str, Any]] = []
+        sections: list[str] = []
+
+        if api_error:
+            sections.append(
+                f"> ⚠️ **Không thể kết nối Gemini API** (`{api_error[:160]}`). Hệ thống đang tự động chuyển sang **Chế độ Tra cứu Trực tiếp Dữ liệu Kho** để không làm gián đoạn công việc của bạn."
+            )
+        else:
+            sections.append(
+                "> 💡 **Chế độ Tra cứu Nội bộ Nhanh** (Chưa cài đặt `GEMINI_API_KEY`). Bạn vẫn có thể tra cứu số liệu thật từ Excel/Google Sheets & SOP bên dưới, hoặc bấm nút **⚙️ Cấu hình AI** ở góc trên để kích hoạt trí tuệ nhân tạo **Gemini 4** suy luận tự nhiên!"
+            )
+
+        # 1. Phát hiện mã phiếu cụ thể (VD: PXK-2026-004, PNK-2026-006, PKK-2026-001, PDC-2026-001)
+        slip_code_match = re.search(r"\b(p[nxdk][kc][-_]?\d{4}[-_]?\d+)\b", norm)
+        if slip_code_match:
+            code = slip_code_match.group(1).upper().replace("_", "-")
+            details = self.data_engine.get_slip_details(code)
+            traces.append(
+                {
+                    "tool": "get_slip_details",
+                    "label": TOOL_LABELS_VN["get_slip_details"],
+                    "arguments": {"slip_code_or_material": code},
+                    "summary": f"Truy xuất chi tiết phiếu {code}",
+                }
+            )
+            headers = details.get("slip_headers", [])
+            lines = details.get("line_items", [])
+            if headers:
+                h = headers[0]
+                val_fmt = f"{int(h.get('tong_gia_tri_vnd') or 0):,}".replace(",", ".")
+                sections.append(
+                    f"### 🧾 Thông tin Phiếu `{h['ma_phieu']}` ({h['loai_phieu']})\n"
+                    f"- **Ngày giờ lập:** {h['ngay_lap']} lúc {h['gio_lap']} | **Trạng thái:** **{h['trang_thai']}**\n"
+                    f"- **Người lập:** {h['nguoi_lap']} (`{h['ma_nv_lap']}`) | **Người duyệt:** {h['nguoi_duyet']}\n"
+                    f"- **Đối tác / Bộ phận:** {h['doi_tac_bo_phan']} | **Khu vực:** {h['khu_vuc_kho']}\n"
+                    f"- **Tổng giá trị:** {val_fmt} VNĐ | **Ghi chú:** {h['ghi_chu']}"
+                )
+            if lines:
+                tbl = [
+                    "| Mã VT | Tên Vật Tư | ĐVT | SL Yêu cầu | SL Thực tế | Vị trí kệ | Số Lô | Tình trạng |",
+                    "|---|---|---|---:|---:|---|---|---|",
+                ]
+                for ln in lines:
+                    tbl.append(
+                        f"| `{ln.get('ma_vt','')}` | {ln.get('ten_vt','')} | {ln.get('don_vi','')} | {ln.get('sl_yeu_cau',0)} | **{ln.get('sl_thuc_te',0)}** | `{ln.get('vi_tri_ke','')}` | `{ln.get('lo_hang','')}` | {ln.get('tinh_trang_hang','')} |"
+                    )
+                sections.append("#### Chi tiết vật tư trong phiếu:\n" + "\n".join(tbl))
+
+        # 2. Câu hỏi về Quy trình / SOP / An toàn / Xe nâng / FIFO / FEFO / CO CQ / Tràn đổ
+        if any(
+            kw in norm
+            for kw in (
+                "quy trinh", "sop", "noi quy", "an toan", "pccc", "xe nang",
+                "fifo", "fefo", "co/cq", "co cq", "tran do", "hu hong", "lech ton", "kiem ke",
+            )
+        ):
+            sop_res = self.sop_engine.search(message, top_k=2)
+            traces.append(
+                {
+                    "tool": "search_sop_documents",
+                    "label": TOOL_LABELS_VN["search_sop_documents"],
+                    "arguments": {"query": message},
+                    "summary": f"Tìm thấy {len(sop_res['results'])} mục quy trình SOP",
+                }
+            )
+            if sop_res["results"]:
+                sections.append("### 📖 Quy trình vận hành kho liên quan (SOP)")
+                for r in sop_res["results"]:
+                    sections.append(f"**{r['doc_title']} — {r['section_heading']}** *(Nguồn: `{r['filename']}`)*\n\n{r['content']}")
+
+        # 3. Câu hỏi về Nhân sự / Ca trực / Thủ kho / Liên hệ
+        if any(kw in norm for kw in ("nhan su", "nhan vien", "thu kho", "truong kho", "ca sang", "ca chieu", "truc", "dien thoai", "lien he", "ai phu trach")):
+            shift_filter = "Ca Sáng" if "ca sang" in norm else ("Ca Chiều" if "ca chieu" in norm else "")
+            zone_filter = ""
+            for z in ("Khu A", "Khu B", "Khu C", "Khu D"):
+                if strip_accents(z) in norm:
+                    zone_filter = z
+                    break
+            st_res = self.data_engine.search_staff(shift=shift_filter, zone=zone_filter)
+            traces.append(
+                {
+                    "tool": "search_staff",
+                    "label": TOOL_LABELS_VN["search_staff"],
+                    "arguments": {"shift": shift_filter, "zone": zone_filter},
+                    "summary": f"Tra cứu {st_res.get('matched_count', 0)} nhân sự",
+                }
+            )
+            staff_list = st_res.get("staff", [])
+            if staff_list:
+                tbl = [
+                    "| Mã NV | Họ và Tên | Chức vụ | Khu vực phụ trách | Ca hôm nay | Liên hệ (SĐT / Ext) | Trạng thái |",
+                    "|---|---|---|---|---|---|---|",
+                ]
+                for s in staff_list:
+                    tbl.append(
+                        f"| `{s['ma_nv']}` | **{s['ho_ten']}** | {s['chuc_vu']} | {s['khu_vuc_phu_trach']} | {s['ca_lam_viec_hom_nay']} | {s['so_dien_thoai']} ({s['so_noi_bo']}) | {s['trang_thai_lam_viec']} |"
+                    )
+                sections.append(f"### 👷 Danh sách Nhân sự Kho ({len(staff_list)} người)\n" + "\n".join(tbl))
+
+        # 4. Câu hỏi về Số lượng phiếu / Danh sách phiếu nhập - xuất - chờ duyệt
+        if not slip_code_match and any(kw in norm for kw in ("phieu", "nhap kho", "xuat kho", "dieu chuyen", "cho duyet", "dang xu ly", "hom nay")):
+            s_type = ""
+            if "nhap kho" in norm or "phieu nhap" in norm:
+                s_type = "Nhập kho"
+            elif "xuat kho" in norm or "phieu xuat" in norm:
+                s_type = "Xuất kho"
+            elif "dieu chuyen" in norm:
+                s_type = "Điều chuyển"
+
+            s_status = ""
+            if "cho duyet" in norm:
+                s_status = "Chờ duyệt"
+            elif "dang xu ly" in norm:
+                s_status = "Đang xử lý"
+
+            d_from = "2026-12-16" if "hom nay" in norm else ""
+            sl_res = self.data_engine.query_slips(slip_type=s_type, status=s_status, date_from=d_from)
+            traces.append(
+                {
+                    "tool": "query_slips",
+                    "label": TOOL_LABELS_VN["query_slips"],
+                    "arguments": {"slip_type": s_type, "status": s_status, "date_from": d_from},
+                    "summary": f"Khớp {sl_res.get('total_matched', 0)} phiếu kho",
+                }
+            )
+            slips = sl_res.get("slips", [])
+            val_total = f"{int(sl_res.get('total_value_vnd') or 0):,}".replace(",", ".")
+            sections.append(
+                f"### 🧾 Thống kê Phiếu Kho: **{sl_res.get('total_matched', 0)} phiếu** (Tổng giá trị: **{val_total} VNĐ**)"
+            )
+            if slips:
+                tbl = [
+                    "| Mã Phiếu | Loại | Ngày lập | Người lập | Đối tác / Bộ phận | Giá trị (VNĐ) | Trạng thái |",
+                    "|---|---|---|---|---|---:|---|",
+                ]
+                for p in slips[:15]:
+                    v_str = f"{int(p.get('tong_gia_tri_vnd') or 0):,}".replace(",", ".")
+                    tbl.append(
+                        f"| `{p['ma_phieu']}` | {p['loai_phieu']} | {p['ngay_lap']} {p['gio_lap']} | {p['nguoi_lap']} | {p['doi_tac_bo_phan']} | {v_str} | **{p['trang_thai']}** |"
+                    )
+                sections.append("\n".join(tbl))
+
+        # 5. Câu hỏi về Vật tư / Tồn kho / Sắp hết hàng / Kệ
+        if any(kw in norm for kw in ("vat tu", "ton kho", "sap het", "nhap gap", "can date", "vi tri", "ke ", "bu long", "que han", "son", "day cap", "gang tay", "vong bi", "dau")):
+            only_low = any(kw in norm for kw in ("sap het", "nhap gap", "duoi dinh muc", "canh bao", "thap", "can date"))
+            kw_clean = "" if only_low else message
+            for noise in ("tra cuu", "kiem tra", "tim", "vat tu", "ton kho", "con bao nhieu", "o dau", "vi tri"):
+                kw_clean = re.sub(rf"\b{noise}\b", " ", strip_accents(kw_clean))
+            kw_clean = kw_clean.strip()
+            vt_res = self.data_engine.search_materials(keyword=kw_clean, only_low_stock=only_low)
+            traces.append(
+                {
+                    "tool": "search_materials",
+                    "label": TOOL_LABELS_VN["search_materials"],
+                    "arguments": {"keyword": kw_clean, "only_low_stock": only_low},
+                    "summary": f"Tìm thấy {vt_res.get('matched_count', 0)} vật tư",
+                }
+            )
+            items = vt_res.get("items", [])
+            if items:
+                tbl = [
+                    "| Mã VT | Tên Vật Tư | ĐVT | Tồn Hiện Tại | Tồn Tối Thiểu | Vị trí Kệ | Hạn dùng | Trạng thái |",
+                    "|---|---|---|---:|---:|---|---|---|",
+                ]
+                for it in items[:20]:
+                    tbl.append(
+                        f"| `{it['ma_vt']}` | **{it['ten_vt']}** | {it['don_vi']} | **{it['ton_hien_tai']}** | {it['ton_toi_thieu']} | `{it['vi_tri_ke']}` | {it['han_su_dung']} | {it['trang_thai']} |"
+                    )
+                sections.append(f"### 📦 Kết quả Vật tư & Tồn kho ({len(items)} mặt hàng)\n" + "\n".join(tbl))
+
+        # 6. Nếu câu hỏi chung hoặc thuộc các Sheet khác -> Tổng quan hoặc Quét toàn bộ các Sheet
+        if len(sections) <= 1:
+            fuzzy = self.data_engine.fuzzy_search_all_sheets(message)
+            if fuzzy.get("matches_by_sheet"):
+                traces.append(
+                    {
+                        "tool": "fuzzy_search_all_sheets",
+                        "label": TOOL_LABELS_VN["fuzzy_search_all_sheets"],
+                        "arguments": {"query": message},
+                        "summary": f"Khớp trên {fuzzy['sheets_matched']} sheet",
+                    }
+                )
+                for match in fuzzy["matches_by_sheet"]:
+                    rows = match["matched_rows"]
+                    cols = list(rows[0].keys())[:7]
+                    header = "| " + " | ".join(cols) + " |"
+                    sep = "| " + " | ".join(["---"] * len(cols)) + " |"
+                    body = [
+                        "| " + " | ".join(str(r.get(c, "") or "") for c in cols) + " |"
+                        for r in rows[:10]
+                    ]
+                    sections.append(
+                        f"### 🗂️ Kết quả từ Sheet `{match['sheet_name']}` (`{match['source_file']}`)\n"
+                        + "\n".join([header, sep, *body])
+                    )
+            else:
+                ov = self.data_engine.get_dashboard_summary(sop_count=len(self.sop_engine.list_documents()))
+                traces.append(
+                    {
+                        "tool": "get_warehouse_overview",
+                        "label": TOOL_LABELS_VN["get_warehouse_overview"],
+                        "arguments": {},
+                        "summary": "Lấy chỉ số tổng quan kho",
+                    }
+                )
+                mat = ov.get("materials") or {}
+                slp = ov.get("slips") or {}
+                stf = ov.get("staff") or {}
+                val_inv = f"{int(mat.get('total_inventory_value_vnd') or 0):,}".replace(",", ".")
+                sections.append(
+                    "### 📊 Tổng quan Hoạt động Kho hiện tại\n"
+                    f"- **Danh mục Vật tư:** **{mat.get('total_sku', 0)}** mã vật tư | Cảnh báo cần nhập/sắp hết: **{mat.get('low_stock_count', 0)}** mã | Tổng giá trị tồn: **{val_inv} VNĐ**\n"
+                    f"- **Phiếu Kho:** Tổng **{slp.get('total_slips', 0)}** phiếu (Đang xử lý / Chờ duyệt / Tạm hoãn: **{slp.get('pending_count', 0)}** phiếu)\n"
+                    f"- **Nhân sự Kho:** **{stf.get('active_on_shift', 0)} / {stf.get('total_staff', 0)}** nhân sự đang trực làm việc\n"
+                    f"- **Tài liệu Quy trình (SOP):** **{ov.get('sop_documents_count', 0)}** bộ quy trình chuẩn"
+                )
+
+        return {
+            "reply": "\n\n".join(sections),
+            "interaction_id": None,
+            "mode": "offline_fallback",
+            "model": "local-sqlite-search",
+            "tool_traces": traces,
+            "suggested_followups": self._suggest_followups(message, traces),
+        }

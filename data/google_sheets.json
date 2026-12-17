@@ -1,0 +1,48 @@
+[
+  {
+    "sheet_id": "1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc",
+    "slug": "tonghop",
+    "label": "DATA AI - Tổng hợp kho (Kho Thép, Kho Khí Dầu VLH, Kho VTP)",
+    "url": "https://docs.google.com/spreadsheets/d/1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc/edit",
+    "webapp_url": "https://script.google.com/macros/s/AKfycbwW5EwjhPfL24mSjK4k8jSessvKVuBdyZuduFhukbGtApLYnRjOe9GOPC7eczP-75Qm/exec",
+    "filename": "gs_tonghop.xlsx",
+    "allowed_tabs": [
+      "GiaoDich_NhapXuat",
+      "TonKho",
+      "KeHoach_GiaoHang",
+      "DanhMuc",
+      "TheoDoi_CapPhat_Nhan"
+    ],
+    "enabled": true,
+    "last_synced_at": "2026-12-17 09:56:59",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1grXdXb05PGQbGyNq_UKF1Xe4gxenktbRQNioDIKQpuM",
+    "slug": "tandung",
+    "label": "Kho Thép Tận Dụng & Lịch sử Thép",
+    "url": "https://docs.google.com/spreadsheets/d/1grXdXb05PGQbGyNq_UKF1Xe4gxenktbRQNioDIKQpuM/edit",
+    "filename": "gs_tandung.xlsx",
+    "allowed_tabs": [
+      "THEP_TAN_DUNG",
+      "LICH_SU_THEP"
+    ],
+    "enabled": true,
+    "last_synced_at": "2026-12-17 09:56:59",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1o5QXVyuNtCuRC38TfOmWfreooB4YBUZ9I6_Vjul0yK4",
+    "slug": "hinhanh",
+    "label": "Kho Hình Ảnh & Chứng từ PDF",
+    "url": "https://docs.google.com/spreadsheets/d/1o5QXVyuNtCuRC38TfOmWfreooB4YBUZ9I6_Vjul0yK4/edit",
+    "filename": "gs_hinhanh.xlsx",
+    "allowed_tabs": [
+      "Hình Ảnh",
+      "PDF"
+    ],
+    "enabled": true,
+    "last_synced_at": "2026-12-17 09:56:59",
+    "last_error": ""
+  }
+]

@@ -1,0 +1,22 @@
+# Python & environments
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+dist_build/
+*.spec
+
+# Secrets & local runtime cache (NEVER push to Public GitHub)
+.env
+data/sap_config.json
+data/warehouse_cache.db
+data/warehouse_cache.db-*
+data/desktop_app.log
+data/bubble_position.json
+data/lan_folders.json
+data/gsheets/
+data/excel/
+data/mini_browser_profile/
+static/_backup_v1/
+static/mascot_logo_old.png

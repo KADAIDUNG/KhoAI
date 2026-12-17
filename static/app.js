@@ -1,0 +1,1364 @@
+// Quản lý trạng thái ứng dụng KhoAI
+const state = {
+  sessionId: "kho_" + Math.random().toString(36).slice(2, 10),
+  catalog: [],
+  files: [],
+  googleSheets: [],
+  sops: [],
+  currentSop: null,
+  isSending: false,
+  recognition: null,
+  isRecording: false,
+  sheetSearchTimer: null,
+  isMini: false,
+};
+
+const MASCOT_SRC = "/static/mascot_logo.png";
+
+document.addEventListener("DOMContentLoaded", () => {
+  initMiniMode();
+  loadDashboard();
+  initSpeechRecognition();
+});
+
+// ==================== TIỆN ÍCH GIAO DIỆN ====================
+
+function icon(name, cls = "") {
+  return `<svg class="i ${cls}"><use href="#i-${name}"/></svg>`;
+}
+
+/** Hiển thị thông báo trạng thái. kind: info | ok | err | warn */
+function setStatus(el, kind, text) {
+  if (!el) return;
+  el.className = el.className.replace(/\bis-(info|ok|err|warn)\b/g, "").trim();
+  el.classList.add("is-" + kind);
+  el.textContent = text;
+}
+
+function initMiniMode() {
+  const isMini = new URLSearchParams(location.search).get("mini") === "1";
+  state.isMini = isMini;
+  if (isMini) {
+    document.body.classList.add("mini");
+    document.title = "KhoAI Mini";
+  } else {
+    document.body.classList.remove("mini");
+    if (document.title === "KhoAI Mini") document.title = "KhoAI — Trợ Lý AI Bộ Phận Kho";
+  }
+}
+
+async function openFullWindow() {
+  const isLocal = ["127.0.0.1", "localhost"].includes(location.hostname);
+  if (isLocal) {
+    try {
+      const res = await fetch("/api/ui/open-full", { method: "POST" });
+      if (res.ok) {
+        const j = await res.json();
+        if (j.ok) return;
+      }
+    } catch (_) {}
+  }
+  window.open("/", "_blank", "noopener,noreferrer");
+}
+
+function scrollChatToBottom() {
+  const c = document.getElementById("chatMessages");
+  if (c) c.scrollTop = c.scrollHeight;
+}
+
+// ==================== ĐIỀU HƯỚNG GIAO DIỆN ====================
+
+function toggleSidebar(open) {
+  const sb = document.getElementById("sidebar");
+  const ov = document.getElementById("sidebarOverlay");
+  sb.classList.toggle("open", !!open);
+  ov.classList.toggle("open", !!open);
+}
+
+function switchView(viewName) {
+  if (state.isMini) viewName = "chat";
+  document.querySelectorAll(".nav-item[data-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.view === viewName);
+  });
+  document.querySelectorAll(".view-panel").forEach((panel) => {
+    panel.classList.toggle("active", panel.id === `view-${viewName}`);
+  });
+
+  const titles = {
+    chat: ["Trợ lý AI Kho", "Hỏi đáp tức thì về vật tư, phiếu kho, nhân sự & quy trình"],
+    explorer: ["Tra bảng dữ liệu", "Xem và lọc nhanh các Sheet Excel / Google Sheets đang nạp"],
+    sources: ["Nguồn Excel & Google Sheets", "Đồng bộ Google Sheets, thư mục LAN hoặc tải lên file Excel"],
+    sap: ["Kết nối SAP GUI", "Tự mở SAP Logon, đăng nhập và trích xuất ZMM07, MB51, MB52, MMBE..."],
+    sop: ["Kho Quy trình SOP", "Quy trình nhập xuất, kiểm kê, an toàn kho để AI tham chiếu"],
+  };
+  const [t, sub] = titles[viewName] || titles.chat;
+  document.getElementById("viewTitle").textContent = t;
+  document.getElementById("viewSubtitle").textContent = sub;
+
+  toggleSidebar(false);
+
+  if (viewName === "explorer") {
+    loadSelectedSheet();
+  } else if (viewName === "sources") {
+    loadLanFoldersUi();
+  } else if (viewName === "sap") {
+    loadSapSettings();
+  } else if (viewName === "sop" && state.sops.length > 0 && !state.currentSop) {
+    openSopDocument(state.sops[0].filename);
+  }
+}
+
+// ==================== NẠP DASHBOARD & KPI ====================
+
+async function loadDashboard() {
+  try {
+    const res = await fetch("/api/dashboard");
+    const data = await res.json();
+
+    state.catalog = data.catalog || [];
+    state.files = data.files || [];
+    state.googleSheets = data.google_sheets || [];
+    state.sops = data.sops || [];
+
+    const sum = data.summary || {};
+    const mat = sum.materials;
+    const slp = sum.slips;
+    const stf = sum.staff;
+    const fmt = (n) => Number(n || 0).toLocaleString("vi-VN");
+
+    document.getElementById("kpiTotalSku").textContent = mat ? fmt(mat.total_sku) : `${sum.total_sheets ?? "--"} sheet`;
+    document.getElementById("kpiLowStock").textContent = mat
+      ? `${fmt(mat.low_stock_count)} lô chú ý/Block`
+      : `${fmt(sum.total_rows_all_sheets)} dòng`;
+
+    document.getElementById("kpiTotalSlips").textContent = slp ? fmt(slp.total_slips) : "--";
+    document.getElementById("kpiPendingSlips").textContent = slp ? `${fmt(slp.pending_count)} KH giao hàng` : "Giao dịch";
+
+    document.getElementById("kpiActiveStaff").textContent = stf ? stf.active_on_shift : "--";
+    document.getElementById("kpiTotalStaff").textContent = stf ? `trên ${stf.total_staff} NV` : "Nhân sự";
+
+    document.getElementById("kpiSopCount").textContent = sum.sop_documents_count || 0;
+    document.getElementById("lastSyncText").textContent = `Đồng bộ: ${sum.synced_at || "--"}`;
+
+    // Trạng thái AI
+    const ai = data.ai_status || {};
+    const badge = document.getElementById("aiModeBadge");
+    const miniDot = document.getElementById("miniStatusDot");
+    const label = ai.has_api_key
+      ? `Đang hoạt động${ai.model ? " · " + modelDisplayName(ai.model) : ""}`
+      : "Chế độ tra cứu cục bộ";
+    badge.className = "status-line " + (ai.has_api_key ? "status-ok" : "status-warn");
+    badge.querySelector(".status-text").textContent = label;
+    badge.title = label;
+    if (miniDot) {
+      miniDot.className = "mini-dot " + (ai.has_api_key ? "ok" : "warn");
+      miniDot.title = label;
+    }
+
+    if (ai.model) {
+      document.getElementById("quickModelSelect").value = ai.model;
+      document.getElementById("settingsModelSelect").value = ai.model;
+    }
+    document.getElementById("currentKeyStatus").textContent = ai.has_api_key
+      ? `Đã lưu (${ai.masked_api_key})`
+      : "Chưa nhập API Key";
+
+    if (ai.google_sheet_url) {
+      document.getElementById("gsheetUrlInput").value = ai.google_sheet_url;
+    }
+    if (typeof ai.auto_sync_minutes === "number") {
+      document.getElementById("autoSyncSelect").value = String(ai.auto_sync_minutes);
+    }
+
+    renderSheetSelector();
+    renderGoogleSheetsList();
+    renderFilesList();
+    renderSopList();
+  } catch (err) {
+    console.error("Không thể tải dashboard:", err);
+    const badge = document.getElementById("aiModeBadge");
+    if (badge) {
+      badge.className = "status-line status-warn";
+      badge.querySelector(".status-text").textContent = "Không kết nối được máy chủ";
+    }
+  }
+}
+
+function modelDisplayName(value) {
+  const opt = Array.from(document.getElementById("quickModelSelect").options).find((o) => o.value === value);
+  return opt ? opt.textContent : value;
+}
+
+async function reloadWarehouseData() {
+  try {
+    await fetch("/api/data/reload", { method: "POST" });
+    await loadDashboard();
+  } catch (err) {
+    alert("Lỗi làm mới dữ liệu: " + err.message);
+  }
+}
+
+// ==================== CHAT AI ====================
+
+function autoResizeTextarea(el) {
+  el.style.height = "auto";
+  el.style.height = Math.min(el.scrollHeight, 200) + "px";
+}
+
+function handleInputKeydown(e) {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    handleChatSubmit(e);
+  }
+}
+
+function quickAskFromSidebar(question) {
+  switchView("chat");
+  sendPrompt(question);
+}
+
+function handleChatSubmit(e) {
+  e.preventDefault();
+  const input = document.getElementById("chatInput");
+  const text = input.value.trim();
+  if (!text || state.isSending) return;
+  input.value = "";
+  autoResizeTextarea(input);
+  sendPrompt(text);
+}
+
+/** Tạo khung tin nhắn trợ lý: avatar + cột nội dung */
+function createAssistantRow() {
+  const row = document.createElement("div");
+  row.className = "msg-row assistant";
+  const avatar = document.createElement("img");
+  avatar.className = "msg-avatar";
+  avatar.src = MASCOT_SRC;
+  avatar.alt = "";
+  const content = document.createElement("div");
+  content.className = "msg-content";
+  row.appendChild(avatar);
+  row.appendChild(content);
+  return { row, content };
+}
+
+/** Khối "Đã tra cứu" thu gọn chứa các bước gọi công cụ */
+function createTraceBox() {
+  const details = document.createElement("details");
+  details.className = "tool-traces";
+  details.style.display = "none";
+  details.innerHTML = `<summary>${icon("search")}<span class="trace-summary">Đã tra cứu</span>${icon("chevron", "chev")}</summary><div class="trace-list"></div>`;
+  return details;
+}
+
+function addTrace(details, t) {
+  const list = details.querySelector(".trace-list");
+  const chip = document.createElement("div");
+  chip.className = "trace-chip";
+  chip.title = JSON.stringify(t.arguments || {});
+  chip.innerHTML = `<b>${escapeHtml(t.label || "Công cụ")}</b>${t.summary ? " · " + escapeHtml(t.summary) : ""}`;
+  list.appendChild(chip);
+  const n = list.children.length;
+  const first = list.children[0].querySelector("b").textContent;
+  details.querySelector(".trace-summary").textContent =
+    n === 1 ? `Đã tra cứu: ${first}` : `Đã tra cứu ${n} nguồn: ${first}…`;
+  details.style.display = "";
+}
+
+function renderFollowups(container, followups) {
+  if (!followups || !followups.length) return;
+  // Chỉ giữ gợi ý dưới câu trả lời mới nhất
+  document.querySelectorAll("#chatMessages .followup-bar").forEach((el) => el.remove());
+  const fBar = document.createElement("div");
+  fBar.className = "followup-bar";
+  followups.forEach((q) => {
+    const btn = document.createElement("button");
+    btn.className = "followup-chip";
+    btn.innerHTML = `${icon("chevron")}<span></span>`;
+    btn.querySelector("span").textContent = q;
+    btn.onclick = () => sendPrompt(q);
+    fBar.appendChild(btn);
+  });
+  container.appendChild(fBar);
+}
+
+function renderElapsed(container, sec) {
+  if (!sec) return;
+  const meta = document.createElement("div");
+  meta.className = "msg-meta";
+  meta.innerHTML = `${icon("clock")}<span>${escapeHtml(String(sec))} giây</span>`;
+  container.appendChild(meta);
+}
+
+async function sendPrompt(messageText) {
+  if (state.isSending) return;
+  state.isSending = true;
+
+  const hero = document.getElementById("welcomeHero");
+  if (hero) hero.style.display = "none";
+  document.querySelectorAll("#chatMessages .followup-bar").forEach((el) => el.remove());
+
+  appendUserMessage(messageText);
+  const loadingRow = appendLoadingMessage();
+  const sendBtn = document.getElementById("sendBtn");
+  sendBtn.disabled = true;
+  let bubble = null;
+
+  try {
+    const model = document.getElementById("quickModelSelect").value;
+    const res = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        message: messageText,
+        session_id: state.sessionId,
+        model: model,
+      }),
+    });
+
+    if (!res.ok) {
+      loadingRow.remove();
+      const errData = await res.json().catch(() => ({}));
+      appendAssistantMessage(`⚠️ Lỗi xử lý: ${errData.detail || "Không xác định"}`, [], []);
+      return;
+    }
+
+    const container = document.getElementById("chatMessages");
+    let content = null;
+    let traceBox = null;
+    let accumulated = "";
+
+    // Giữ chỉ báo "đang gõ" cho tới khi có chữ đầu tiên; trace hiển thị ngay trong khung chờ
+    const ensureTraceBox = () => {
+      if (traceBox) return;
+      traceBox = createTraceBox();
+      const host = content || loadingRow.querySelector(".msg-content");
+      host.insertBefore(traceBox, host.firstChild);
+    };
+
+    const ensureLiveRow = () => {
+      if (content) return;
+      const created = createAssistantRow();
+      content = created.content;
+      if (traceBox) content.appendChild(traceBox);
+      bubble = document.createElement("div");
+      bubble.className = "msg-bubble markdown-body streaming";
+      content.appendChild(bubble);
+      container.replaceChild(created.row, loadingRow);
+    };
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder("utf-8");
+    let buffer = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() || "";
+
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let evt;
+        try {
+          evt = JSON.parse(line);
+        } catch (_) {
+          continue;
+        }
+
+        if (evt.type === "trace") {
+          ensureTraceBox();
+          addTrace(traceBox, evt.trace || {});
+          scrollChatToBottom();
+        } else if (evt.type === "delta") {
+          ensureLiveRow();
+          accumulated += evt.text || "";
+          bubble.innerHTML = renderMarkdown(accumulated);
+          scrollChatToBottom();
+        } else if (evt.type === "replace") {
+          ensureLiveRow();
+          accumulated = evt.text || "";
+          bubble.innerHTML = renderMarkdown(accumulated);
+          scrollChatToBottom();
+        } else if (evt.type === "done") {
+          ensureLiveRow();
+          bubble.classList.remove("streaming");
+          renderElapsed(content, evt.elapsed_sec);
+          renderFollowups(content, evt.suggested_followups || []);
+          scrollChatToBottom();
+        }
+      }
+    }
+    if (!content && loadingRow.isConnected) {
+      // Luồng kết thúc mà không có nội dung
+      loadingRow.remove();
+      appendAssistantMessage("⚠️ Không nhận được phản hồi từ máy chủ.", [], []);
+    }
+  } catch (err) {
+    if (loadingRow.isConnected) loadingRow.remove();
+    appendAssistantMessage(`⚠️ Không thể kết nối máy chủ: ${err.message}`, [], []);
+  } finally {
+    if (bubble) bubble.classList.remove("streaming");
+    state.isSending = false;
+    sendBtn.disabled = false;
+  }
+}
+
+function appendUserMessage(text) {
+  const container = document.getElementById("chatMessages");
+  const row = document.createElement("div");
+  row.className = "msg-row user";
+  const bubble = document.createElement("div");
+  bubble.className = "msg-bubble";
+  bubble.textContent = text;
+  row.appendChild(bubble);
+  container.appendChild(row);
+  scrollChatToBottom();
+}
+
+function appendLoadingMessage() {
+  const container = document.getElementById("chatMessages");
+  const { row, content } = createAssistantRow();
+  row.classList.add("loading");
+  content.innerHTML = `
+    <div class="loading-line">
+      <div class="typing-dots"><span></span><span></span><span></span></div>
+      <span>Đang tra cứu dữ liệu kho...</span>
+    </div>`;
+  container.appendChild(row);
+  scrollChatToBottom();
+  return row;
+}
+
+function appendAssistantMessage(markdown, toolTraces, followups, elapsedSec) {
+  const container = document.getElementById("chatMessages");
+  const { row, content } = createAssistantRow();
+
+  if (toolTraces && toolTraces.length > 0) {
+    const traceBox = createTraceBox();
+    toolTraces.forEach((t) => addTrace(traceBox, t));
+    content.appendChild(traceBox);
+  }
+
+  const bubble = document.createElement("div");
+  bubble.className = "msg-bubble markdown-body";
+  bubble.innerHTML = renderMarkdown(markdown);
+  content.appendChild(bubble);
+
+  renderElapsed(content, elapsedSec);
+  container.appendChild(row);
+  renderFollowups(content, followups);
+  scrollChatToBottom();
+}
+
+async function resetConversation() {
+  try {
+    await fetch("/api/chat/reset", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ session_id: state.sessionId }),
+    });
+  } catch (_) {}
+  state.sessionId = "kho_" + Math.random().toString(36).slice(2, 10);
+  const container = document.getElementById("chatMessages");
+  Array.from(container.querySelectorAll(".msg-row")).forEach((el) => el.remove());
+  const hero = document.getElementById("welcomeHero");
+  if (hero) hero.style.display = "";
+  switchView("chat");
+  const input = document.getElementById("chatInput");
+  if (input) input.focus();
+}
+
+// ==================== BỘ RENDER MARKDOWN & BẢNG KHO (KHÔNG CẦN CDN) ====================
+
+function escapeHtml(str) {
+  return String(str)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function decorateWarehouseStatus(cellHtml) {
+  const rules = [
+    { re: /\b(Cần nhập gấp|Lệch thiếu)\b/gi, cls: "badge-red" },
+    { re: /\b(Sắp hết hàng|Sắp hết &amp; Cận date|Cận date|Tạm hoãn|Chờ duyệt)\b/gi, cls: "badge-amber" },
+    { re: /\b(Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc)\b/gi, cls: "badge-green" },
+    { re: /\b(Đang xử lý|Đang kiểm QC|Đang nhặt hàng)\b/gi, cls: "badge-blue" },
+  ];
+  let out = cellHtml;
+  rules.forEach(({ re, cls }) => {
+    out = out.replace(re, (m) => `<span class="badge ${cls}">${m}</span>`);
+  });
+  return out;
+}
+
+function formatInline(text) {
+  let s = escapeHtml(text);
+  const tokens = [];
+  const stash = (html) => {
+    const token = `@@TK_${tokens.length}@@`;
+    tokens.push(html);
+    return token;
+  };
+  // Mã nội dòng (giữ nguyên, không xử lý tiếp)
+  s = s.replace(/`([^`]+)`/g, (_m, code) => stash(`<code>${code}</code>`));
+  // Liên kết Markdown [Tên hiển thị](https://...)
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, lbl, url) =>
+    stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${lbl} ↗</a>`)
+  );
+  // URL trần https://...
+  s = s.replace(/(https?:\/\/[^\s<]+)/g, (url) =>
+    stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">Mở liên kết ↗</a>`)
+  );
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\w)/g, "$1<em>$2</em>");
+  tokens.forEach((html, idx) => {
+    s = s.replace(`@@TK_${idx}@@`, html);
+  });
+  return s;
+}
+
+const NUMERIC_CELL_RE = /^[-+−]?\(?[\d.,\s]*\d[\d.,\s]*\)?\s*(%|đ|₫|kg|m|m2|m²|t|tấn|cái|bộ|cuộn|lít|l|pcs|ea)?$/i;
+
+function renderMarkdown(md) {
+  if (!md) return "";
+  const lines = md.replace(/\r\n/g, "\n").split("\n");
+  let html = "";
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (!trimmed) {
+      i++;
+      continue;
+    }
+
+    // Khối mã ```
+    if (trimmed.startsWith("```")) {
+      i++;
+      const codeLines = [];
+      while (i < lines.length && !lines[i].trim().startsWith("```")) {
+        codeLines.push(lines[i]);
+        i++;
+      }
+      i++; // bỏ qua dòng đóng ```
+      html += `<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`;
+      continue;
+    }
+
+    // Bảng Markdown
+    if (trimmed.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+      const parseCells = (rowStr) =>
+        rowStr
+          .trim()
+          .replace(/^\|/, "")
+          .replace(/\|$/, "")
+          .split("|")
+          .map((c) => c.trim());
+
+      const headers = parseCells(lines[i]);
+      i += 2; // bỏ qua dòng phân cách |---|---|
+      const rows = [];
+      while (i < lines.length && lines[i].trim().includes("|")) {
+        rows.push(parseCells(lines[i]));
+        i++;
+      }
+      // Cột số: mọi ô không rỗng đều là số → căn phải
+      const numericCols = headers.map((_, idx) => {
+        const vals = rows.map((r) => (r[idx] || "").replace(/\*\*/g, "").trim()).filter((v) => v && v !== "-");
+        return vals.length > 0 && vals.every((v) => NUMERIC_CELL_RE.test(v));
+      });
+      const thead =
+        "<thead><tr>" +
+        headers.map((h, idx) => `<th${numericCols[idx] ? ' class="num"' : ""}>${formatInline(h)}</th>`).join("") +
+        "</tr></thead>";
+      const tbody = rows
+        .map(
+          (cells) =>
+            "<tr>" +
+            headers
+              .map(
+                (_, idx) =>
+                  `<td${numericCols[idx] ? ' class="num"' : (cells[idx] || "").length > 36 ? ' class="wrap"' : ""}>${decorateWarehouseStatus(formatInline(cells[idx] || ""))}</td>`
+              )
+              .join("") +
+            "</tr>"
+        )
+        .join("");
+      html += `<div class="table-scroll"><table>${thead}<tbody>${tbody}</tbody></table></div>`;
+      continue;
+    }
+
+    // Đường kẻ ngang
+    if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+      html += "<hr/>";
+      i++;
+      continue;
+    }
+
+    // Tiêu đề
+    const hMatch = trimmed.match(/^(#{1,6})\s+(.+)$/);
+    if (hMatch) {
+      const level = Math.min(4, Math.max(2, hMatch[1].length + 1));
+      html += `<h${level}>${formatInline(hMatch[2])}</h${level}>`;
+      i++;
+      continue;
+    }
+
+    // Blockquote
+    if (trimmed.startsWith(">")) {
+      const qLines = [];
+      while (i < lines.length && lines[i].trim().startsWith(">")) {
+        qLines.push(lines[i].trim().replace(/^>\s?/, ""));
+        i++;
+      }
+      html += `<blockquote>${qLines.map(formatInline).join("<br/>")}</blockquote>`;
+      continue;
+    }
+
+    // Danh sách không thứ tự
+    if (/^[-*•]\s+/.test(trimmed)) {
+      const items = [];
+      while (i < lines.length && /^[-*•]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^[-*•]\s+/, ""));
+        i++;
+      }
+      html += "<ul>" + items.map((it) => `<li>${decorateWarehouseStatus(formatInline(it))}</li>`).join("") + "</ul>";
+      continue;
+    }
+
+    // Danh sách có thứ tự
+    if (/^\d+[.)]\s+/.test(trimmed)) {
+      const items = [];
+      const startNum = parseInt(trimmed, 10) || 1;
+      while (i < lines.length && /^\d+[.)]\s+/.test(lines[i].trim())) {
+        items.push(lines[i].trim().replace(/^\d+[.)]\s+/, ""));
+        i++;
+      }
+      html +=
+        `<ol${startNum !== 1 ? ` start="${startNum}"` : ""}>` +
+        items.map((it) => `<li>${decorateWarehouseStatus(formatInline(it))}</li>`).join("") +
+        "</ol>";
+      continue;
+    }
+
+    // Đoạn văn thường
+    html += `<p>${decorateWarehouseStatus(formatInline(trimmed))}</p>`;
+    i++;
+  }
+
+  return html;
+}
+
+// ==================== GIỌNG NÓI TIẾNG VIỆT (WEB SPEECH API) ====================
+
+function initSpeechRecognition() {
+  const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const btn = document.getElementById("voiceBtn");
+  if (!SpeechRec) {
+    btn.style.display = "none";
+    return;
+  }
+  const rec = new SpeechRec();
+  rec.lang = "vi-VN";
+  rec.interimResults = false;
+  rec.maxAlternatives = 1;
+
+  rec.onresult = (event) => {
+    const transcript = event.results[0][0].transcript;
+    const input = document.getElementById("chatInput");
+    input.value = (input.value ? input.value + " " : "") + transcript;
+    autoResizeTextarea(input);
+    input.focus();
+  };
+
+  rec.onend = () => {
+    state.isRecording = false;
+    btn.classList.remove("recording");
+  };
+
+  rec.onerror = () => {
+    state.isRecording = false;
+    btn.classList.remove("recording");
+  };
+
+  state.recognition = rec;
+}
+
+function toggleVoiceInput() {
+  if (!state.recognition) return;
+  const btn = document.getElementById("voiceBtn");
+  if (state.isRecording) {
+    state.recognition.stop();
+  } else {
+    state.isRecording = true;
+    btn.classList.add("recording");
+    state.recognition.start();
+  }
+}
+
+// ==================== DATA EXPLORER ====================
+
+function renderSheetSelector() {
+  const sel = document.getElementById("sheetSelector");
+  const prev = sel.value;
+  sel.innerHTML = "";
+  state.catalog.forEach((t) => {
+    const opt = document.createElement("option");
+    opt.value = t.table_name;
+    opt.textContent = `${t.sheet_name} (${t.row_count} dòng — ${t.source_file})`;
+    sel.appendChild(opt);
+  });
+  if (prev && state.catalog.some((t) => t.table_name === prev)) {
+    sel.value = prev;
+  }
+}
+
+function debounceLoadSheet() {
+  clearTimeout(state.sheetSearchTimer);
+  state.sheetSearchTimer = setTimeout(loadSelectedSheet, 250);
+}
+
+async function loadSelectedSheet() {
+  const sel = document.getElementById("sheetSelector");
+  const tableName = sel.value;
+  const wrap = document.getElementById("explorerTableWrap");
+  const metaBar = document.getElementById("sheetMetaBar");
+
+  if (!tableName) {
+    wrap.innerHTML = `<p class="muted-text pad">Chưa có bảng dữ liệu nào. Hãy tải file Excel lên ở mục Nguồn dữ liệu.</p>`;
+    return;
+  }
+
+  const search = document.getElementById("tableSearchInput").value.trim();
+  try {
+    const res = await fetch(
+      `/api/data/table/${encodeURIComponent(tableName)}?search=${encodeURIComponent(search)}&limit=150`
+    );
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Máy chủ chưa đọc được bảng này (HTTP ${res.status}). Dữ liệu có thể đang đồng bộ — thử lại sau ít giây.`);
+
+    metaBar.innerHTML = `Sheet <strong>${escapeHtml(data.sheet_name)}</strong> · <code>${escapeHtml(data.source_file)}</code> · Hiển thị <strong>${data.rows.length}</strong> / ${data.total_rows} dòng`;
+
+    if (!data.rows.length) {
+      wrap.innerHTML = `<p class="muted-text pad">Không tìm thấy dòng dữ liệu nào khớp từ khóa.</p>`;
+      return;
+    }
+
+    const cols = data.columns || [];
+    const thead = "<thead><tr>" + cols.map((c) => `<th>${escapeHtml(c.original_name)}</th>`).join("") + "</tr></thead>";
+
+    const tbody =
+      "<tbody>" +
+      data.rows
+        .map(
+          (r) =>
+            "<tr>" +
+            cols
+              .map((c) => {
+                const rawVal = r[c.name] === null || r[c.name] === undefined ? "" : String(r[c.name]);
+                if (/^https?:\/\/\S+$/i.test(rawVal.trim())) {
+                  const safeUrl = escapeHtml(rawVal.trim());
+                  return `<td><a href="${safeUrl}" target="_blank" rel="noopener noreferrer">Mở file / ảnh ↗</a></td>`;
+                }
+                return `<td${rawVal.length > 40 ? ' class="wrap"' : ""}>${decorateWarehouseStatus(escapeHtml(rawVal))}</td>`;
+              })
+              .join("") +
+            "</tr>"
+        )
+        .join("") +
+      "</tbody>";
+
+    wrap.innerHTML = `<table class="data-table">${thead}${tbody}</table>`;
+  } catch (err) {
+    wrap.innerHTML = `<p class="muted-text pad">Lỗi: ${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function askAiAboutCurrentSheet() {
+  const sel = document.getElementById("sheetSelector");
+  const meta = state.catalog.find((t) => t.table_name === sel.value);
+  if (!meta) return;
+  switchView("chat");
+  sendPrompt(`Phân tích tổng quan dữ liệu trong Sheet "${meta.sheet_name}" và chỉ ra các điểm đáng chú ý hoặc cần xử lý.`);
+}
+
+// ==================== QUẢN LÝ FILE EXCEL & GOOGLE SHEETS ====================
+
+function renderGoogleSheetsList() {
+  const box = document.getElementById("connectedGsheetsList");
+  if (!box) return;
+  if (!state.googleSheets.length) {
+    box.innerHTML = `<p class="muted-text">Chưa có Google Sheets nào được liên kết.</p>`;
+    return;
+  }
+  box.innerHTML = state.googleSheets
+    .map(
+      (g) => `
+      <div class="file-item">
+        <div class="file-main">
+          <span class="file-icon green">${icon("sheet")}</span>
+          <div>
+            <strong>${escapeHtml(g.label || g.sheet_id)}</strong>
+            <div class="muted-text">ID: <code>${escapeHtml(g.sheet_id.slice(0, 18))}…</code>${g.last_synced_at ? " · Đồng bộ: " + escapeHtml(g.last_synced_at) : ""}</div>
+          </div>
+        </div>
+        <div class="file-actions">
+          <a class="btn btn-outline btn-sm" href="${escapeHtml(g.url)}" target="_blank" rel="noopener">${icon("link")} Mở</a>
+          <button class="btn-danger-sm" onclick="removeGoogleSheet('${escapeHtml(g.sheet_id)}')">Gỡ</button>
+        </div>
+      </div>
+    `
+    )
+    .join("");
+}
+
+async function syncAllGoogleSheets() {
+  const btn = document.getElementById("syncAllGsheetsBtn");
+  const msgEl = document.getElementById("gsheetStatusMsg");
+  if (btn) btn.disabled = true;
+  setStatus(msgEl, "info", "Đang đồng bộ song song toàn bộ các Google Sheets kho...");
+  try {
+    const res = await fetch("/api/data/sync-all-google-sheets", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Lỗi đồng bộ");
+    setStatus(msgEl, "ok", `✓ ${data.message}`);
+    await loadDashboard();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function removeGoogleSheet(sheetId) {
+  if (!confirm("Bạn có chắc muốn gỡ Google Sheets này khỏi danh sách đồng bộ tự động?")) return;
+  await fetch("/api/data/google-sheets/remove", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ sheet_id: sheetId }),
+  });
+  await loadDashboard();
+}
+
+function renderFilesList() {
+  const container = document.getElementById("activeFilesList");
+  if (!state.files.length) {
+    container.innerHTML = `<p class="muted-text">Chưa có file dữ liệu nào.</p>`;
+    return;
+  }
+
+  container.innerHTML = state.files
+    .map((f) => {
+      const sheetsSummary = (f.sheets || [])
+        .map((s) => `${s.sheet_name.split(" — ")[0]} (${s.row_count} dòng)`)
+        .join(" · ");
+      const actionRight = f.sheet_url
+        ? `<a class="btn btn-outline btn-sm" href="${escapeHtml(f.sheet_url)}" target="_blank" rel="noopener">${icon("link")} Google Sheets</a>`
+        : `<button class="btn-danger-sm" onclick="deleteExcelFile('${escapeHtml(f.filename)}')">${icon("trash")} Xóa</button>`;
+      return `
+        <div class="file-item">
+          <div class="file-main">
+            <span class="file-icon ${f.is_google_sheet ? "green" : "blue"}">${icon(f.is_google_sheet ? "globe" : "sheet")}</span>
+            <div>
+              <strong>${escapeHtml(f.display_name || f.filename)}</strong>
+              <div class="muted-text">${f.size_kb} KB · Cập nhật: ${escapeHtml(f.modified_at)}</div>
+              <div class="muted-text" title="${escapeHtml(sheetsSummary)}">Sheet: ${escapeHtml(sheetsSummary || "Không có")}</div>
+            </div>
+          </div>
+          <div class="file-actions">
+            <a class="btn btn-outline btn-sm" href="/api/data/download/${encodeURIComponent(f.filename)}" download>${icon("download")} .xlsx</a>
+            ${actionRight}
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function handleExcelFileSelected(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const msgEl = document.getElementById("uploadStatusMsg");
+  const replaceExisting = document.getElementById("replaceExistingCheckbox").checked;
+
+  setStatus(msgEl, "info", `Đang tải lên và phân tích cấu trúc '${file.name}'...`);
+
+  const formData = new FormData();
+  formData.append("file", file);
+  formData.append("replace_existing", replaceExisting ? "true" : "false");
+
+  try {
+    const res = await fetch("/api/data/upload-excel", {
+      method: "POST",
+      body: formData,
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Tải file thất bại");
+
+    setStatus(msgEl, "ok", `✓ ${data.message} (Đã nạp ${data.reload.tables_count} Sheet)`);
+    event.target.value = "";
+    await loadDashboard();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
+
+async function deleteExcelFile(filename) {
+  if (!confirm(`Bạn có chắc muốn xóa file '${filename}' khỏi bộ nhớ kho?`)) return;
+  await fetch(`/api/data/files/${encodeURIComponent(filename)}`, { method: "DELETE" });
+  await loadDashboard();
+}
+
+async function restoreSampleData() {
+  await fetch("/api/data/reset-sample", { method: "POST" });
+  await loadDashboard();
+}
+
+async function syncGoogleSheet() {
+  const url = document.getElementById("gsheetUrlInput").value.trim();
+  const labelEl = document.getElementById("gsheetLabelInput");
+  const label = labelEl ? labelEl.value.trim() : "";
+  const autoMin = parseInt(document.getElementById("autoSyncSelect").value, 10) || 0;
+  const msgEl = document.getElementById("gsheetStatusMsg");
+  const btn = document.getElementById("syncGsheetBtn");
+
+  if (!url) {
+    setStatus(msgEl, "warn", "Vui lòng dán đường dẫn Google Sheets cần thêm.");
+    return;
+  }
+
+  btn.disabled = true;
+  setStatus(msgEl, "info", "Đang kết nối và tải các Sheet từ Google Sheets...");
+
+  try {
+    const res = await fetch("/api/data/sync-google-sheet", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sheet_url: url, label: label, auto_sync_minutes: autoMin }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không thể đồng bộ");
+
+    setStatus(msgEl, "ok", `✓ ${data.message}`);
+    document.getElementById("gsheetUrlInput").value = "";
+    if (labelEl) labelEl.value = "";
+    await loadDashboard();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// ==================== QUẢN LÝ TÀI LIỆU QUY TRÌNH (SOP) ====================
+
+function renderSopList() {
+  const container = document.getElementById("sopListContainer");
+  if (!state.sops.length) {
+    container.innerHTML = `<p class="muted-text">Chưa có tài liệu quy trình nào.</p>`;
+    return;
+  }
+
+  container.innerHTML = state.sops
+    .map((d) => {
+      const activeCls = state.currentSop && state.currentSop.filename === d.filename ? "active" : "";
+      return `
+        <div class="sop-item ${activeCls}" onclick="openSopDocument('${escapeHtml(d.filename)}')">
+          <div class="file-main">
+            <span class="file-icon">${icon("file")}</span>
+            <div>
+              <strong>${escapeHtml(d.title)}</strong>
+              <div class="muted-text">${escapeHtml(d.filename)} · ${d.sections_count} mục</div>
+            </div>
+          </div>
+          <button class="btn-danger-sm" title="Xóa" onclick="event.stopPropagation(); deleteSop('${escapeHtml(d.filename)}')">${icon("trash")}</button>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+async function openSopDocument(filename) {
+  try {
+    const res = await fetch(`/api/sops/${encodeURIComponent(filename)}`);
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không đọc được quy trình");
+
+    state.currentSop = data;
+    document.getElementById("sopReaderTitle").textContent = data.title;
+    document.getElementById("sopReaderBody").innerHTML = renderMarkdown(data.content);
+    document.getElementById("askAiSopBtn").style.display = "inline-flex";
+    renderSopList();
+  } catch (err) {
+    alert(err.message);
+  }
+}
+
+function askAiCurrentSop() {
+  if (!state.currentSop) return;
+  switchView("chat");
+  sendPrompt(`Tóm tắt các bước quan trọng, lưu ý bắt buộc và đầu mối nhân sự phụ trách trong tài liệu "${state.currentSop.title}".`);
+}
+
+async function createNewSop() {
+  const titleEl = document.getElementById("newSopTitle");
+  const contentEl = document.getElementById("newSopContent");
+  const title = titleEl.value.trim();
+  const content = contentEl.value.trim();
+  if (!title || !content) {
+    alert("Vui lòng nhập đầy đủ tiêu đề và nội dung quy trình.");
+    return;
+  }
+
+  const res = await fetch("/api/sops", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title, content }),
+  });
+  const data = await res.json();
+  if (res.ok) {
+    titleEl.value = "";
+    contentEl.value = "";
+    await loadDashboard();
+    openSopDocument(data.filename);
+  } else {
+    alert(data.detail || "Lỗi lưu quy trình");
+  }
+}
+
+async function uploadSopFile(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const formData = new FormData();
+  formData.append("file", file);
+  const res = await fetch("/api/sops/upload", { method: "POST", body: formData });
+  const data = await res.json();
+  event.target.value = "";
+  if (res.ok) {
+    await loadDashboard();
+    openSopDocument(data.filename);
+  } else {
+    alert(data.detail || "Lỗi tải tài liệu SOP");
+  }
+}
+
+async function deleteSop(filename) {
+  if (!confirm(`Xóa tài liệu quy trình '${filename}'?`)) return;
+  await fetch(`/api/sops/${encodeURIComponent(filename)}`, { method: "DELETE" });
+  if (state.currentSop && state.currentSop.filename === filename) {
+    state.currentSop = null;
+    document.getElementById("sopReaderTitle").textContent = "Chọn một tài liệu để xem";
+    document.getElementById("sopReaderBody").innerHTML = `<p class="muted-text">Đã xóa tài liệu.</p>`;
+    document.getElementById("askAiSopBtn").style.display = "none";
+  }
+  await loadDashboard();
+}
+
+// ==================== THƯ MỤC MẠNG LAN (172.18.100.60) ====================
+
+async function loadLanFoldersUi() {
+  const listEl = document.getElementById("lanFoldersList");
+  if (!listEl) return;
+  try {
+    const res = await fetch("/api/data/lan-folders");
+    const data = await res.json();
+    const folders = data.folders || [];
+    const availFiles = data.available_files || [];
+
+    if (!folders.length) {
+      listEl.innerHTML = `<p class="muted-text">Chưa gắn thư mục mạng LAN nào.</p>`;
+      return;
+    }
+
+    listEl.innerHTML = folders
+      .map(
+        (f) => `
+        <div class="file-item">
+          <div class="file-main">
+            <span class="file-icon">${icon("server")}</span>
+            <div>
+              <strong>${escapeHtml(f.label || f.path)}</strong>
+              <div class="muted-text"><code>${escapeHtml(f.path)}</code></div>
+              <div class="muted-text">Tìm thấy ${availFiles.length} file Excel trong thư mục con</div>
+            </div>
+          </div>
+          <button class="btn-danger-sm" onclick="removeLanFolderFromUi(${JSON.stringify(f.path).replace(/"/g, "&quot;")})">Gỡ</button>
+        </div>
+      `
+      )
+      .join("");
+  } catch (err) {
+    console.error("Lỗi nạp danh sách LAN:", err);
+  }
+}
+
+async function addLanFolderFromUi() {
+  const inp = document.getElementById("lanFolderInput");
+  const msgEl = document.getElementById("lanStatusMsg");
+  const rawPath = inp.value.trim();
+  if (!rawPath) return;
+
+  setStatus(msgEl, "info", "Đang kết nối và đồng bộ thư mục mạng LAN...");
+
+  try {
+    const res = await fetch("/api/data/lan-folders", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: rawPath, recent_only: true }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không truy cập được thư mục LAN");
+
+    inp.value = "";
+    setStatus(msgEl, "ok", "✓ " + data.message);
+    await loadLanFoldersUi();
+    await loadDashboard();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
+
+async function removeLanFolderFromUi(folderPath) {
+  if (!confirm(`Gỡ đồng bộ thư mục mạng LAN:\n${folderPath}?`)) return;
+  await fetch("/api/data/lan-folders/remove", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: folderPath }),
+  });
+  await loadLanFoldersUi();
+  await loadDashboard();
+}
+
+async function syncLanFoldersNow() {
+  const msgEl = document.getElementById("lanStatusMsg");
+  setStatus(msgEl, "info", "Đang quét và đồng bộ các file Excel mới nhất từ mạng LAN...");
+  try {
+    const res = await fetch("/api/data/lan-sync", { method: "POST" });
+    const data = await res.json();
+    setStatus(msgEl, "ok", "✓ " + (data.message || "Đã đồng bộ xong!"));
+    await loadLanFoldersUi();
+    await loadDashboard();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
+
+// ==================== CẤU HÌNH & KIỂM TRA SAP GUI ====================
+
+async function loadSapSettings() {
+  try {
+    const res = await fetch("/api/sap/config");
+    const cfg = await res.json();
+
+    const banner = document.getElementById("sapInstalledBanner");
+    if (cfg.saplogon_installed) {
+      banner.innerHTML = `<span class="text-ok">●</span> Đã tìm thấy SAP GUI: <code>${escapeHtml(cfg.saplogon_path)}</code>`;
+    } else {
+      banner.innerHTML = `<span style="color:var(--amber)">●</span> Không tìm thấy <code>saplogon.exe</code> ở đường dẫn mặc định trên máy này.`;
+    }
+
+    document.getElementById("sapConnName").value = cfg.connection_name || "";
+    document.getElementById("sapClient").value = cfg.client || "";
+    document.getElementById("sapLanguage").value = cfg.language || "EN";
+    document.getElementById("sapDateFormat").value = cfg.date_format || "DD.MM.YYYY";
+    document.getElementById("sapUsername").value = cfg.username || "";
+    document.getElementById("sapPassword").value = "";
+    document.getElementById("sapDefaultPlant").value = cfg.default_plant || "";
+    document.getElementById("sapDefaultSloc").value = cfg.default_sloc || "";
+    document.getElementById("sapAutoLoginCheck").checked = cfg.auto_login !== false;
+    document.getElementById("sapExtraTcodes").value = (cfg.extra_allowed_tcodes || ["ZMM07"]).join(", ");
+
+    document.getElementById("sapPwdStatusText").innerHTML = cfg.has_password
+      ? "Mật khẩu: <strong class='text-ok'>Đã mã hóa & lưu an toàn trên máy (DPAPI)</strong>"
+      : "Mật khẩu: <strong>Chưa lưu</strong>";
+
+    const chipsBox = document.getElementById("sapDiscoveredChips");
+    const conns = cfg.discovered_connections || [];
+    if (conns.length > 0) {
+      chipsBox.innerHTML =
+        `<span class="muted-text">Tìm thấy trên máy (bấm để chọn):</span>` +
+        conns
+          .map(
+            (c) =>
+              `<button type="button" class="followup-chip" onclick="document.getElementById('sapConnName').value='${escapeHtml(c.name)}'">${escapeHtml(c.name)} ${c.system_id ? "(" + escapeHtml(c.system_id) + ")" : ""}</button>`
+          )
+          .join("");
+    } else {
+      chipsBox.innerHTML = `<span class="muted-text">Gợi ý: mở SAP Logon để xem chính xác tên dòng kết nối rồi điền vào ô trên.</span>`;
+    }
+
+    const allowed = cfg.allowed_tcodes || {};
+    const listBox = document.getElementById("sapAllowedTcodesList");
+    listBox.innerHTML = Object.entries(allowed)
+      .map(
+        ([tc, desc]) => `
+        <div class="file-item tcode-item">
+          <div class="file-main"><div><strong>${escapeHtml(tc)}</strong> <span class="tcode-desc">— ${escapeHtml(desc)}</span></div></div>
+          <button class="btn btn-ghost btn-sm" onclick="document.getElementById('sapInspectInput').value='${escapeHtml(tc)}'">Chọn</button>
+        </div>`
+      )
+      .join("");
+  } catch (err) {
+    console.error("Lỗi nạp cấu hình SAP:", err);
+  }
+}
+
+async function saveSapSettings() {
+  const msgEl = document.getElementById("sapStatusMsg");
+  setStatus(msgEl, "info", "Đang mã hóa thông tin và lưu cấu hình SAP...");
+
+  const payload = {
+    auto_login: document.getElementById("sapAutoLoginCheck").checked,
+    connection_name: document.getElementById("sapConnName").value.trim(),
+    client: document.getElementById("sapClient").value.trim(),
+    language: document.getElementById("sapLanguage").value.trim() || "EN",
+    date_format: document.getElementById("sapDateFormat").value,
+    username: document.getElementById("sapUsername").value.trim(),
+    default_plant: document.getElementById("sapDefaultPlant").value.trim(),
+    default_sloc: document.getElementById("sapDefaultSloc").value.trim(),
+    extra_allowed_tcodes: document.getElementById("sapExtraTcodes").value.trim(),
+  };
+  const pwd = document.getElementById("sapPassword").value;
+  if (pwd.trim()) {
+    payload.password = pwd.trim();
+  }
+
+  try {
+    const res = await fetch("/api/sap/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Lỗi lưu cấu hình SAP");
+
+    setStatus(msgEl, "ok", "✓ " + data.message);
+    await loadSapSettings();
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
+
+async function testSapConnectionNow() {
+  await saveSapSettings();
+  const msgEl = document.getElementById("sapStatusMsg");
+  setStatus(msgEl, "info", "Đang kết nối / mở SAP Logon và kiểm tra phiên đăng nhập...");
+
+  try {
+    const res = await fetch("/api/sap/test", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Kết nối thất bại");
+    setStatus(msgEl, "ok", "✓ " + data.message);
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
+
+async function inspectSapTcodeFromUi() {
+  const tc = document.getElementById("sapInspectInput").value.trim();
+  const box = document.getElementById("sapInspectResult");
+  if (!tc) return;
+
+  box.innerHTML = `<div class="loading-line"><div class="typing-dots"><span></span><span></span><span></span></div><span>Đang mở màn hình <strong>${escapeHtml(tc.toUpperCase())}</strong> trên SAP GUI...</span></div>`;
+  try {
+    const res = await fetch("/api/sap/inspect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tcode: tc }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Không đọc được màn hình T-Code");
+
+    const rows = (data.fields || [])
+      .map(
+        (f) =>
+          `<tr><td><code>${escapeHtml(f.name)}</code></td><td>${escapeHtml(f.label)}</td><td>${escapeHtml(f.current_value)}</td></tr>`
+      )
+      .join("");
+    box.innerHTML = `
+      <div class="sheet-meta-bar"><strong>${escapeHtml(data.screen_title)}</strong> · ${data.fields_count} ô nhập</div>
+      <table class="data-table">
+        <thead><tr><th>Tên trường SAP</th><th>Nhãn hiển thị</th><th>Giá trị mặc định</th></tr></thead>
+        <tbody>${rows || "<tr><td colspan='3'>Không có ô nhập liệu nào</td></tr>"}</tbody>
+      </table>
+    `;
+  } catch (err) {
+    box.innerHTML = `<p class="status-feedback is-err">${escapeHtml(err.message)}</p>`;
+  }
+}
+
+function askAiRunTcode() {
+  const tc = document.getElementById("sapInspectInput").value.trim().toUpperCase() || "ZMM07";
+  switchView("chat");
+  sendPrompt(`Vào SAP kiểm tra màn hình và chạy mã lệnh ${tc} để lấy dữ liệu kho mới nhất cho tôi.`);
+}
+
+// ==================== CẤU HÌNH AI ====================
+
+function openSettingsModal() {
+  const msg = document.getElementById("settingsStatusMsg");
+  msg.textContent = "";
+  msg.className = "status-feedback";
+  document.getElementById("settingsModal").style.display = "flex";
+  toggleSidebar(false);
+}
+
+function closeSettingsModal() {
+  document.getElementById("settingsModal").style.display = "none";
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    const m = document.getElementById("settingsModal");
+    if (m && m.style.display !== "none") closeSettingsModal();
+  }
+});
+
+function toggleApiKeyVisibility() {
+  const inp = document.getElementById("apiKeyInput");
+  inp.type = inp.type === "password" ? "text" : "password";
+}
+
+async function handleQuickModelChange(newModel) {
+  await fetch("/api/settings", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model: newModel }),
+  });
+  document.getElementById("settingsModelSelect").value = newModel;
+  const badgeText = document.querySelector("#aiModeBadge.status-ok .status-text");
+  if (badgeText) badgeText.textContent = `Đang hoạt động · ${modelDisplayName(newModel)}`;
+}
+
+async function saveAiSettings() {
+  const keyInput = document.getElementById("apiKeyInput");
+  const model = document.getElementById("settingsModelSelect").value;
+  const msgEl = document.getElementById("settingsStatusMsg");
+
+  const payload = { model };
+  if (keyInput.value.trim()) {
+    payload.api_key = keyInput.value.trim();
+  }
+
+  try {
+    const res = await fetch("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Lỗi lưu cấu hình");
+
+    keyInput.value = "";
+    setStatus(msgEl, "ok", "✓ Đã lưu cấu hình AI thành công!");
+    await loadDashboard();
+    setTimeout(closeSettingsModal, 700);
+  } catch (err) {
+    setStatus(msgEl, "err", err.message);
+  }
+}
