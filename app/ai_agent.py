@@ -994,10 +994,13 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         "la", "va", "cac", "nhung", "mot", "duoc", "chua", "roi", "nhe", "nha", "a", "oi", "ban", "em", "anh", "hay", "giup minh",
     )
 
+    _KW_STOPWORDS_RE = re.compile(
+        r"(?<![\w])(?:" + "|".join(re.escape(w) for w in sorted(_KW_STOPWORDS, key=len, reverse=True)) + r")(?![\w])"
+    )
+
     def _clean_keyword(self, norm: str) -> str:
         s = re.sub(r"[^\w\s\-./]", " ", norm)
-        for w in sorted(self._KW_STOPWORDS, key=len, reverse=True):
-            s = re.sub(rf"(?<![\w]){re.escape(w)}(?![\w])", " ", s)
+        s = self._KW_STOPWORDS_RE.sub(" ", s)
         return re.sub(r"\s+", " ", s).strip()
 
     @staticmethod
@@ -1092,7 +1095,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
                         f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n[Tổng hợp Nhập/Xuất]:\n{self._dump_compact(res)}\n\n[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
                         [tr],
                     )
-        if any(k in norm for k in ("tong cong", "tinh tong", "thong ke theo", "nhom theo", "top ", "so sanh", "tong so luong", "tong sl", "tong khoi luong", "bao nhieu lan", "trung binh")):
+        if any(k in norm for k in ("tinh tong", "thong ke theo", "nhom theo", "top ", "so sanh", "tong so luong", "tong sl", "tong khoi luong", "bao nhieu lan", "trung binh")) or re.search(r"\btong cong\b(?!\s+no)", norm):
             return "", []
 
         blocks: list[str] = []
@@ -1176,7 +1179,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             # Trích tên nhân viên nếu người dùng hỏi tăng ca của 1 cá nhân cụ thể
             norm_ot_clean = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b", " ", norm)
             norm_ot_clean = re.sub(
-                r"\b(tang ca|lam them gio|overtime|ly do|noi dung|ngay|hom nay|hom qua|thang\s*\d{1,2}|thang nay|thang truoc|nam|20\d{2}|co|nhung|ai|la|gi|va|bao nhieu|gio|cua|cho|minh|toi|xem|hoi|kiem tra|tra cuu|lich su|danh sach|cac|nguoi|phong kho|kho)\b",
+                r"\b(tang ca|lam them gio|overtime|ly do|noi dung|ngay|hom nay|hom qua|thang\s*\d{1,2}|thang nay|thang truoc|nam|20\d{2}|co|nhung|ai|la|gi|nao|hom|khi|may|tong|tat ca|va|bao nhieu|gio|cua|cho|minh|toi|xem|hoi|kiem tra|tra cuu|lich su|danh sach|cac|nguoi|phong kho|kho)\b",
                 " ",
                 norm_ot_clean,
             )
@@ -1223,9 +1226,20 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             else:
                 where_a.append("loai_cap_phat != ''")
             if kw_alloc:
+                alloc_color_syns = {
+                    "trang": ("trang", "whi", "tr-td"),
+                    "cam": ("cam", "ora"),
+                    "vang": ("vang", "yel"),
+                    "xanh": ("xanh", "blu", "grn"),
+                    "do": ("do", "red"),
+                }
                 for tok_a in kw_alloc.split()[:4]:
-                    tok_safe = tok_a.replace("'", "''")
-                    where_a.append(f"_search_norm LIKE '%{tok_safe}%'")
+                    if tok_a in alloc_color_syns:
+                        or_c = " OR ".join(f"_search_norm LIKE '%{s}%'" for s in alloc_color_syns[tok_a])
+                        where_a.append(f"({or_c})")
+                    else:
+                        tok_safe = tok_a.replace("'", "''")
+                        where_a.append(f"_search_norm LIKE '%{tok_safe}%'")
             if m_dmy_a:
                 dd_a, mm_a = int(m_dmy_a.group(1)), int(m_dmy_a.group(2))
                 yy_a = int(m_dmy_a.group(3)) if m_dmy_a.group(3) else dt.date.today().year
