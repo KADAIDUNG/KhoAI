@@ -1209,7 +1209,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         matched_allocs = [lbl for k_a, lbl in alloc_map.items() if k_a in norm]
         if matched_allocs or "reason for movement" in norm:
             kw_alloc = re.sub(
-                r"\b(giao dich|phieu|xuat|nhap|kho|vtp|mb51|cap moi|cap doi|cap tham nien|reason for movement|cua|cac|nhung|co|bao nhieu|luot|thong ke|danh sach|tra cuu|kiem tra|cho|toi|minh|xem|tong|so luong|di|nhe|nha|thang\s*\d{1,2}|nam|20\d{2})\b",
+                r"\b(giao dich|phieu|xuat|nhap|kho|vtp|mb51|cap moi|cap doi|cap tham nien|reason for movement|vat tu|hang hoa|hang|trong|cua|cac|nhung|co|bao nhieu|luot|thong ke|danh sach|tra cuu|kiem tra|liet ke|chi tiet|tat ca|toan bo|cho|toi|minh|xem|tong|so luong|duoc|da|nao|gi|la|va|di|nhe|nha|thang\s*\d{1,2}|thang nay|thang truoc|tuan nay|hom nay|hom qua|ngay|nam|20\d{2})\b",
                 " ",
                 norm,
             )

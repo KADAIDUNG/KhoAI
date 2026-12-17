@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.3.3",
+  "version": "1.3.4",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Va loi summarize_by_date tra cuu nhap/xuat theo ngay (17/12...) doc truc tiep tu View v_giao_dich tren ca 3 kho (Kho Thep, Kho Khi Dau VLH, Kho VTP)."
+  "notes": "Sua bo loc tu dung cho cau hoi Cap doi / Cap moi / Cap tham nien theo thang (VD: 'cac vat tu cap doi trong thang 12' tra du 284 luot)."
 }
