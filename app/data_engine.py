@@ -2667,14 +2667,18 @@ class WarehouseDataEngine:
         finally:
             conn.close()
     def summarize_by_date(self, date_iso: str, keyword: str = "") -> dict[str, Any]:
-        """Tổng hợp CHÍNH XÁC toàn bộ giao dịch NHẬP / XUẤT trong 1 ngày (YYYY-MM-DD) trên tất cả các kho."""
+        """Tổng hợp CHÍNH XÁC toàn bộ giao dịch NHẬP / XUẤT trong 1 ngày (YYYY-MM-DD) trên tất cả các kho qua View v_giao_dich."""
         conn = self._connect(readonly=True)
         try:
-            if not self._has_table(conn, "gs_tonghop_giaodich_nhapxuat"):
-                return {"date": date_iso, "by_kho": [], "total_rows": 0}
+            views = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')").fetchall()}
+            if "v_giao_dich" not in views:
+                self.ensure_semantic_views()
+                views = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table','view')").fetchall()}
+            if "v_giao_dich" not in views:
+                return {"ngay": date_iso, "theo_kho": [], "tong_so_dong": 0}
 
-            clauses = ["(posting_date LIKE ? OR document_date LIKE ?)"]
-            params: list[Any] = [f"{date_iso}%", f"{date_iso}%"]
+            clauses = ["is_main = 1", "ngay LIKE ?"]
+            params: list[Any] = [f"{date_iso}%"]
             if keyword.strip():
                 for tok in tokenize_vn(keyword):
                     clauses.append("_search_norm LIKE ?")
@@ -2683,11 +2687,8 @@ class WarehouseDataEngine:
             where_sql = " AND ".join(clauses)
             rows = conn.execute(
                 f"""
-                SELECT nguon_file, nguon_sheet, material, material_description,
-                       document_header_text, project_name, don_vi_nhan,
-                       COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT)) AS qty_raw,
-                       COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS unit_raw
-                FROM "gs_tonghop_giaodich_nhapxuat"
+                SELECT kho, sheet, ma_vt, ten_vt, dien_giai, du_an, so_luong, dvt
+                FROM v_giao_dich
                 WHERE {where_sql}
                 """,
                 params,
@@ -2698,14 +2699,11 @@ class WarehouseDataEngine:
             if not rows and keyword.strip():
                 rows = conn.execute(
                     """
-                    SELECT nguon_file, nguon_sheet, material, material_description,
-                           document_header_text, project_name, don_vi_nhan,
-                           COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT)) AS qty_raw,
-                           COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS unit_raw
-                    FROM "gs_tonghop_giaodich_nhapxuat"
-                    WHERE posting_date LIKE ? OR document_date LIKE ?
+                    SELECT kho, sheet, ma_vt, ten_vt, dien_giai, du_an, so_luong, dvt
+                    FROM v_giao_dich
+                    WHERE is_main = 1 AND ngay LIKE ?
                     """,
-                    [f"{date_iso}%", f"{date_iso}%"],
+                    [f"{date_iso}%"],
                 ).fetchall()
                 if rows:
                     fallback_all_day = True
@@ -2714,20 +2712,13 @@ class WarehouseDataEngine:
             by_mat: dict[tuple[str, str, str], dict[str, Any]] = {}
             for r in rows:
                 try:
-                    q = float(str(r["qty_raw"]).replace(",", ""))
+                    q = float(r["so_luong"] or 0)
                 except (TypeError, ValueError):
                     continue
-                raw_kho = str(r["nguon_file"] or "")
-                low_k = raw_kho.lower()
-                if "thép" in low_k or "thep" in low_k:
-                    disp_kho = "Kho Thép"
-                elif "cẩm ly" in low_k or "cam ly" in low_k:
-                    disp_kho = "Kho Khí Dầu VLH"
-                elif "lương" in low_k or "luong" in low_k or "vtp" in low_k:
-                    disp_kho = "Kho VTP"
-                else:
-                    disp_kho = raw_kho
-                key = (disp_kho, str(r["nguon_sheet"] or ""))
+                if q == 0:
+                    continue
+                disp_kho = str(r["kho"] or "")
+                key = (disp_kho, str(r["sheet"] or ""))
                 bucket = by_kho.setdefault(key, {
                     "kho": key[0],
                     "sheet": key[1],
@@ -2737,9 +2728,11 @@ class WarehouseDataEngine:
                     "tong_xuat_theo_dvt": {},
                     "theo_vat_tu": [],
                 })
-                unit = str(r["unit_raw"] or "").strip() or "đvt"
-                ma_vt = str(r["material"] or "").strip()
-                ten_vt = str(r["material_description"] or "").strip()
+                unit = str(r["dvt"] or "").strip() or "đvt"
+                ma_vt = str(r["ma_vt"] or "").strip()
+                if ma_vt.endswith(".0") and ma_vt[:-2].isdigit():
+                    ma_vt = ma_vt[:-2]
+                ten_vt = str(r["ten_vt"] or "").strip()
                 mkey = (key[0], key[1], f"{ma_vt}|{ten_vt}|{unit}")
                 mrec = by_mat.get(mkey)
                 if mrec is None:
@@ -2756,7 +2749,7 @@ class WarehouseDataEngine:
                     by_mat[mkey] = mrec
                     bucket["theo_vat_tu"].append(mrec)
 
-                target = str(r["project_name"] or r["don_vi_nhan"] or "").strip()
+                target = str(r["du_an"] or "").strip()
                 if target and target not in mrec["du_an_noi_nhan"] and len(mrec["du_an_noi_nhan"]) < 5:
                     mrec["du_an_noi_nhan"].append(target)
 

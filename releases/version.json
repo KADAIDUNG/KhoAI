@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.3.2",
+  "version": "1.3.3",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Chuan hoa Reason for Movement Kho VTP (1=Cap moi, 2=Cap doi, 3=Cap tham nien) + bo loc tra cuu tuc thi, bo tab NHAP CONG chi lay BC CONG NHAN."
+  "notes": "Va loi summarize_by_date tra cuu nhap/xuat theo ngay (17/12...) doc truc tiep tu View v_giao_dich tren ca 3 kho (Kho Thep, Kho Khi Dau VLH, Kho VTP)."
 }
