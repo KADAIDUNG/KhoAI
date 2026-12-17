@@ -1364,8 +1364,8 @@ class WarehouseDataEngine:
                         CAST(movement_type AS TEXT) AS movement_type, CAST(storage_location AS TEXT) AS sloc,
                         CAST(reason_for_movement AS TEXT) AS reason_for_movement,
                         CASE
-                            WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('1', '1.0') THEN 'Cấp đổi'
-                            WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('2', '2.0') THEN 'Cấp mới'
+                            WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('1', '1.0') THEN 'Cấp mới'
+                            WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('2', '2.0') THEN 'Cấp đổi'
                             WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('3', '3.0') THEN 'Cấp thâm niên'
                             ELSE ''
                         END AS loai_cap_phat,
