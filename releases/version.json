@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.4.0",
+  "version": "1.4.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Ban QA sieu cung sau Stress-Test 1.000.000 cau hoi: chuan hoa ngay M/D/YYYY Kho Thep, xoa sach .0 tren 65.000+ ma so, sua loi dinh tuyen tong cong no / tang ca theo nguoi, mo rong dong nghia mau non (WHI/ORA/YEL/BLU) & tang toc bo loc tu khoa gap 50 lan."
+  "notes": "Ban QA sau Stress-Test 5.000.000 cau hoi: ho tro ngay dau cham (4.12, 17.12), thang viet tat (t12, T8/2026), viet tat nx / OT va tra cuu SDT / lien he nhan su kho."
 }

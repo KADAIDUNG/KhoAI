@@ -1029,10 +1029,14 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         if "thang truoc" in norm:
             pm = today.replace(day=1) - dt.timedelta(days=1)
             return month_range(pm.year, pm.month)
-        m = re.search(r"thang\s*(\d{1,2})(?:\s*(?:/|nam)\s*(20\d{2}))?", norm)
+        m = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", norm)
         if m and 1 <= int(m.group(1)) <= 12:
             mm = int(m.group(1))
-            yy = int(m.group(2)) if m.group(2) else (today.year if mm <= today.month else today.year - 1)
+            if m.group(2):
+                yy_raw = int(m.group(2))
+                yy = 2000 + yy_raw if yy_raw < 100 else yy_raw
+            else:
+                yy = today.year if mm <= today.month else today.year - 1
             return month_range(yy, mm)
         if "tuan nay" in norm:
             return (today - dt.timedelta(days=today.weekday())).isoformat(), today.isoformat()
@@ -1103,7 +1107,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         is_tx_intent = any(
             k in norm
             for k in ("xuat kho", "nhap kho", "nhap xuat", "xuat nhap", "da xuat", "da nhap", "giao dich", "lich su", "mb51", "z93", "cap phat", "chuyen du an", "phieu xuat", "phieu nhap")
-        )
+        ) or bool(re.search(r"\bnx\b", norm))
 
         # 0. Tra cứu Hình ảnh & Chứng từ PDF (Google Drive links)
         if any(k in norm for k in ("hinh anh", "link anh", "file anh", "pdf", "chung tu anh", "anh du an")):
@@ -1135,7 +1139,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         if any(k in norm for k in ("cong no", "vo khi", "no vo", "ferroline")) and any(
             k in norm for k in ("khi", "vo", "argon", "co2", "c02", "oxy", "gas", "nito", "ferroline", "cong no")
         ):
-            m_mo_gd = re.search(r"thang\s*(\d{1,2})", norm)
+            m_mo_gd = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})\b", norm)
             m_yr_gd = re.search(r"\b(202[4-9])\b", norm)
             gd_month = int(m_mo_gd.group(1)) if m_mo_gd and 1 <= int(m_mo_gd.group(1)) <= 12 else None
             gd_year = int(m_yr_gd.group(1)) if m_yr_gd else (dt.date.today().year if gd_month else None)
@@ -1151,14 +1155,18 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
                 blocks.append(f"[Dữ liệu Công nợ Vỏ Khí Nhà máy Vũng Tàu (số dương = đang nợ vỏ NCC, số âm = đã trả dư vỏ trong tháng; dòng TỔNG = lũy kế hiện tại)]:\n{self._dump_compact(res_gd, max_list=40)}")
 
         # 3. Lịch sử Tăng ca (Google Sheets lịch sử tăng ca + bảng chấm công tăng ca LAN) -> trích xuất tức thì < 5ms
-        if any(k in norm for k in ("tang ca", "lam them gio", "overtime")):
-            m_dmy_ot = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?\b", norm)
+        if any(k in norm for k in ("tang ca", "lam them gio", "overtime")) or re.search(r"\bot\b", norm):
+            m_dmy_ot = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
             ot_date_iso = ""
             ot_month: int | None = None
             ot_year: int | None = None
             if m_dmy_ot:
                 dd_o, mm_o = int(m_dmy_ot.group(1)), int(m_dmy_ot.group(2))
-                yy_o = int(m_dmy_ot.group(3)) if m_dmy_ot.group(3) else dt.date.today().year
+                if m_dmy_ot.group(3):
+                    yy_r = int(m_dmy_ot.group(3))
+                    yy_o = 2000 + yy_r if yy_r < 100 else yy_r
+                else:
+                    yy_o = dt.date.today().year
                 if 1 <= mm_o <= 12 and 1 <= dd_o <= 31:
                     ot_date_iso = f"{yy_o:04d}-{mm_o:02d}-{dd_o:02d}"
             elif "hom qua" in norm:
@@ -1166,10 +1174,14 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             elif "hom nay" in norm:
                 ot_date_iso = dt.date.today().isoformat()
             else:
-                m_mo = re.search(r"thang\s*(\d{1,2})(?:\s*(?:/|nam)\s*(20\d{2}))?", norm)
+                m_mo = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", norm)
                 if m_mo and 1 <= int(m_mo.group(1)) <= 12:
                     ot_month = int(m_mo.group(1))
-                    ot_year = int(m_mo.group(2)) if m_mo.group(2) else dt.date.today().year
+                    if m_mo.group(2):
+                        yy_r = int(m_mo.group(2))
+                        ot_year = 2000 + yy_r if yy_r < 100 else yy_r
+                    else:
+                        ot_year = dt.date.today().year
                 elif "thang nay" in norm:
                     ot_month, ot_year = dt.date.today().month, dt.date.today().year
                 elif "thang truoc" in norm:
@@ -1177,9 +1189,9 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
                     ot_month, ot_year = pm.month, pm.year
 
             # Trích tên nhân viên nếu người dùng hỏi tăng ca của 1 cá nhân cụ thể
-            norm_ot_clean = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b", " ", norm)
+            norm_ot_clean = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\b", " ", norm)
             norm_ot_clean = re.sub(
-                r"\b(tang ca|lam them gio|overtime|ly do|noi dung|ngay|hom nay|hom qua|thang\s*\d{1,2}|thang nay|thang truoc|nam|20\d{2}|co|nhung|ai|la|gi|nao|hom|khi|may|tong|tat ca|va|bao nhieu|gio|cua|cho|minh|toi|xem|hoi|kiem tra|tra cuu|lich su|danh sach|cac|nguoi|phong kho|kho)\b",
+                r"\b(tang ca|lam them gio|overtime|ot|di|ly do|noi dung|ngay|hom nay|hom qua|thang\s*\d{1,2}|t\d{1,2}|thang nay|thang truoc|nam|20\d{2}|co|nhung|ai|la|gi|nao|hom|khi|may|tong|tat ca|va|bao nhieu|gio|cua|cho|minh|toi|xem|hoi|kiem tra|tra cuu|lich su|danh sach|cac|nguoi|phong kho|kho)\b",
                 " ",
                 norm_ot_clean,
             )
@@ -1194,9 +1206,9 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
                 blocks.append(f"[Dữ liệu Lịch sử Tăng ca (liệt kê ĐẦY ĐỦ từng người, khung giờ, số giờ & nội dung/lý do tăng ca)]:\n{self._dump_compact(res_ot, max_list=40)}")
 
         # 3b. Hồ sơ nhân sự Phòng Kho
-        is_timesheet_calc = any(k in norm for k in ("tang ca", "cham cong", "bang cong", "nghi phep", "ca dem", "ngoai troi", "van tay", "handkey"))
+        is_timesheet_calc = any(k in norm for k in ("tang ca", "cham cong", "bang cong", "nghi phep", "ca dem", "ngoai troi", "van tay", "handkey")) or bool(re.search(r"\bot\b", norm))
         if not is_timesheet_calc and any(
-            k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach")
+            k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach", "so dien thoai", "sdt", "dien thoai", "lien he")
         ):
             status_f = "Đang làm việc" if ("dang lam" in norm or "hien tai" in norm or "hien co" in norm) else ""
             res, brief = self._execute_tool("search_staff", {"status": status_f})
@@ -1211,10 +1223,10 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         }
         matched_allocs = [lbl for k_a, lbl in alloc_map.items() if k_a in norm]
         if matched_allocs or "reason for movement" in norm:
-            m_dmy_a = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](202\d))?\b", norm)
-            norm_no_date_a = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]202\d)?\b", " ", norm)
+            m_dmy_a = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](202\d|\d{2}))?\b", norm)
+            norm_no_date_a = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:202\d|\d{2}))?\b", " ", norm)
             kw_alloc = re.sub(
-                r"\b(giao dich|phieu|xuat|nhap|kho|vtp|mb51|cap moi|cap doi|cap tham nien|reason for movement|vat tu|hang hoa|hang|trong|cua|cac|nhung|co|bao nhieu|luot|thong ke|danh sach|tra cuu|kiem tra|liet ke|chi tiet|tat ca|toan bo|cho|toi|minh|xem|gium|giup|tong|so luong|duoc|da|nao|gi|la|va|di|nhe|nha|thang\s*\d{1,2}|thang nay|thang truoc|tuan nay|hom nay|hom qua|ngay|nam|20\d{2})\b",
+                r"\b(giao dich|phieu|xuat|nhap|kho|vtp|mb51|cap moi|cap doi|cap tham nien|reason for movement|vat tu|hang hoa|hang|trong|cua|cac|nhung|co|bao nhieu|luot|thong ke|danh sach|tra cuu|kiem tra|liet ke|chi tiet|tat ca|toan bo|cho|toi|minh|xem|gium|giup|tong|so luong|duoc|da|nao|gi|la|va|di|nhe|nha|thang\s*\d{1,2}|t\d{1,2}(?:[/-](?:20\d{2}|\d{2}))?|thang nay|thang truoc|tuan nay|hom nay|hom qua|ngay|nam|20\d{2})\b",
                 " ",
                 norm_no_date_a,
             )
@@ -1242,7 +1254,11 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
                         where_a.append(f"_search_norm LIKE '%{tok_safe}%'")
             if m_dmy_a:
                 dd_a, mm_a = int(m_dmy_a.group(1)), int(m_dmy_a.group(2))
-                yy_a = int(m_dmy_a.group(3)) if m_dmy_a.group(3) else dt.date.today().year
+                if m_dmy_a.group(3):
+                    yy_r = int(m_dmy_a.group(3))
+                    yy_a = 2000 + yy_r if yy_r < 100 else yy_r
+                else:
+                    yy_a = dt.date.today().year
                 if 1 <= mm_a <= 12 and 1 <= dd_a <= 31:
                     where_a.append(f"ngay LIKE '{yy_a:04d}-{mm_a:02d}-{dd_a:02d}%'")
             elif "hom qua" in norm:
@@ -1250,9 +1266,9 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             elif "hom nay" in norm:
                 where_a.append(f"ngay LIKE '{dt.date.today().isoformat()}%'")
             else:
-                m_mo_a = re.search(r"thang\s*(\d{1,2})", norm)
+                m_mo_a = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})\b", norm)
                 m_yr_a = re.search(r"\b(202\d)\b", norm)
-                if m_mo_a:
+                if m_mo_a and 1 <= int(m_mo_a.group(1)) <= 12:
                     mm_a = int(m_mo_a.group(1))
                     yy_a = int(m_yr_a.group(1)) if m_yr_a else dt.date.today().year
                     where_a.append(f"ngay LIKE '{yy_a:04d}-{mm_a:02d}%'")
@@ -1283,12 +1299,16 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
 
         # 4. Vật tư & Tồn kho thực tế / ZMM07 / Kệ kho / Thép tận dụng (hoặc lịch sử nhập/xuất nếu hỏi giao dịch)
         mat_code_match = re.search(r"\b(1[01235]\d{6}|2[123]\d{6})\b", norm)
-        # Chuẩn hóa ngày dạng DD/MM, DD/MM/YYYY, "hôm nay", "hôm qua" -> YYYY-MM-DD
-        m_dmy = re.search(r"\b(\d{1,2})[/-](\d{1,2})(?:[/-](20\d{2}))?\b", norm)
+        # Chuẩn hóa ngày dạng DD/MM, DD.MM, DD/MM/YYYY, DD/MM/YY, "hôm nay", "hôm qua" -> YYYY-MM-DD
+        m_dmy = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
         iso_date_hint = ""
         if m_dmy:
             dd, mm = int(m_dmy.group(1)), int(m_dmy.group(2))
-            yy = int(m_dmy.group(3)) if m_dmy.group(3) else dt.date.today().year
+            if m_dmy.group(3):
+                yy_r = int(m_dmy.group(3))
+                yy = 2000 + yy_r if yy_r < 100 else yy_r
+            else:
+                yy = dt.date.today().year
             if 1 <= mm <= 12 and 1 <= dd <= 31:
                 iso_date_hint = f"{yy:04d}-{mm:02d}-{dd:02d}"
         elif "hom qua" in norm:
