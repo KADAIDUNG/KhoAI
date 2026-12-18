@@ -1654,7 +1654,7 @@ class WarehouseDataEngine:
                                 vt.{cl_col} AS cac_luot_quet,
                                 '{vt_tbl}' AS nguon_bang
                             FROM "{vt_tbl}" vt
-                            LEFT JOIN "lan_nhan_su_phong_kho" ns
+                            INNER JOIN "lan_nhan_su_phong_kho" ns
                               ON {_cid(f'vt.{ma_col}')} = {_cid('ns.ma_nv')}
                             WHERE vt.{ma_col} IS NOT NULL
                             """
@@ -3282,21 +3282,55 @@ class WarehouseDataEngine:
                     'SELECT COUNT(*) FROM "lan_nhan_su_phong_kho" WHERE _search_norm LIKE "%dang lam viec%"'
                 ).fetchone()[0]
 
-                clauses: list[str] = []
-                params: list[Any] = []
-                for raw_filter in (keyword, shift, zone, status):
-                    if raw_filter.strip():
-                        for tok in tokenize_vn(raw_filter):
-                            clauses.append("_search_norm LIKE ?")
-                            params.append(f"%{tok}%")
-                where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-                rows = [
+                all_rows = [
                     dict(r)
                     for r in conn.execute(
-                        f'SELECT {sel_cols} FROM "lan_nhan_su_phong_kho" {where_sql} LIMIT 60',
-                        params,
+                        f'SELECT {sel_cols}, "_search_norm" FROM "lan_nhan_su_phong_kho" LIMIT 200'
                     ).fetchall()
                 ]
+
+                def _wb_match_all(text_norm: str, toks: list[str]) -> bool:
+                    return all(bool(re.search(rf"(?<![a-z0-9]){re.escape(tk)}(?![a-z0-9])", text_norm)) for tk in toks)
+
+                def _matches_staff_row(row_d: dict[str, Any]) -> bool:
+                    s_norm = str(row_d.get("_search_norm") or "")
+                    if status.strip():
+                        st_toks = tokenize_vn(status)
+                        st_field = strip_accents(str(row_d.get("tinh_trang") or row_d.get("trang_thai") or s_norm))
+                        if not _wb_match_all(st_field, st_toks):
+                            return False
+                    for extra_f in (shift, zone):
+                        if extra_f.strip():
+                            if not _wb_match_all(s_norm, tokenize_vn(extra_f)):
+                                return False
+                    if keyword.strip():
+                        kw_norm = strip_accents(keyword).strip()
+                        nhom_norm = strip_accents(str(row_d.get("nhom_lao_dong") or ""))
+                        if kw_norm in {"van phong", "khoi van phong", "vp"}:
+                            return "van phong" in nhom_norm
+                        if kw_norm in {"cong nhan", "khoi cong nhan", "cn"}:
+                            return "cong nhan" in nhom_norm
+                        kw_toks = tokenize_vn(kw_norm)
+                        if not kw_toks:
+                            return True
+                        # Khớp từng trường riêng lẻ theo ranh giới từ (\b) để tránh nhầm 'Anh' trong 'vận hành'/'thành' hoặc ghép chéo cột
+                        field_candidates = [
+                            strip_accents(str(row_d.get("ho_ten") or "")),
+                            strip_accents(str(row_d.get("ma_nv") or "")),
+                            nhom_norm,
+                            strip_accents(str(row_d.get("chuc_danh") or "")),
+                            strip_accents(str(row_d.get("vi_tri_cong_viec") or "")),
+                            strip_accents(str(row_d.get("so_dien_thoai") or "")),
+                        ]
+                        if not any(_wb_match_all(fc, kw_toks) for fc in field_candidates if fc):
+                            return False
+                    return True
+
+                rows = [
+                    {k: v for k, v in r.items() if k != "_search_norm"}
+                    for r in all_rows
+                    if _matches_staff_row(r)
+                ][:60]
                 return {
                     "source_sheet": f"lan_nhan_su_phong_kho ({meta_row['source_file'] if meta_row else 'LAN 172.18.100.60'})",
                     "total_hr_records": total_all,
@@ -3496,7 +3530,7 @@ class WarehouseDataEngine:
                 "error": "Chỉ cho phép câu lệnh truy vấn đọc dữ liệu (SELECT hoặc WITH).",
             }
         forbidden = re.search(
-            r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|PRAGMA|REPLACE)\b",
+            r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|ATTACH|DETACH|PRAGMA|REPLACE\s+INTO|OR\s+REPLACE)\b",
             cleaned,
             flags=re.IGNORECASE,
         )
@@ -3745,6 +3779,60 @@ class WarehouseDataEngine:
                             "matched_count": len(rows),
                             "rows": rows,
                         })
+                # Dạng 3: Truy vấn tăng ca theo THÁNG trên bảng ma trận Văn phòng LAN (VD: lan_vp_t12_tang_ca)
+                elif month and "bang_cong" not in tname:
+                    yy_m = year or dt.date.today().year
+                    month_col_prefix = f"ngay_{yy_m:04d}_{month:02d}_"
+                    m_tbl_mo = re.search(r"_t(\d{1,2})_", tname)
+                    if m_tbl_mo:
+                        matches_month_tbl = int(m_tbl_mo.group(1)) == month
+                    else:
+                        matches_month_tbl = any(c.startswith(month_col_prefix) for c in col_names)
+                    if not matches_month_tbl:
+                        continue
+                    name_col = next((c for c in col_names if "ho_ten" in c or "ten" in c), "")
+                    msnv_col = next((c for c in col_names if "ma_so" in c or "msnv" in c), "")
+                    sel_cols = [
+                        c for c in (msnv_col, name_col, "chuc_danh_in_hoa", "tc_ngay_thuong", "cn_le", "tong_tang_ca")
+                        if c and c in col_names
+                    ]
+                    if not sel_cols:
+                        continue
+                    sel_sql = ", ".join(f'"{c}"' for c in sel_cols)
+                    where_parts = []
+                    params = []
+                    if name_col:
+                        where_parts.append(f'"{name_col}" IS NOT NULL AND TRIM(CAST("{name_col}" AS TEXT)) != ""')
+                    if staff_norm:
+                        where_parts.append('"_search_norm" LIKE ?')
+                        params.append(f"%{staff_norm}%")
+                    elif "tong_tang_ca" in col_names:
+                        where_parts.append('CAST("tong_tang_ca" AS REAL) > 0')
+                    where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+                    rows = [
+                        dict(r)
+                        for r in conn.execute(
+                            f'SELECT {sel_sql} FROM "{tname}" {where_sql} LIMIT ?',
+                            params + [limit],
+                        ).fetchall()
+                    ]
+                    # Nếu tháng đó khối VP chưa có ai > 0 giờ, vẫn trả về danh sách tổng hợp VP để báo cáo đầy đủ
+                    if not rows and not staff_norm and name_col:
+                        rows = [
+                            dict(r)
+                            for r in conn.execute(
+                                f'SELECT {sel_sql} FROM "{tname}" WHERE "{name_col}" IS NOT NULL AND TRIM(CAST("{name_col}" AS TEXT)) != "" LIMIT ?',
+                                [limit],
+                            ).fetchall()
+                        ]
+                    if rows:
+                        total_records += len(rows)
+                        sources_matched.append({
+                            "table": tname,
+                            "sheet": t["sheet_name"],
+                            "matched_count": len(rows),
+                            "rows": rows,
+                        })
             return {
                 "date_iso": date_iso,
                 "staff_keyword": staff_keyword,
@@ -3774,9 +3862,9 @@ class WarehouseDataEngine:
             where_parts: list[str] = []
             params: list[Any] = []
             if gas_keyword.strip():
-                g_norm = strip_accents(gas_keyword).strip()
-                # Chuẩn hóa CO2 / C02
-                if g_norm in {"co2", "c02"}:
+                g_norm = re.sub(r"\bc02\b", "co2", strip_accents(gas_keyword).strip())
+                # Chuẩn hóa CO2 / C02 (kể cả trong cụm như 'C02 PN' -> 'CO2 PN')
+                if g_norm == "co2":
                     where_parts.append("(vn_norm(loai_khi) LIKE '%co2%' OR vn_norm(loai_khi) LIKE '%c02%')")
                 else:
                     where_parts.append("vn_norm(loai_khi) LIKE ?")

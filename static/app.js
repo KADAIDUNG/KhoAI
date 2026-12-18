@@ -754,7 +754,8 @@ function escapeHtml(str) {
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
 }
 
 function decorateWarehouseStatus(cellHtml) {
@@ -775,7 +776,7 @@ function formatInline(text) {
   let s = escapeHtml(text);
   const tokens = [];
   const stash = (html) => {
-    const token = `@@TK_${tokens.length}@@`;
+    const token = `\uE000TK_${tokens.length}\uE001`;
     tokens.push(html);
     return token;
   };
@@ -796,7 +797,7 @@ function formatInline(text) {
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\w)/g, "$1<em>$2</em>");
   tokens.forEach((html, idx) => {
-    s = s.replace(`@@TK_${idx}@@`, html);
+    s = s.replace(`\uE000TK_${idx}\uE001`, html);
   });
   return s;
 }

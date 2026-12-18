@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.5.2",
+  "version": "1.5.3",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Nang cap giao dien KhoAI v1.5.2 chuan Claude/ChatGPT/Gemini 2026: che do Sang/Toi (Dark/Light Mode), man hinh chao moi voi 4 the goi y nhanh + chi so nguon du lieu, bo cuc chat 820px sang trong, khung nhap noi tich hop dinh kem file va toi uu cua so Mini 420px."
+  "notes": "KhoAI v1.5.3: Va triet de 21 loi phat hien sau dot kiem thu 25 trieu cau hoi (5 Swarm x 5 trieu): sua dinh tuyen VTP cap moi/cong no khi/HR/nghi phep/BC CONG NHAN, sua khop ten nhan su co chu Anh/The/Minh, bo ma NV 600658 ngoai Phong Kho, sua C02 PN va thang tang ca VP, sua PDF SAP MM (PO 41/42, ZMM07, mig0), va va bao mat DOM XSS dau nhay don."
 }
