@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.4.3",
+  "version": "1.4.4",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Tu dong day link Google Sheet moi tu giao dien app len tab AI_NguonData (2 chieu tu dong qua Apps Script doPost) de moi may trong phong kho tu nhan ngay."
+  "notes": "Tu dong chep file Excel/CSV tai len app vao thu muc chung LAN (04-KHO\\KhoAI\\DATA_BO_SUNG) de moi may tu dong doc; link Google Sheet tu day len tab AI_NguonData."
 }

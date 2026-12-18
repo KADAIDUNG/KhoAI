@@ -109,7 +109,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="1.4.3",
+    version="1.4.4",
     lifespan=lifespan,
 )
 
@@ -287,6 +287,15 @@ async def learn_upload_file_endpoint(
     if ext in {".xlsx", ".csv"}:
         target = EXCEL_DIR / safe_name
         target.write_bytes(content)
+        shared_saved = False
+        try:
+            lan_shared_dir = Path(r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\DATA_BO_SUNG")
+            if lan_shared_dir.parent.exists():
+                lan_shared_dir.mkdir(parents=True, exist_ok=True)
+                (lan_shared_dir / safe_name).write_bytes(content)
+                shared_saved = True
+        except Exception:
+            pass
         data_engine.reload_all_files()
         matched_tables = [t["table_name"] for t in data_engine.get_catalog() if t["source_file"] == safe_name]
         analysis = await asyncio.to_thread(
@@ -295,9 +304,11 @@ async def learn_upload_file_endpoint(
             matched_tables,
             note,
         )
+        shared_note = " & đã chép lên thư mục chung LAN (DATA_BO_SUNG) cho mọi máy cùng nhận!" if shared_saved else ""
         return {
-            "message": f"Đã lưu trữ & AI tự học xong file '{safe_name}' ({len(matched_tables)} bảng)!",
+            "message": f"Đã lưu trữ & AI tự học xong file '{safe_name}' ({len(matched_tables)} bảng){shared_note}",
             "filename": safe_name,
+            "shared_to_lan": shared_saved,
             "analysis": analysis,
         }
 
@@ -451,11 +462,22 @@ async def upload_excel_file(
     target = EXCEL_DIR / safe_name
     content = await file.read()
     target.write_bytes(content)
+    shared_saved = False
+    try:
+        lan_shared_dir = Path(r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\DATA_BO_SUNG")
+        if lan_shared_dir.parent.exists():
+            lan_shared_dir.mkdir(parents=True, exist_ok=True)
+            (lan_shared_dir / safe_name).write_bytes(content)
+            shared_saved = True
+    except Exception:
+        pass
 
     reload_result = data_engine.reload_all_files()
+    shared_note = " & đã đưa lên thư mục chung LAN (DATA_BO_SUNG) cho cả phòng!" if shared_saved else ""
     return {
-        "message": f"Đã nạp thành công file '{safe_name}' vào hệ thống kho.",
+        "message": f"Đã nạp thành công file '{safe_name}' vào hệ thống kho{shared_note}",
         "filename": safe_name,
+        "shared_to_lan": shared_saved,
         "reload": reload_result,
     }
 
