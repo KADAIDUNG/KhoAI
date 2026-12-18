@@ -656,6 +656,30 @@ class WarehouseAIAgent:
         self.session_interactions.pop(session_id, None)
         self.session_history_text.pop(session_id, None)
 
+    def clear_session(self, session_id: str) -> None:
+        """Xóa hoàn toàn phiên trò chuyện khỏi bộ nhớ RAM (gọi khi người dùng xóa lịch sử)."""
+        self.reset_session(session_id)
+
+    def hydrate_session(self, session_id: str, messages: list[dict[str, Any]]) -> None:
+        """Nạp lại lịch sử hội thoại đã lưu từ chat_history.db vào bộ nhớ RAM nếu phiên chưa có sẵn, giúp nối tiếp hội thoại mượt mà sau khi khởi động lại."""
+        if not session_id or not messages:
+            return
+        if self.session_history_text.get(session_id):
+            return
+        hydrated: list[dict[str, str]] = []
+        for m in messages[-16:]:
+            if not isinstance(m, dict):
+                continue
+            raw_text = m.get("content") if m.get("content") is not None else m.get("text", "")
+            text = str(raw_text or "").strip()
+            if not text:
+                continue
+            raw_role = str(m.get("role") or "").strip().lower()
+            role = "user" if raw_role == "user" else "assistant"
+            hydrated.append({"role": role, "text": text[:2500]})
+        if hydrated:
+            self.session_history_text[session_id] = hydrated[-16:]
+
     _CORE_TABLE_PREFIXES = (
         "gs_thep_",
         "gs_camly_",

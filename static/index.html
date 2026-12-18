@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KhoAI — Trợ Lý AI Bộ Phận Kho</title>
   <link rel="icon" href="/static/mascot_logo.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218d" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218e" />
 </head>
 <body>
   <script>
@@ -70,6 +70,7 @@
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
       <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+      <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></symbol>
     </defs>
   </svg>
 
@@ -112,6 +113,21 @@
         </button>
       </nav>
 
+      <!-- Lịch sử trò chuyện bền vững -->
+      <div id="sidebarHistorySection" class="history-section">
+        <div class="history-header">
+          <span class="nav-section-title">Lịch sử trò chuyện</span>
+          <button type="button" class="history-new-btn" onclick="resetConversation()" title="Bắt đầu cuộc trò chuyện mới">+ Mới</button>
+        </div>
+        <div class="history-search-wrap">
+          <svg class="i"><use href="#i-search"/></svg>
+          <input type="text" id="historySearchInput" class="history-search-input" placeholder="Tìm lịch sử..." oninput="debounceLoadChatHistory(this.value)" />
+        </div>
+        <div id="chatHistoryList" class="history-list">
+          <div class="history-empty">Chưa có cuộc trò chuyện nào</div>
+        </div>
+      </div>
+
       <!-- Tổng quan kho (gọn) -->
       <div class="stats-block">
         <div class="nav-section-title">Tổng quan kho</div>
@@ -144,6 +160,12 @@
           <svg class="i"><use href="#i-settings"/></svg><span>Cấu hình Gemini AI</span>
         </button>
         <div class="sync-meta"><svg class="i"><use href="#i-clock"/></svg><span id="lastSyncText">Đồng bộ lúc: --</span></div>
+        <div class="version-row">
+          <span id="appVersionLabel" class="version-label">v1.6.1</span>
+          <button type="button" id="checkUpdateBtn" class="version-check-btn" onclick="checkSystemUpdate(true)" title="Kiểm tra phiên bản KhoAI mới nhất">
+            <svg class="i"><use href="#i-refresh"/></svg><span>Kiểm tra cập nhật</span>
+          </button>
+        </div>
       </div>
     </aside>
 
@@ -155,6 +177,9 @@
         <span class="mini-name">KhoAI</span>
         <span id="miniStatusDot" class="mini-dot" title="Trạng thái AI"></span>
         <div class="mini-actions">
+          <button id="miniHistoryBtn" class="icon-btn" onclick="toggleMiniHistoryDrawer()" title="Lịch sử trò chuyện" aria-label="Lịch sử trò chuyện">
+            <svg class="i"><use href="#i-history"/></svg>
+          </button>
           <button id="miniThemeToggleBtn" class="icon-btn theme-toggle-btn" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển chế độ Sáng / Tối">
             <svg class="i icon-moon"><use href="#i-moon"/></svg>
             <svg class="i icon-sun"><use href="#i-sun"/></svg>
@@ -167,6 +192,25 @@
           </button>
         </div>
       </header>
+
+      <!-- Drawer Lịch sử cho chế độ Mini 420px -->
+      <div id="miniHistoryBackdrop" class="mini-history-backdrop" onclick="toggleMiniHistoryDrawer(false)"></div>
+      <aside id="miniHistoryDrawer" class="mini-history-drawer" aria-label="Lịch sử trò chuyện">
+        <div class="mini-drawer-head">
+          <strong>Lịch sử trò chuyện</strong>
+          <div class="mini-drawer-actions">
+            <button type="button" class="history-new-btn" onclick="resetConversation()">+ Chat mới</button>
+            <button type="button" class="icon-btn" onclick="toggleMiniHistoryDrawer(false)" aria-label="Đóng lịch sử"><svg class="i"><use href="#i-x"/></svg></button>
+          </div>
+        </div>
+        <div class="history-search-wrap">
+          <svg class="i"><use href="#i-search"/></svg>
+          <input type="text" id="miniHistorySearchInput" class="history-search-input" placeholder="Tìm lịch sử..." oninput="debounceLoadChatHistory(this.value)" />
+        </div>
+        <div id="miniHistoryList" class="history-list">
+          <div class="history-empty">Chưa có cuộc trò chuyện nào</div>
+        </div>
+      </aside>
 
       <header class="topbar">
         <div class="topbar-left">
@@ -198,6 +242,19 @@
           </button>
         </div>
       </header>
+
+      <!-- BANNER THÔNG BÁO CẬP NHẬT TỰ ĐỘNG -->
+      <div id="updateNotifyBanner" class="update-banner" style="display:none;" role="status" aria-live="polite">
+        <div class="update-banner-inner">
+          <span id="updateBannerText" class="update-banner-text">✨ Có bản mới — Cập nhật ngay</span>
+          <div class="update-banner-actions">
+            <button type="button" id="applyUpdateBtn" class="update-apply-btn" onclick="applySystemUpdate()">Cập nhật ngay</button>
+            <button type="button" id="dismissUpdateBtn" class="update-dismiss-btn" onclick="dismissUpdateBanner()" title="Ẩn thông báo" aria-label="Ẩn thông báo">
+              <svg class="i"><use href="#i-x"/></svg>
+            </button>
+          </div>
+        </div>
+      </div>
 
       <!-- VIEW: CHAT -->
       <section id="view-chat" class="view-panel active">
@@ -633,6 +690,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261218d"></script>
+  <script src="/static/app.js?v=20261218e"></script>
 </body>
 </html>

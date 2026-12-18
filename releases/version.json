@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.6.0",
+  "version": "1.6.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v1.6.0: Them tinh nang Ho tro Phien lam viec truc tiep (Live Workspace Context) — tu nhan dien cua so Excel (doc ten file, sheet va vung o dang chon), Google Sheets (tu khop bang du lieu), SAP GUI, PDF/Word dang mo, kem thanh trang thai bat/tat ngay tren khung chat va KhoAI Mini."
+  "notes": "KhoAI v1.6.1: Them Lich su tro chuyen vinh vien (luu SQLite, tim kiem, mo lai & hoi noi tiep giu nguyen ngu canh tren ca Sidebar lan KhoAI Mini) va Thong bao co ban cap nhat tu dong ngay tren giao dien (tu kiem tra LAN/GitHub moi 15 phut + cap nhat 1 cham)."
 }

@@ -1,11 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
@@ -13,7 +20,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.ai_agent import WarehouseAIAgent
-from app.config import BASE_DIR, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, update_settings
+from app.chat_history import ChatHistoryStore
+from app.config import APP_VERSION, BASE_DIR, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, update_settings
 from app.data_engine import WarehouseDataEngine
 from app.doc_reader import SUPPORTED_DOC_EXTS
 from app.lan_publisher import get_host_lan_ip, publish_lan_server_info
@@ -30,6 +38,7 @@ sop_engine = SopKnowledgeEngine()
 sap_connector = SapGuiConnector()
 memory_engine = WarehouseMemoryEngine()
 workspace_tracker = WorkspaceContextTracker()
+chat_history = ChatHistoryStore()
 ai_agent = WarehouseAIAgent(
     data_engine=data_engine,
     sop_engine=sop_engine,
@@ -115,7 +124,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="1.6.0",
+    version="1.6.1",
     lifespan=lifespan,
 )
 
@@ -140,6 +149,10 @@ class ChatRequest(BaseModel):
 
 class ResetSessionRequest(BaseModel):
     session_id: str = "default"
+
+
+class RenameSessionRequest(BaseModel):
+    title: str
 
 
 class GoogleSheetSyncRequest(BaseModel):
@@ -413,23 +426,50 @@ async def get_workspace_context_endpoint() -> dict[str, Any]:
     )
 
 
+def _hydrate_session_if_needed(session_id: str) -> None:
+    """Nạp lại ngữ cảnh hội thoại đã lưu từ SQLite vào bộ nhớ RAM của AI Agent nếu người dùng mở lại phiên cũ."""
+    try:
+        saved = chat_history.get_session(session_id)
+        if saved and saved.get("messages") and hasattr(ai_agent, "hydrate_session"):
+            ai_agent.hydrate_session(session_id, saved["messages"])
+    except Exception:
+        pass
+
+
 @app.post("/api/chat")
 async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
     msg = req.message.strip()
     if not msg:
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
+    sid = req.session_id.strip() or "default"
+    _hydrate_session_if_needed(sid)
     ws_ctx = (
         await asyncio.to_thread(workspace_tracker.get_context, data_engine, sop_engine, True)
         if req.use_workspace_context
         else None
     )
-    return await asyncio.to_thread(
+    res = await asyncio.to_thread(
         ai_agent.chat,
         message=msg,
-        session_id=req.session_id.strip() or "default",
+        session_id=sid,
         model_override=req.model,
         workspace_context=ws_ctx,
     )
+    try:
+        chat_history.append_turn(
+            session_id=sid,
+            user_text=msg,
+            assistant_text=str(res.get("answer") or ""),
+            meta={
+                "model": res.get("model"),
+                "mode": res.get("mode"),
+                "traces": res.get("traces") or [],
+                "elapsed_ms": res.get("elapsed_ms"),
+            },
+        )
+    except Exception:
+        pass
+    return res
 
 
 @app.post("/api/chat/stream")
@@ -438,6 +478,7 @@ async def chat_stream_endpoint(req: ChatRequest):
     if not msg:
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
     sid = req.session_id.strip() or "default"
+    _hydrate_session_if_needed(sid)
     ws_ctx = (
         await asyncio.to_thread(workspace_tracker.get_context, data_engine, sop_engine, True)
         if req.use_workspace_context
@@ -451,9 +492,168 @@ async def chat_stream_endpoint(req: ChatRequest):
             model_override=req.model,
             workspace_context=ws_ctx,
         ):
+            if isinstance(evt, dict) and evt.get("type") == "done":
+                try:
+                    chat_history.append_turn(
+                        session_id=sid,
+                        user_text=msg,
+                        assistant_text=str(evt.get("answer") or ""),
+                        meta={
+                            "model": evt.get("model"),
+                            "mode": evt.get("mode"),
+                            "traces": evt.get("traces") or [],
+                            "elapsed_ms": evt.get("elapsed_ms"),
+                        },
+                    )
+                except Exception:
+                    pass
             yield json.dumps(evt, ensure_ascii=False, default=str) + "\n"
 
     return StreamingResponse(event_gen(), media_type="application/x-ndjson")
+
+
+@app.get("/api/history/sessions")
+def list_history_sessions(
+    q: str = Query(default=""),
+    limit: int = Query(default=60, ge=1, le=200),
+) -> dict[str, Any]:
+    return {"sessions": chat_history.list_sessions(query=q, limit=limit)}
+
+
+@app.get("/api/history/sessions/{session_id}")
+def get_history_session(session_id: str) -> dict[str, Any]:
+    sess = chat_history.get_session(session_id)
+    if sess is None:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy phiên hội thoại '{session_id}'.")
+    return sess
+
+
+@app.patch("/api/history/sessions/{session_id}")
+def rename_history_session(session_id: str, req: RenameSessionRequest) -> dict[str, Any]:
+    title = req.title.strip()
+    if not title:
+        raise HTTPException(status_code=400, detail="Tiêu đề không được để trống.")
+    ok = chat_history.rename_session(session_id, title)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy phiên hội thoại '{session_id}'.")
+    return {"ok": True, "session_id": session_id, "title": title}
+
+
+@app.delete("/api/history/sessions/{session_id}")
+def delete_history_session(session_id: str) -> dict[str, Any]:
+    ok = chat_history.delete_session(session_id)
+    if hasattr(ai_agent, "clear_session"):
+        ai_agent.clear_session(session_id)
+    else:
+        ai_agent.reset_session(session_id)
+    return {"ok": ok, "session_id": session_id}
+
+
+_LAN_RELEASE_DIR = Path(r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\releases")
+_GITHUB_VERSION_URL = "https://raw.githubusercontent.com/KADAIDUNG/KhoAI/main/releases/version.json"
+_GITHUB_ZIP_URL = "https://raw.githubusercontent.com/KADAIDUNG/KhoAI/main/releases/KhoAI_Portable.zip"
+
+
+def _parse_semver(ver: str) -> tuple[int, ...]:
+    nums = [int(x) for x in str(ver or "0").strip().lstrip("vV").split(".") if x.isdigit()]
+    return tuple(nums) if nums else (0,)
+
+
+def _check_latest_version_sync() -> dict[str, Any]:
+    checked_at = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    latest_ver = APP_VERSION
+    notes = ""
+    source = "local"
+
+    # 1. Ưu tiên kiểm tra cực nhanh từ thư mục mạng LAN nội bộ
+    try:
+        lan_ver_file = _LAN_RELEASE_DIR / "version.json"
+        if lan_ver_file.exists():
+            data = json.loads(lan_ver_file.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("version"):
+                latest_ver = str(data["version"]).strip()
+                notes = str(data.get("notes") or "").strip()
+                source = "lan"
+    except Exception:
+        pass
+
+    # 2. Fallback sang GitHub Raw nếu chưa lấy được từ LAN
+    if source == "local":
+        try:
+            r = httpx.get(_GITHUB_VERSION_URL, timeout=4.0, follow_redirects=True)
+            if r.status_code == 200:
+                data = r.json()
+                if isinstance(data, dict) and data.get("version"):
+                    latest_ver = str(data["version"]).strip()
+                    notes = str(data.get("notes") or "").strip()
+                    source = "github"
+        except Exception:
+            pass
+
+    has_update = _parse_semver(latest_ver) > _parse_semver(APP_VERSION)
+    return {
+        "current_version": APP_VERSION,
+        "latest_version": latest_ver,
+        "has_update": has_update,
+        "notes": notes,
+        "source": source,
+        "checked_at": checked_at,
+    }
+
+
+@app.get("/api/system/check-update")
+async def check_system_update_endpoint() -> dict[str, Any]:
+    return await asyncio.to_thread(_check_latest_version_sync)
+
+
+@app.post("/api/system/apply-update")
+async def apply_system_update_endpoint() -> dict[str, Any]:
+    if not getattr(sys, "frozen", False):
+        return {
+            "ok": False,
+            "is_frozen": False,
+            "message": "KhoAI đang chạy từ mã nguồn Python (chế độ phát triển). Vui lòng chạy git pull hoặc dùng bản KhoAI.exe đóng gói để tự động cập nhật.",
+        }
+
+    app_dir = str(BASE_DIR)
+    exe_path = str(Path(sys.executable).resolve())
+    lan_zip = str(_LAN_RELEASE_DIR / "KhoAI_Portable.zip")
+    ps_script = Path(tempfile.gettempdir()) / "khoai_auto_updater.ps1"
+    ps_content = f"""$ErrorActionPreference = 'Stop'
+Start-Sleep -Seconds 2
+$appDir = '{app_dir}'
+$exePath = '{exe_path}'
+$lanZip = '{lan_zip}'
+$ghZip = '{_GITHUB_ZIP_URL}'
+$tmpZip = Join-Path $env:TEMP 'KhoAI_Portable_Update.zip'
+$tmpExt = Join-Path $env:TEMP 'KhoAI_Update_Extract'
+if (Test-Path $lanZip) {{
+    Copy-Item -Path $lanZip -Destination $tmpZip -Force
+}} else {{
+    Invoke-WebRequest -Uri $ghZip -OutFile $tmpZip -UseBasicParsing -TimeoutSec 120
+}}
+if (Test-Path $tmpExt) {{ Remove-Item -Path $tmpExt -Recurse -Force }}
+Expand-Archive -Path $tmpZip -DestinationPath $tmpExt -Force
+$srcRoot = $tmpExt
+if (Test-Path (Join-Path $tmpExt 'KhoAI_Portable')) {{ $srcRoot = Join-Path $tmpExt 'KhoAI_Portable' }}
+Get-ChildItem -Path $srcRoot -Force | Where-Object {{ $_.Name -notin @('data', '.env') }} | ForEach-Object {{
+    Copy-Item -Path $_.FullName -Destination $appDir -Recurse -Force
+}}
+if (Test-Path $exePath) {{ Start-Process -FilePath $exePath -WorkingDirectory $appDir }}
+"""
+    ps_script.write_text(ps_content, encoding="utf-8")
+    creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+    subprocess.Popen(
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-File", str(ps_script)],
+        creationflags=creation_flags,
+        close_fds=True,
+    )
+    threading.Timer(1.2, lambda: os._exit(0)).start()
+    return {
+        "ok": True,
+        "is_frozen": True,
+        "message": "Đang tải bản cập nhật KhoAI mới nhất và tự động khởi động lại...",
+    }
 
 
 @app.post("/api/chat/reset")

@@ -14,6 +14,12 @@ const state = {
   workspaceContextEnabled: true,
   workspaceContext: null,
   wsPollTimer: null,
+  chatSessions: [],
+  historySearchTimer: null,
+  historyQuery: "",
+  updateInfo: null,
+  updateDismissedVersion: "",
+  updateCheckTimer: null,
 };
 
 const MASCOT_SRC = "/static/mascot_logo.png";
@@ -26,6 +32,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initSpeechRecognition();
   initChatFileDrop();
   initWorkspaceContext();
+  loadChatHistory("");
+  initUpdateChecker();
 });
 
 // ==================== TIỆN ÍCH GIAO DIỆN ====================
@@ -202,6 +210,227 @@ function renderWorkspaceContextBar() {
     bar.classList.add("is-idle");
     if (labelEl) labelEl.textContent = "Chưa phát hiện cửa sổ Excel / Sheet";
     textWrap.title = "Mở Excel, Google Sheets, SAP GUI, PDF hoặc Word rồi quay lại KhoAI — AI sẽ tự nhận diện ngữ cảnh";
+  }
+}
+
+// ==================== LỊCH SỬ TRÒ CHUYỆN BỀN VỮNG (SQLITE) ====================
+
+function formatRelativeTime(isoStr) {
+  if (!isoStr) return "";
+  const dt = new Date(isoStr.includes("T") ? isoStr : isoStr.replace(" ", "T"));
+  if (isNaN(dt.getTime())) return String(isoStr).slice(0, 10);
+  const diffSec = Math.max(0, Math.floor((Date.now() - dt.getTime()) / 1000));
+  if (diffSec < 60) return "Vừa xong";
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} phút trước`;
+  if (diffSec < 86400) return `${Math.floor(diffSec / 3600)} giờ trước`;
+  const days = Math.floor(diffSec / 86400);
+  if (days === 1) return "Hôm qua";
+  if (days < 7) return `${days} ngày trước`;
+  const dd = String(dt.getDate()).padStart(2, "0");
+  const mm = String(dt.getMonth() + 1).padStart(2, "0");
+  return `${dd}/${mm}`;
+}
+
+function debounceLoadChatHistory(val) {
+  const q = String(val || "");
+  state.historyQuery = q.trim();
+  const deskInp = document.getElementById("historySearchInput");
+  const miniInp = document.getElementById("miniHistorySearchInput");
+  if (deskInp && deskInp.value !== q) deskInp.value = q;
+  if (miniInp && miniInp.value !== q) miniInp.value = q;
+  clearTimeout(state.historySearchTimer);
+  state.historySearchTimer = setTimeout(() => loadChatHistory(state.historyQuery), 220);
+}
+
+async function loadChatHistory(query = state.historyQuery) {
+  try {
+    const q = String(query || "").trim();
+    const res = await fetch(`/api/history/sessions?q=${encodeURIComponent(q)}&limit=60`);
+    if (!res.ok) return;
+    const data = await res.json();
+    state.chatSessions = Array.isArray(data.sessions) ? data.sessions : [];
+    renderChatHistoryLists();
+  } catch (_) {}
+}
+
+function renderChatHistoryLists() {
+  const targets = [
+    document.getElementById("chatHistoryList"),
+    document.getElementById("miniHistoryList"),
+  ].filter(Boolean);
+  if (!targets.length) return;
+
+  const sessions = state.chatSessions || [];
+  const html = !sessions.length
+    ? `<div class="history-empty">${state.historyQuery ? "Không tìm thấy cuộc trò chuyện nào" : "Chưa có lịch sử trò chuyện"}</div>`
+    : sessions
+        .map((s) => {
+          const sid = escapeHtml(s.session_id || "");
+          const title = escapeHtml(s.title || "Cuộc trò chuyện");
+          const rel = escapeHtml(formatRelativeTime(s.updated_at || s.created_at));
+          const activeCls = s.session_id === state.sessionId ? " active" : "";
+          return `
+            <div class="history-item${activeCls}" onclick="openHistorySession('${sid}')" title="${title}">
+              <div class="history-item-main">
+                <span class="history-item-title">${title}</span>
+                <span class="history-item-meta">${rel}</span>
+              </div>
+              <button type="button" class="history-del-btn" onclick="event.stopPropagation(); deleteHistorySession('${sid}')" title="Xóa cuộc trò chuyện" aria-label="Xóa">
+                ${icon("x")}
+              </button>
+            </div>`;
+        })
+        .join("");
+
+  targets.forEach((box) => {
+    box.innerHTML = html;
+  });
+}
+
+async function openHistorySession(sessionId) {
+  if (!sessionId || state.isSending) return;
+  try {
+    const res = await fetch(`/api/history/sessions/${encodeURIComponent(sessionId)}`);
+    if (!res.ok) {
+      showToast("Không tìm thấy cuộc trò chuyện này.", "warn");
+      return;
+    }
+    const data = await res.json();
+    state.sessionId = data.session_id || sessionId;
+
+    const container = document.getElementById("chatMessages");
+    if (container) {
+      Array.from(container.querySelectorAll(".msg-row")).forEach((el) => el.remove());
+    }
+    const hero = document.getElementById("welcomeHero");
+    if (hero) hero.style.display = "none";
+
+    const msgs = Array.isArray(data.messages) ? data.messages : [];
+    msgs.forEach((m) => {
+      if (m.role === "user") {
+        appendUserMessage(m.content || "");
+      } else {
+        const meta = m.meta || {};
+        appendAssistantMessage(m.content || "", meta.tool_traces || [], [], meta.elapsed_sec);
+      }
+    });
+
+    switchView("chat");
+    toggleMiniHistoryDrawer(false);
+    renderChatHistoryLists();
+    scrollChatToBottom();
+  } catch (err) {
+    showToast(`Lỗi tải lịch sử: ${err.message}`, "err");
+  }
+}
+
+async function deleteHistorySession(sessionId) {
+  if (!sessionId) return;
+  try {
+    const res = await fetch(`/api/history/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" });
+    if (!res.ok) return;
+    if (state.sessionId === sessionId) {
+      await resetConversation();
+    }
+    await loadChatHistory();
+    showToast("Đã xóa cuộc trò chuyện khỏi lịch sử", "info", 2400);
+  } catch (err) {
+    showToast(`Không thể xóa: ${err.message}`, "err");
+  }
+}
+
+function toggleMiniHistoryDrawer(forceOpen) {
+  const drawer = document.getElementById("miniHistoryDrawer");
+  const backdrop = document.getElementById("miniHistoryBackdrop");
+  if (!drawer || !backdrop) return;
+  const open = typeof forceOpen === "boolean" ? forceOpen : !drawer.classList.contains("open");
+  drawer.classList.toggle("open", open);
+  backdrop.classList.toggle("open", open);
+  if (open) {
+    loadChatHistory();
+  }
+}
+
+// ==================== THÔNG BÁO CẬP NHẬT TỰ ĐỘNG TRONG UI ====================
+
+function initUpdateChecker() {
+  checkSystemUpdate(false);
+  if (state.updateCheckTimer) clearInterval(state.updateCheckTimer);
+  state.updateCheckTimer = setInterval(() => checkSystemUpdate(false), 15 * 60 * 1000);
+}
+
+async function checkSystemUpdate(manual = false) {
+  const btn = document.getElementById("checkUpdateBtn");
+  if (manual && btn) btn.classList.add("spinning");
+  try {
+    const res = await fetch("/api/system/check-update");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.updateInfo = data;
+
+    const verLabel = document.getElementById("appVersionLabel");
+    if (verLabel && data.current_version) {
+      verLabel.textContent = `v${data.current_version}`;
+    }
+
+    const banner = document.getElementById("updateNotifyBanner");
+    const textEl = document.getElementById("updateBannerText");
+    if (!banner || !textEl) return;
+
+    if (data.has_update && data.latest_version) {
+      if (manual || state.updateDismissedVersion !== data.latest_version) {
+        textEl.textContent = `✨ Có bản mới v${data.latest_version} — Cập nhật ngay`;
+        banner.title = data.notes ? `Có bản mới v${data.latest_version}: ${data.notes}` : `Bản mới v${data.latest_version}`;
+        banner.style.display = "";
+      }
+      if (manual) {
+        showToast(`Đã phát hiện phiên bản mới v${data.latest_version}!`, "ok");
+      }
+    } else {
+      banner.style.display = "none";
+      if (manual) {
+        showToast(`Bạn đang dùng phiên bản mới nhất (v${data.current_version || "--"})`, "ok", 2800);
+      }
+    }
+  } catch (_) {
+    if (manual) showToast("Không kiểm tra được cập nhật lúc này.", "warn");
+  } finally {
+    if (manual && btn) {
+      setTimeout(() => btn.classList.remove("spinning"), 350);
+    }
+  }
+}
+
+async function applySystemUpdate() {
+  const btn = document.getElementById("applyUpdateBtn");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Đang cập nhật...";
+  }
+  showToast("Đang tải & áp dụng bản cập nhật KhoAI...", "info", 5000);
+  try {
+    const res = await fetch("/api/system/apply-update", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Lỗi cập nhật (HTTP ${res.status})`);
+    showToast(data.message || "Đang khởi động trình cập nhật KhoAI...", "ok", 6000);
+    if (!data.restarting && btn) {
+      btn.disabled = false;
+      btn.textContent = "Cập nhật ngay";
+    }
+  } catch (err) {
+    showToast(`Không thể tự động cập nhật: ${err.message}`, "err", 5000);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Cập nhật ngay";
+    }
+  }
+}
+
+function dismissUpdateBanner() {
+  const banner = document.getElementById("updateNotifyBanner");
+  if (banner) banner.style.display = "none";
+  if (state.updateInfo && state.updateInfo.latest_version) {
+    state.updateDismissedVersion = state.updateInfo.latest_version;
   }
 }
 
@@ -688,6 +917,7 @@ async function sendPrompt(messageText) {
           renderMessageFooter(content, evt.elapsed_sec);
           renderFollowups(content, evt.suggested_followups || []);
           scrollChatToBottom();
+          loadChatHistory();
         }
       }
     }
@@ -883,6 +1113,8 @@ async function resetConversation() {
     updateWelcomeHeroGreeting();
   }
   switchView("chat");
+  toggleMiniHistoryDrawer(false);
+  renderChatHistoryLists();
   const input = document.getElementById("chatInput");
   if (input) input.focus();
 }
