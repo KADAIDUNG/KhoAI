@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KhoAI — Trợ Lý AI Bộ Phận Kho</title>
   <link rel="icon" href="/static/mascot_logo.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218c" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218d" />
 </head>
 <body>
   <script>
@@ -255,6 +255,21 @@
         </div>
 
         <div class="chat-composer-wrap">
+          <div id="workspaceContextBar" class="ws-context-bar is-idle" role="status" aria-live="polite">
+            <div class="ws-context-main" id="wsContextText" title="KhoAI tự nhận diện cửa sổ Excel, Google Sheets, SAP GUI, PDF hoặc Word bạn đang làm việc">
+              <span class="ws-dot" aria-hidden="true"></span>
+              <span class="ws-label">Chưa phát hiện cửa sổ Excel / Sheet</span>
+            </div>
+            <div class="ws-context-actions">
+              <button type="button" id="wsContextRefreshBtn" class="ws-mini-btn" onclick="refreshWorkspaceContext(true)" title="Cập nhật ngay phiên làm việc hiện tại" aria-label="Làm mới phiên làm việc">
+                <svg class="i"><use href="#i-refresh"/></svg>
+              </button>
+              <button type="button" id="wsContextToggleBtn" class="ws-toggle-btn is-on" onclick="toggleWorkspaceContext()" title="Bật / tắt theo dõi phiên làm việc (Excel, Sheets, SAP, PDF, Word)" aria-pressed="true">
+                <svg class="i"><use href="#i-eye"/></svg>
+                <span class="ws-toggle-text">Đang bật</span>
+              </button>
+            </div>
+          </div>
           <form id="chatForm" class="chat-composer" onsubmit="handleChatSubmit(event)">
             <input type="file" id="chatFileInput" accept=".xlsx,.csv,.pdf,.docx,.pptx,.md,.txt,.png,.jpg,.jpeg,.webp" hidden onchange="handleChatFileAttach(event)" />
             <button type="button" id="attachFileBtn" class="icon-btn attach-btn" onclick="document.getElementById('chatFileInput').click()" title="Đính kèm PDF, Word, Excel, PowerPoint hoặc Ảnh để AI tự học" aria-label="Đính kèm tài liệu">
@@ -618,6 +633,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261218c"></script>
+  <script src="/static/app.js?v=20261218d"></script>
 </body>
 </html>

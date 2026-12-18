@@ -905,6 +905,113 @@ svg.i {
   background: var(--composer-fade);
   flex-shrink: 0;
 }
+
+/* Live Workspace Context Pill */
+.ws-context-bar {
+  max-width: 820px;
+  margin: 0 auto 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  font-size: 12.2px;
+  color: var(--text-2);
+  transition: background 0.16s, border-color 0.16s, color 0.16s;
+}
+.ws-context-bar.is-active {
+  background: var(--surface-elevated);
+  border-color: rgba(34, 197, 94, 0.38);
+  color: var(--text);
+  box-shadow: var(--shadow-xs);
+}
+.ws-context-bar.is-off {
+  opacity: 0.72;
+}
+.ws-context-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+  cursor: default;
+}
+.ws-dot {
+  width: 7.5px;
+  height: 7.5px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--muted);
+}
+.ws-context-bar.is-active .ws-dot {
+  background: #22c55e;
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2);
+  animation: wsLivePulse 2.2s ease-in-out infinite;
+}
+.ws-context-bar.is-off .ws-dot {
+  background: transparent;
+  border: 1.5px solid var(--muted);
+}
+@keyframes wsLivePulse {
+  0%, 100% { box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.22); }
+  50% { box-shadow: 0 0 0 5px rgba(34, 197, 94, 0.05); }
+}
+.ws-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.ws-context-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.ws-mini-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: none;
+  background: transparent;
+  color: var(--text-2);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.ws-mini-btn svg.i { width: 13px; height: 13px; }
+.ws-mini-btn:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
+.ws-mini-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.ws-mini-btn.spinning svg.i { animation: wsSpin 0.55s linear infinite; }
+@keyframes wsSpin { to { transform: rotate(360deg); } }
+
+.ws-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.ws-toggle-btn svg.i { width: 12.5px; height: 12.5px; }
+.ws-toggle-btn:hover { border-color: var(--border-strong); color: var(--text); }
+.ws-toggle-btn.is-on {
+  background: var(--accent-soft);
+  border-color: var(--callout-border);
+  color: var(--accent);
+}
 .chat-composer {
   max-width: 820px;
   margin: 0 auto;
@@ -1474,6 +1581,10 @@ body.mini .msg-avatar { width: 24px; height: 24px; }
 body.mini .msg-row.assistant .msg-bubble, body.mini .msg-row.user .msg-bubble { font-size: 14px; }
 body.mini .msg-row.user .msg-bubble { max-width: 86%; padding: 9px 14px; }
 body.mini .chat-composer-wrap { padding: 6px 10px 10px; }
+body.mini .ws-context-bar { margin: 0 0 6px; padding: 4px 6px 4px 10px; font-size: 11.5px; gap: 6px; }
+body.mini .ws-toggle-btn { padding: 0 7px; height: 22px; }
+body.mini .ws-toggle-text { display: none; }
+body.mini .ws-mini-btn { width: 22px; height: 22px; }
 body.mini .chat-composer { border-radius: 18px; padding: 5px 6px 5px 8px; gap: 4px; }
 body.mini .chat-composer textarea { font-size: 14px; max-height: 96px; padding: 6px 2px; min-height: 32px; }
 body.mini .send-btn, body.mini .voice-btn, body.mini .attach-btn { width: 32px; height: 32px; }

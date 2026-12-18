@@ -21,6 +21,7 @@ from app.memory_engine import WarehouseMemoryEngine
 from app.sap_connector import SapGuiConnector, load_sap_config, save_sap_config
 from app.seed_sample_data import ensure_sample_data, generate_sample_excel, generate_sample_sops
 from app.sop_engine import SopKnowledgeEngine
+from app.workspace_context import WorkspaceContextTracker
 
 STATIC_DIR = BASE_DIR / "static"
 
@@ -28,6 +29,7 @@ data_engine = WarehouseDataEngine()
 sop_engine = SopKnowledgeEngine()
 sap_connector = SapGuiConnector()
 memory_engine = WarehouseMemoryEngine()
+workspace_tracker = WorkspaceContextTracker()
 ai_agent = WarehouseAIAgent(
     data_engine=data_engine,
     sop_engine=sop_engine,
@@ -101,9 +103,11 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(asyncio.to_thread(memory_engine.pull_from_google_sheet))
     asyncio.create_task(asyncio.to_thread(memory_engine.push_pending_to_sheet))
     _bg_sync_task = asyncio.create_task(_periodic_google_sheet_sync())
+    workspace_tracker.start()
     try:
         yield
     finally:
+        workspace_tracker.stop()
         if _bg_sync_task:
             _bg_sync_task.cancel()
 
@@ -111,7 +115,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="1.5.3",
+    version="1.6.0",
     lifespan=lifespan,
 )
 
@@ -131,6 +135,7 @@ class ChatRequest(BaseModel):
     message: str
     session_id: str = "default"
     model: str | None = None
+    use_workspace_context: bool = True
 
 
 class ResetSessionRequest(BaseModel):
@@ -398,27 +403,54 @@ def get_dashboard() -> dict[str, Any]:
     }
 
 
+@app.get("/api/workspace/context")
+async def get_workspace_context_endpoint() -> dict[str, Any]:
+    return await asyncio.to_thread(
+        workspace_tracker.get_context,
+        data_engine,
+        sop_engine,
+        True,
+    )
+
+
 @app.post("/api/chat")
-def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
+async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
     msg = req.message.strip()
     if not msg:
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
-    return ai_agent.chat(
+    ws_ctx = (
+        await asyncio.to_thread(workspace_tracker.get_context, data_engine, sop_engine, True)
+        if req.use_workspace_context
+        else None
+    )
+    return await asyncio.to_thread(
+        ai_agent.chat,
         message=msg,
         session_id=req.session_id.strip() or "default",
         model_override=req.model,
+        workspace_context=ws_ctx,
     )
 
 
 @app.post("/api/chat/stream")
-def chat_stream_endpoint(req: ChatRequest):
+async def chat_stream_endpoint(req: ChatRequest):
     msg = req.message.strip()
     if not msg:
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
     sid = req.session_id.strip() or "default"
+    ws_ctx = (
+        await asyncio.to_thread(workspace_tracker.get_context, data_engine, sop_engine, True)
+        if req.use_workspace_context
+        else None
+    )
 
     def event_gen():
-        for evt in ai_agent.chat_stream(message=msg, session_id=sid, model_override=req.model):
+        for evt in ai_agent.chat_stream(
+            message=msg,
+            session_id=sid,
+            model_override=req.model,
+            workspace_context=ws_ctx,
+        ):
             yield json.dumps(evt, ensure_ascii=False, default=str) + "\n"
 
     return StreamingResponse(event_gen(), media_type="application/x-ndjson")

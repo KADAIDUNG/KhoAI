@@ -758,7 +758,9 @@ Ngày hệ thống hiện tại: **{today_str}**.
    - Luôn đọc kỹ lịch sử các lượt chat trước để giải nghĩa chính xác câu hỏi nối tiếp ngắn (*"còn hôm qua?"*, *"so với tháng trước?"*, *"của anh ấy thì sao?"*, *"chi tiết hơn đi"*, *"xuất cho dự án nào?"*, *"giải thích rõ bước 3"*) theo đúng vật tư / nhân sự / dự án / quy trình đang trao đổi, rồi gọi công cụ truy vấn bổ sung nếu cần.
 5. **Xử lý mượt mọi tác vụ phức tạp & đa bước**:
    - So sánh nhiều tháng/dự án/kho; kết hợp hướng dẫn quy trình SAP MM từ PDF với số liệu tồn kho/giao dịch thực tế; soạn báo cáo kho, email, thông báo, đề xuất nhập hàng hoặc SOP chuyên nghiệp; phân tích **mọi Google Sheet mới nạp** (như *Kế Hoạch Làm Việc*, *Theo dõi Grating*, hay bảng người dùng vừa tải lên) và **mọi tài liệu PDF/Word/PowerPoint mới tải lên**.
-6. **100% Trung thực & Tự sửa lỗi SQL thông minh**:
+6. **Hiểu Ngữ cảnh Phiên làm việc trực tiếp (`[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]`)**:
+   - Nếu tin nhắn đính kèm khối `[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]` (file Excel + vùng ô đang bôi đen, Google Sheet đang mở, màn hình SAP GUI, hay file PDF/Word đang xem): hãy **ưu tiên dùng ngay thông tin đó** khi người dùng nhắc tới *"file này"*, *"sheet này"*, *"vùng đang chọn"*, *"mã này"*, *"bảng này"*, *"cột này"*, *"kiểm tra giúp"*, và chủ động đối chiếu chéo với SQLite/SOP nếu cần. Ngược lại, **bỏ qua hoàn toàn** khối ngữ cảnh này nếu người dùng hỏi về một chủ đề kho khác không liên quan!
+7. **100% Trung thực & Tự sửa lỗi SQL thông minh**:
    - Tuyệt đối không bịa số liệu. Nếu `execute_readonly_sql` trả về `returned_rows: 0` kèm `zero_row_diagnostics` (`first_rows`, `last_rows`, hoặc giá trị mẫu distinct), hãy **đọc kỹ dữ liệu mẫu thật** để kiểm tra định dạng chữ/ngày (`Tháng 8 - Năm 2026` vs `Tháng 8`, `C02` vs `CO2`, `2026-12-04T00:00:00` vs `04/12/2026`) và **tự sửa câu SQL chạy lại ngay**!
    - Nếu dữ liệu thực sự chỉ cập nhật đến một mốc ngày nhất định (hoặc chưa có phát sinh), hãy kiểm tra chéo bảng liên quan và **nêu rõ chính xác phạm vi ngày dữ liệu đang có** để người dùng biết ngay.
 
@@ -1860,18 +1862,159 @@ Ngày hệ thống hiện tại: **{today_str}**.
         joined = "\n\n".join(blocks)
         return f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n{joined}\n\n[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}", traces
 
+    _WORKSPACE_CONTEXT_CUES = (
+        "dang mo",
+        "dang chon",
+        "dang boi den",
+        "dang xem",
+        "dang lam viec",
+        "o nay",
+        "vung nay",
+        "bang nay",
+        "sheet nay",
+        "file nay",
+        "tai lieu nay",
+        "cot nay",
+        "dong nay",
+        "hang nay",
+        "man hinh",
+        "trong excel",
+        "tren excel",
+        "tren sheet",
+        "cua so dang mo",
+        "so lieu nay",
+        "du lieu nay",
+        "ma nay",
+        "cac ma nay",
+        "cac dong nay",
+        "kiem tra giup",
+        "check giup",
+        "doi chieu voi kho",
+    )
+
+    _WS_APP_LABELS = {
+        "excel": "Microsoft Excel",
+        "google_sheets": "Google Sheets",
+        "sap_gui": "SAP GUI",
+        "word": "Microsoft Word",
+        "pdf": "Tài liệu PDF",
+        "browser": "Trình duyệt",
+        "other": "Ứng dụng đang mở",
+    }
+
+    @classmethod
+    def _is_workspace_context_query(cls, norm: str) -> bool:
+        """Phát hiện câu hỏi đang nhắc tới file/sheet/vùng ô đang mở hoặc đang chọn trên màn hình."""
+        return any(cue in norm for cue in cls._WORKSPACE_CONTEXT_CUES)
+
+    @classmethod
+    def _format_workspace_context_block(
+        cls,
+        workspace_context: dict[str, Any] | None,
+        compact: bool = False,
+    ) -> str:
+        """Định dạng khối [NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI] gọn, giàu tín hiệu cho LLM."""
+        if not workspace_context or not workspace_context.get("available"):
+            return ""
+        app_type = str(workspace_context.get("app_type") or "other").strip().lower()
+        app_label = cls._WS_APP_LABELS.get(app_type, app_type.upper() or "Ứng dụng")
+        display_label = str(
+            workspace_context.get("display_label")
+            or workspace_context.get("window_title")
+            or ""
+        ).strip()
+        matched_sheet_label = str(workspace_context.get("matched_sheet_label") or "").strip()
+
+        raw_tables = workspace_context.get("matched_tables") or []
+        tables_fmt: list[str] = []
+        for item in raw_tables[:6]:
+            if isinstance(item, dict):
+                tn = str(item.get("table_name") or item.get("name") or "").strip()
+                if tn:
+                    tables_fmt.append(tn)
+            elif item:
+                tables_fmt.append(str(item).strip())
+
+        raw_docs = workspace_context.get("matched_docs") or []
+        docs_fmt: list[str] = []
+        for item in raw_docs[:4]:
+            if isinstance(item, dict):
+                dn = str(item.get("filename") or item.get("title") or "").strip()
+                if dn:
+                    docs_fmt.append(dn)
+            elif item:
+                docs_fmt.append(str(item).strip())
+
+        excel_info = workspace_context.get("excel") if isinstance(workspace_context.get("excel"), dict) else None
+        sel_md = ""
+        excel_line = ""
+        if excel_info:
+            wb = str(excel_info.get("workbook") or "").strip()
+            sh = str(excel_info.get("sheet") or "").strip()
+            addr = str(excel_info.get("address") or "").strip()
+            parts_ex = [p for p in (wb, f"Sheet `{sh}`" if sh else "", f"Vùng chọn `{addr}`" if addr else "") if p]
+            if parts_ex:
+                excel_line = " | ".join(parts_ex)
+            sel_md = str(excel_info.get("selection_markdown") or "").strip()
+
+        if compact:
+            hint_parts = [f"Ứng dụng: {app_label}"]
+            if display_label:
+                hint_parts.append(f"Tệp/Cửa sổ: {display_label}")
+            if matched_sheet_label:
+                hint_parts.append(f"Google Sheet khớp: {matched_sheet_label}")
+            if tables_fmt:
+                hint_parts.append(f"Bảng SQLite liên quan: {', '.join(tables_fmt[:4])}")
+            if docs_fmt:
+                hint_parts.append(f"Tài liệu khớp: {', '.join(docs_fmt[:2])}")
+            lines = [
+                "[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI (chỉ dùng nếu câu hỏi liên quan trực tiếp)]",
+                "- " + " | ".join(hint_parts),
+            ]
+            if excel_line:
+                lines.append(f"- Excel: {excel_line}")
+            if sel_md:
+                trimmed = sel_md[:600] + ("…" if len(sel_md) > 600 else "")
+                lines.append(f"- Ô đang chọn:\n{trimmed}")
+            return "\n".join(lines)
+
+        lines = ["[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]"]
+        lines.append(f"- Ứng dụng đang làm việc: **{app_label}**")
+        if display_label:
+            lines.append(f"- Tệp / Cửa sổ: {display_label}")
+        if matched_sheet_label:
+            lines.append(f"- Google Sheet khớp trong hệ thống: {matched_sheet_label}")
+        if tables_fmt:
+            lines.append(f"- Bảng SQLite tương ứng (ưu tiên truy vấn khi cần): {', '.join(f'`{t}`' for t in tables_fmt)}")
+        if docs_fmt:
+            lines.append(f"- Tài liệu SOP/PDF/Word tương ứng: {', '.join(f'`{d}`' for d in docs_fmt)}")
+        if excel_line:
+            lines.append(f"- Chi tiết Excel đang mở: {excel_line}")
+        if sel_md:
+            trimmed = sel_md[:2800] + ("\n… (đã rút gọn vùng chọn)" if len(sel_md) > 2800 else "")
+            lines.append(f"- Dữ liệu vùng ô đang chọn trong Excel:\n{trimmed}")
+        elif workspace_context.get("summary_text"):
+            lines.append(f"- Tóm tắt ngữ cảnh: {str(workspace_context['summary_text'])[:400]}")
+        return "\n".join(lines)
+
     def chat(
         self,
         message: str,
         session_id: str = "default",
         model_override: str | None = None,
+        workspace_context: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """Thực thi chat đồng bộ (gom kết quả từ luồng chat_stream siêu tốc)."""
         full_text = ""
         traces: list[dict[str, Any]] = []
         done_meta: dict[str, Any] = {}
 
-        for evt in self.chat_stream(message=message, session_id=session_id, model_override=model_override):
+        for evt in self.chat_stream(
+            message=message,
+            session_id=session_id,
+            model_override=model_override,
+            workspace_context=workspace_context,
+        ):
             etype = evt.get("type")
             if etype == "trace":
                 traces.append(evt["trace"])
@@ -2101,6 +2244,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
         message: str,
         session_id: str = "default",
         model_override: str | None = None,
+        workspace_context: dict[str, Any] | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         """Luồng trả lời streaming: dữ liệu SQLite cục bộ (~3ms) + Gemini generate_content stream (~1s chữ đầu tiên)."""
         t_start = time.perf_counter()
@@ -2208,9 +2352,11 @@ Ngày hệ thống hiện tại: **{today_str}**.
 
         # 1) Bộ nhớ đệm: câu hỏi độc lập (đầu phiên) giống hệt đã hỏi trước đó trên cùng phiên bản dữ liệu → trả ngay
         norm_q = re.sub(r"\s+", " ", strip_accents(message)).strip(" ?.!")
+        has_ws_ctx = bool(workspace_context and workspace_context.get("available"))
+        is_ws_query = has_ws_ctx and self._is_workspace_context_query(norm_q)
         cache_key = (f"{model}|{norm_q}", self._data_version())
         is_first_turn = not self.session_history_text.get(session_id)
-        cached = self._answer_cache.get(cache_key) if is_first_turn else None
+        cached = self._answer_cache.get(cache_key) if (is_first_turn and not is_ws_query) else None
         if cached and (time.time() - cached[2]) < 1800:
             for tr in cached[1]:
                 yield {"type": "trace", "trace": tr}
@@ -2230,9 +2376,9 @@ Ngày hệ thống hiện tại: **{today_str}**.
         is_followup = self._is_followup_reference(message, session_id)
         is_complex_analytical = self._is_complex_analytical_query(norm_q)
 
-        # Câu hỏi nối tiếp (coreference) hoặc phân tích/so sánh phức tạp:
+        # Câu hỏi nối tiếp (coreference), phân tích/so sánh phức tạp, hoặc hỏi trực tiếp về phiên làm việc đang mở (Excel/Sheet/SAP/PDF):
         # KHÔNG bẫy vào fast-path 1 công cụ đơn lẻ — trao toàn quyền hội thoại nhiều lượt + đầy đủ công cụ cho Gemini!
-        if is_followup or is_complex_analytical:
+        if is_followup or is_complex_analytical or is_ws_query:
             enriched_input, prefetched_traces = "", []
             collected: list[tuple[str, dict[str, Any]]] = []
         else:
@@ -2246,17 +2392,33 @@ Ngày hệ thống hiện tại: **{today_str}**.
 
         # 2) Luôn để AI diễn đạt tự nhiên như con người từ dữ liệu đã trích xuất sẵn
         # Chỉ tắt công cụ ở câu 1-shot đơn giản (tổng hợp ngày / tổng quan / tổng nhập xuất 1 mã).
-        # Mọi câu phức tạp (phân tích, so sánh, đề xuất, theo dự án, top, định mức, kế hoạch, lệch tồn, câu hỏi nối tiếp) luôn mở công cụ SQL + SOP đầy đủ để AI tự suy luận chuẩn 100%.
+        # Mọi câu phức tạp (phân tích, so sánh, đề xuất, theo dự án, top, định mức, kế hoạch, lệch tồn, câu hỏi nối tiếp, phiên làm việc đang mở) luôn mở công cụ SQL + SOP đầy đủ để AI tự suy luận chuẩn 100%.
         is_exact_oneshot = (
             is_fast_direct
             and is_first_turn
             and not is_followup
             and not is_complex_analytical
+            and not is_ws_query
             and all(tr.get("tool") in ("summarize_transactions", "get_warehouse_overview", "summarize_by_period", "summarize_inventory") or "Tổng hợp nhập/xuất theo ngày" in str(tr.get("label", "")) for tr in prefetched_traces)
             and not any(k in norm_q for k in ("so sanh", "top ", "lech ton", "ke hoach", "sap ve", "he so", "ty le", "dinh muc"))
         )
         needs_tools = not is_exact_oneshot
         user_text = enriched_input if is_fast_direct else message
+        if has_ws_ctx:
+            ws_block = self._format_workspace_context_block(workspace_context, compact=not is_ws_query)
+            if ws_block:
+                user_text = f"{ws_block}\n\n{user_text}"
+            if is_ws_query:
+                ws_label = str(workspace_context.get("display_label") or workspace_context.get("window_title") or "Phiên làm việc")[:80]
+                prefetched_traces.insert(
+                    0,
+                    {
+                        "tool": "workspace_context",
+                        "label": "🖥️ Đọc ngữ cảnh phiên làm việc đang mở",
+                        "arguments": {"app_type": workspace_context.get("app_type", ""), "display_label": ws_label},
+                        "summary": f"⚡ {ws_label}",
+                    },
+                )
         system_instruction = self._build_system_instruction() if needs_tools else self._build_fast_direct_instruction()
 
         # Tự động nạp các kiến thức đã học liên quan từ bộ nhớ / tab AI_TriThuc (< 1ms)
@@ -2298,7 +2460,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
             return "".join(p.text for p in cand.content.parts if p.text and not p.thought).strip()
 
         last_exc: Exception | None = None
-        use_deep = needs_tools or is_complex_analytical or is_followup
+        use_deep = needs_tools or is_complex_analytical or is_followup or is_ws_query
         for active_model in candidate_models:
             all_traces: list[dict[str, Any]] = list(prefetched_traces)
             cfg = types.GenerateContentConfig(
@@ -2390,7 +2552,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
                         continue
 
                 self._remember_turn(session_id, message, accumulated_text)
-                if is_first_turn:
+                if is_first_turn and not is_ws_query:
                     if len(self._answer_cache) > 300:
                         self._answer_cache.clear()
                     self._answer_cache[cache_key] = (accumulated_text, all_traces, time.time())

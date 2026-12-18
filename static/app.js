@@ -11,6 +11,9 @@ const state = {
   isRecording: false,
   sheetSearchTimer: null,
   isMini: false,
+  workspaceContextEnabled: true,
+  workspaceContext: null,
+  wsPollTimer: null,
 };
 
 const MASCOT_SRC = "/static/mascot_logo.png";
@@ -22,6 +25,7 @@ document.addEventListener("DOMContentLoaded", () => {
   loadDashboard();
   initSpeechRecognition();
   initChatFileDrop();
+  initWorkspaceContext();
 });
 
 // ==================== TIỆN ÍCH GIAO DIỆN ====================
@@ -64,6 +68,141 @@ function updateWelcomeHeroGreeting() {
   const h = new Date().getHours();
   const part = h < 12 ? "Chào buổi sáng" : h < 18 ? "Chào buổi chiều" : "Chào buổi tối";
   el.textContent = `${part} — Hôm nay tôi giúp gì cho Phòng Kho?`;
+}
+
+// ==================== LIVE WORKSPACE CONTEXT (EXCEL / SHEETS / SAP / PDF / WORD) ====================
+
+const WS_APP_LABELS = {
+  excel: "Excel",
+  google_sheets: "Google Sheets",
+  sap_gui: "SAP GUI",
+  word: "Word",
+  pdf: "PDF",
+  browser: "Trình duyệt",
+  other: "Cửa sổ",
+};
+
+function initWorkspaceContext() {
+  let enabled = true;
+  try {
+    const saved = localStorage.getItem("khoai_ws_ctx");
+    if (saved === "0" || saved === "false") enabled = false;
+  } catch (_) {}
+  state.workspaceContextEnabled = enabled;
+  renderWorkspaceContextBar();
+
+  if (enabled) {
+    refreshWorkspaceContext(false);
+  }
+
+  if (state.wsPollTimer) clearInterval(state.wsPollTimer);
+  state.wsPollTimer = setInterval(() => {
+    if (state.workspaceContextEnabled && document.visibilityState === "visible") {
+      refreshWorkspaceContext(false);
+    }
+  }, 4000);
+
+  window.addEventListener("focus", () => {
+    if (state.workspaceContextEnabled) refreshWorkspaceContext(false);
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (state.workspaceContextEnabled && document.visibilityState === "visible") {
+      refreshWorkspaceContext(false);
+    }
+  });
+}
+
+function toggleWorkspaceContext() {
+  state.workspaceContextEnabled = !state.workspaceContextEnabled;
+  try {
+    localStorage.setItem("khoai_ws_ctx", state.workspaceContextEnabled ? "1" : "0");
+  } catch (_) {}
+  renderWorkspaceContextBar();
+  if (state.workspaceContextEnabled) {
+    refreshWorkspaceContext(true);
+  }
+}
+
+async function refreshWorkspaceContext(manual = false) {
+  if (!state.workspaceContextEnabled) {
+    renderWorkspaceContextBar();
+    return;
+  }
+  const refBtn = document.getElementById("wsContextRefreshBtn");
+  if (manual && refBtn) refBtn.classList.add("spinning");
+  try {
+    const res = await fetch("/api/workspace/context");
+    if (res.ok) {
+      state.workspaceContext = await res.json();
+    }
+  } catch (_) {
+    // Im lặng khi đang khởi động hoặc ngoại tuyến
+  } finally {
+    if (manual && refBtn) {
+      setTimeout(() => refBtn.classList.remove("spinning"), 350);
+    }
+    renderWorkspaceContextBar();
+  }
+}
+
+function formatWorkspaceDisplayText(ctx) {
+  if (!ctx || !ctx.available) return "";
+  const appName = WS_APP_LABELS[ctx.app_type] || "Ứng dụng";
+  const xl = ctx.excel || {};
+  if (ctx.app_type === "excel" && xl.workbook) {
+    const sheetPart = xl.sheet ? (xl.address ? `${xl.sheet} • ${xl.address}` : xl.sheet) : "";
+    return sheetPart ? `${appName} • ${xl.workbook} (${sheetPart})` : `${appName} • ${xl.workbook}`;
+  }
+  const label = ctx.display_label || ctx.window_title || "";
+  return label ? `${appName} • ${label}` : appName;
+}
+
+function renderWorkspaceContextBar() {
+  const bar = document.getElementById("workspaceContextBar");
+  const textWrap = document.getElementById("wsContextText");
+  const toggleBtn = document.getElementById("wsContextToggleBtn");
+  const refreshBtn = document.getElementById("wsContextRefreshBtn");
+  if (!bar || !textWrap || !toggleBtn) return;
+
+  const labelEl = textWrap.querySelector(".ws-label");
+  const toggleSpan = toggleBtn.querySelector(".ws-toggle-text");
+  const enabled = !!state.workspaceContextEnabled;
+  const ctx = state.workspaceContext;
+
+  toggleBtn.classList.toggle("is-on", enabled);
+  toggleBtn.setAttribute("aria-pressed", enabled ? "true" : "false");
+  if (toggleSpan) toggleSpan.textContent = enabled ? "Đang bật" : "Đã tắt";
+  if (refreshBtn) refreshBtn.disabled = !enabled;
+
+  bar.classList.remove("is-active", "is-idle", "is-off");
+
+  if (!enabled) {
+    bar.classList.add("is-off");
+    if (labelEl) labelEl.textContent = "Theo dõi phiên làm việc: Tắt";
+    textWrap.title = "Bấm để bật chế độ KhoAI tự nhận diện Excel, Google Sheets, SAP GUI, PDF hoặc Word đang mở";
+    return;
+  }
+
+  if (ctx && ctx.available) {
+    bar.classList.add("is-active");
+    const display = formatWorkspaceDisplayText(ctx);
+    if (labelEl) labelEl.textContent = `Đang làm việc: ${display}`;
+    const tipParts = [`Đang làm việc: ${display}`];
+    if (ctx.window_title && ctx.window_title !== ctx.display_label) {
+      tipParts.push(`Cửa sổ: ${ctx.window_title}`);
+    }
+    if (Array.isArray(ctx.matched_tables) && ctx.matched_tables.length) {
+      tipParts.push(`Bảng dữ liệu khớp: ${ctx.matched_tables.slice(0, 3).join(", ")}`);
+    }
+    if (Array.isArray(ctx.matched_docs) && ctx.matched_docs.length) {
+      tipParts.push(`Tài liệu khớp: ${ctx.matched_docs.slice(0, 2).join(", ")}`);
+    }
+    textWrap.title = tipParts.join("\n");
+  } else {
+    bar.classList.add("is-idle");
+    if (labelEl) labelEl.textContent = "Chưa phát hiện cửa sổ Excel / Sheet";
+    textWrap.title = "Mở Excel, Google Sheets, SAP GUI, PDF hoặc Word rồi quay lại KhoAI — AI sẽ tự nhận diện ngữ cảnh";
+  }
 }
 
 /** Hiển thị thông báo trạng thái. kind: info | ok | err | warn */
@@ -466,6 +605,7 @@ async function sendPrompt(messageText) {
         message: messageText,
         session_id: state.sessionId,
         model: model,
+        use_workspace_context: !!state.workspaceContextEnabled,
       }),
     });
 

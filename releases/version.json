@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.5.3",
+  "version": "1.6.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v1.5.3: Va triet de 21 loi phat hien sau dot kiem thu 25 trieu cau hoi (5 Swarm x 5 trieu): sua dinh tuyen VTP cap moi/cong no khi/HR/nghi phep/BC CONG NHAN, sua khop ten nhan su co chu Anh/The/Minh, bo ma NV 600658 ngoai Phong Kho, sua C02 PN va thang tang ca VP, sua PDF SAP MM (PO 41/42, ZMM07, mig0), va va bao mat DOM XSS dau nhay don."
+  "notes": "KhoAI v1.6.0: Them tinh nang Ho tro Phien lam viec truc tiep (Live Workspace Context) — tu nhan dien cua so Excel (doc ten file, sheet va vung o dang chon), Google Sheets (tu khop bang du lieu), SAP GUI, PDF/Word dang mo, kem thanh trang thai bat/tat ngay tren khung chat va KhoAI Mini."
 }
