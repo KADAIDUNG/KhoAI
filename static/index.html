@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KhoAI — Trợ Lý AI Bộ Phận Kho</title>
   <link rel="icon" href="/static/mascot_logo.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218e" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218f" />
 </head>
 <body>
   <script>
@@ -71,6 +71,7 @@
       <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
       <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></symbol>
+      <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
     </defs>
   </svg>
 
@@ -278,6 +279,7 @@
               <span class="hero-pill" id="heroDocsBadge"><svg class="i"><use href="#i-book"/></svg><span>Đang nạp tài liệu SOP...</span></span>
               <span class="hero-pill hero-pill-accent" id="heroModelBadge"><svg class="i"><use href="#i-sparkles"/></svg><span>Gemini AI</span></span>
             </div>
+            <div id="dailyBriefingStrip" class="briefing-strip" style="display:none;"></div>
             <div class="prompt-cards">
               <button type="button" class="prompt-card" onclick="sendPrompt('Phân tích nhanh tình hình tồn kho hiện tại và các vật tư cần lưu ý nhập xuất gần đây')">
                 <span class="p-icon p-icon-indigo"><svg class="i"><use href="#i-package"/></svg></span>
@@ -327,10 +329,30 @@
               </button>
             </div>
           </div>
+          <div id="activeSkillChip" class="active-skill-chip" style="display:none;"></div>
+          <div id="skillPickerPopover" class="skill-popover" style="display:none;" role="dialog" aria-label="Chọn KhoAI Skill">
+            <div class="skill-popover-head">
+              <strong><svg class="i"><use href="#i-zap"/></svg> KhoAI Pro Skills</strong>
+              <button type="button" class="icon-btn" onclick="toggleSkillPicker(false)" aria-label="Đóng"><svg class="i"><use href="#i-x"/></svg></button>
+            </div>
+            <div id="skillPickerList" class="skill-popover-list">
+              <div class="history-empty">Đang tải danh sách Skills...</div>
+            </div>
+            <div class="skill-github-box">
+              <div class="skill-github-title">+ Cài Skill từ GitHub (<code>SKILL.md</code>)</div>
+              <div class="skill-github-row">
+                <input type="text" id="githubSkillUrlInput" class="history-search-input" placeholder="Dán link GitHub SKILL.md..." />
+                <button type="button" id="installGithubSkillBtn" class="btn btn-primary btn-sm" onclick="installGithubSkill()">Cài</button>
+              </div>
+            </div>
+          </div>
           <form id="chatForm" class="chat-composer" onsubmit="handleChatSubmit(event)">
             <input type="file" id="chatFileInput" accept=".xlsx,.csv,.pdf,.docx,.pptx,.md,.txt,.png,.jpg,.jpeg,.webp" hidden onchange="handleChatFileAttach(event)" />
             <button type="button" id="attachFileBtn" class="icon-btn attach-btn" onclick="document.getElementById('chatFileInput').click()" title="Đính kèm PDF, Word, Excel, PowerPoint hoặc Ảnh để AI tự học" aria-label="Đính kèm tài liệu">
               <svg class="i"><use href="#i-paperclip"/></svg>
+            </button>
+            <button type="button" id="skillPickerBtn" class="icon-btn skill-btn" onclick="toggleSkillPicker()" title="Chọn KhoAI Skill chuyên sâu (/baocao, /email, /abc, /sap...)" aria-label="Chọn Skill">
+              <svg class="i"><use href="#i-zap"/></svg>
             </button>
             <textarea
               id="chatInput"
@@ -690,6 +712,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261218e"></script>
+  <script src="/static/app.js?v=20261218f"></script>
 </body>
 </html>

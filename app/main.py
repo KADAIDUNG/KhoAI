@@ -4,6 +4,7 @@ import asyncio
 import datetime as dt
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,7 +16,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -24,11 +25,14 @@ from app.chat_history import ChatHistoryStore
 from app.config import APP_VERSION, BASE_DIR, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, update_settings
 from app.data_engine import WarehouseDataEngine
 from app.doc_reader import SUPPORTED_DOC_EXTS
+from app.export_engine import export_markdown_tables_to_xlsx
 from app.lan_publisher import get_host_lan_ip, publish_lan_server_info
 from app.memory_engine import WarehouseMemoryEngine
 from app.sap_connector import SapGuiConnector, load_sap_config, save_sap_config
 from app.seed_sample_data import ensure_sample_data, generate_sample_excel, generate_sample_sops
+from app.skill_registry import SkillRegistry
 from app.sop_engine import SopKnowledgeEngine
+from app.text_utils import strip_accents
 from app.workspace_context import WorkspaceContextTracker
 
 STATIC_DIR = BASE_DIR / "static"
@@ -39,12 +43,14 @@ sap_connector = SapGuiConnector()
 memory_engine = WarehouseMemoryEngine()
 workspace_tracker = WorkspaceContextTracker()
 chat_history = ChatHistoryStore()
+skill_registry = SkillRegistry()
 ai_agent = WarehouseAIAgent(
     data_engine=data_engine,
     sop_engine=sop_engine,
     sap_connector=sap_connector,
     memory_engine=memory_engine,
 )
+ai_agent.skill_registry = skill_registry
 
 _bg_sync_task: asyncio.Task | None = None
 
@@ -104,6 +110,7 @@ async def lifespan(app: FastAPI):
     data_engine.ingest_google_sheets_cache(force=False)
     memory_engine.sync_from_sheet_rows(data_engine.get_sheet_memory_rows())
     sop_engine.reload()
+    skill_registry.ensure_builtin_skills()
     # Xuất địa chỉ LAN Server & bộ mở nhanh ra 04-KHO\KhoAI + đồng bộ LAN & 5 Google Sheets bất đồng bộ
     asyncio.create_task(asyncio.to_thread(publish_lan_server_info, 8000))
     asyncio.create_task(asyncio.to_thread(ai_agent.warm_up))
@@ -124,7 +131,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="1.6.1",
+    version="2.0.0",
     lifespan=lifespan,
 )
 
@@ -145,6 +152,17 @@ class ChatRequest(BaseModel):
     session_id: str = "default"
     model: str | None = None
     use_workspace_context: bool = True
+    skill_slug: str | None = None
+
+
+class SkillInstallGithubRequest(BaseModel):
+    url: str
+    name: str = ""
+
+
+class ExcelExportRequest(BaseModel):
+    title: str = "Bao_Cao_KhoAI"
+    markdown: str
 
 
 class ResetSessionRequest(BaseModel):
@@ -454,6 +472,7 @@ async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
         session_id=sid,
         model_override=req.model,
         workspace_context=ws_ctx,
+        skill_slug=req.skill_slug,
     )
     try:
         chat_history.append_turn(
@@ -491,6 +510,7 @@ async def chat_stream_endpoint(req: ChatRequest):
             session_id=sid,
             model_override=req.model,
             workspace_context=ws_ctx,
+            skill_slug=req.skill_slug,
         ):
             if isinstance(evt, dict) and evt.get("type") == "done":
                 try:
@@ -654,6 +674,138 @@ if (Test-Path $exePath) {{ Start-Process -FilePath $exePath -WorkingDirectory $a
         "is_frozen": True,
         "message": "Đang tải bản cập nhật KhoAI mới nhất và tự động khởi động lại...",
     }
+
+
+@app.get("/api/skills")
+def list_skills_endpoint() -> dict[str, Any]:
+    return {"skills": skill_registry.list_skills()}
+
+
+@app.post("/api/skills/install-github")
+async def install_github_skill_endpoint(req: SkillInstallGithubRequest) -> dict[str, Any]:
+    url = req.url.strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="Vui lòng dán đường dẫn GitHub SKILL.md hợp lệ.")
+    try:
+        skill = await asyncio.to_thread(skill_registry.install_from_github, url, req.name.strip())
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Không thể cài Skill từ GitHub: {exc}") from exc
+    return {
+        "ok": True,
+        "skill": skill,
+        "message": f"Đã cài đặt Skill '{skill.get('name', '')}' ({skill.get('slash', '')}) thành công!",
+    }
+
+
+@app.delete("/api/skills/{slug}")
+def delete_skill_endpoint(slug: str) -> dict[str, Any]:
+    ok = skill_registry.delete_skill(slug)
+    if not ok:
+        raise HTTPException(status_code=404, detail=f"Không tìm thấy hoặc không thể xóa Skill '{slug}'.")
+    return {"ok": True, "slug": slug}
+
+
+@app.post("/api/export/excel")
+async def export_excel_endpoint(req: ExcelExportRequest) -> Response:
+    if not req.markdown.strip():
+        raise HTTPException(status_code=400, detail="Nội dung báo cáo trống, không có dữ liệu để xuất Excel.")
+    xlsx_bytes = await asyncio.to_thread(export_markdown_tables_to_xlsx, req.markdown, req.title)
+    safe_base = re.sub(r"[^A-Za-z0-9_-]+", "_", strip_accents(req.title or "Bao_Cao_KhoAI")).strip("_")[:60] or "Bao_Cao_KhoAI"
+    return Response(
+        content=xlsx_bytes,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{safe_base}.xlsx"'},
+    )
+
+
+def _compute_daily_briefing_sync() -> dict[str, Any]:
+    latest_tx: dict[str, Any] = {"date": "", "tx_count": 0, "active_warehouses": []}
+    pending_deliveries = 0
+    top_gas_debts: list[dict[str, Any]] = []
+    latest_attendance: dict[str, Any] = {"date": "", "staff_count": 0}
+
+    conn = data_engine._connect(readonly=True)
+    try:
+        try:
+            row_dt = conn.execute(
+                "SELECT MAX(ngay) AS max_d FROM v_giao_dich WHERE is_main = 1 AND ngay IS NOT NULL AND TRIM(ngay) != ''"
+            ).fetchone()
+            max_d = str(row_dt["max_d"] or "").strip() if row_dt else ""
+            if max_d:
+                agg_r = conn.execute(
+                    "SELECT COUNT(*) AS cnt FROM v_giao_dich WHERE is_main = 1 AND ngay = ?",
+                    (max_d,),
+                ).fetchone()
+                wh_rows = conn.execute(
+                    "SELECT DISTINCT kho FROM v_giao_dich WHERE is_main = 1 AND ngay = ? AND kho IS NOT NULL ORDER BY kho",
+                    (max_d,),
+                ).fetchall()
+                latest_tx = {
+                    "date": max_d,
+                    "tx_count": int(agg_r["cnt"]) if agg_r else 0,
+                    "active_warehouses": [str(r["kho"]) for r in wh_rows],
+                }
+        except Exception:
+            pass
+
+        try:
+            pd_r = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM v_ke_hoach_giao_hang WHERE COALESCE(sl_con_lai, 0) > 0"
+            ).fetchone()
+            pending_deliveries = int(pd_r["cnt"]) if pd_r else 0
+        except Exception:
+            pass
+
+        try:
+            gd_rows = conn.execute(
+                """
+                SELECT loai_khi, ROUND(cong_no, 2) AS cong_no
+                FROM v_cong_no_vo_khi
+                WHERE vn_norm(thang_nam) = 'tong' AND COALESCE(cong_no, 0) > 0
+                ORDER BY cong_no DESC
+                LIMIT 3
+                """
+            ).fetchall()
+            top_gas_debts = [
+                {"loai_khi": str(r["loai_khi"]), "cong_no": float(r["cong_no"])}
+                for r in gd_rows
+            ]
+        except Exception:
+            pass
+
+        try:
+            att_d = conn.execute(
+                "SELECT MAX(ngay) AS max_d FROM v_cham_cong_van_tay WHERE ngay IS NOT NULL AND TRIM(ngay) != ''"
+            ).fetchone()
+            max_att = str(att_d["max_d"] or "").strip() if att_d else ""
+            if max_att:
+                att_cnt = conn.execute(
+                    "SELECT COUNT(DISTINCT ma_nv) AS cnt FROM v_cham_cong_van_tay WHERE ngay = ?",
+                    (max_att,),
+                ).fetchone()
+                latest_attendance = {
+                    "date": max_att,
+                    "staff_count": int(att_cnt["cnt"]) if att_cnt else 0,
+                }
+        except Exception:
+            pass
+    finally:
+        conn.close()
+
+    return {
+        "latest_tx_date": latest_tx,
+        "pending_deliveries": pending_deliveries,
+        "top_gas_debts": top_gas_debts,
+        "latest_attendance_date": latest_attendance,
+        "skills_count": len(skill_registry.list_skills()),
+    }
+
+
+@app.get("/api/briefing/daily")
+async def daily_briefing_endpoint() -> dict[str, Any]:
+    return await asyncio.to_thread(_compute_daily_briefing_sync)
 
 
 @app.post("/api/chat/reset")

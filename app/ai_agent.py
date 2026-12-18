@@ -459,11 +459,13 @@ class WarehouseAIAgent:
         sop_engine: SopKnowledgeEngine,
         sap_connector: SapGuiConnector | None = None,
         memory_engine: WarehouseMemoryEngine | None = None,
+        skill_registry: Any | None = None,
     ) -> None:
         self.data_engine = data_engine
         self.sop_engine = sop_engine
         self.sap_connector = sap_connector or SapGuiConnector()
         self.memory_engine = memory_engine or WarehouseMemoryEngine()
+        self.skill_registry = skill_registry
         # Tái sử dụng kết nối HTTP/TLS Keep-Alive tới máy chủ Gemini giúp tiết kiệm ~0.8s bắt tay SSL mỗi câu hỏi
         self._cached_client: genai.Client | None = None
         self._cached_api_key: str = ""
@@ -784,7 +786,13 @@ Ngày hệ thống hiện tại: **{today_str}**.
    - So sánh nhiều tháng/dự án/kho; kết hợp hướng dẫn quy trình SAP MM từ PDF với số liệu tồn kho/giao dịch thực tế; soạn báo cáo kho, email, thông báo, đề xuất nhập hàng hoặc SOP chuyên nghiệp; phân tích **mọi Google Sheet mới nạp** (như *Kế Hoạch Làm Việc*, *Theo dõi Grating*, hay bảng người dùng vừa tải lên) và **mọi tài liệu PDF/Word/PowerPoint mới tải lên**.
 6. **Hiểu Ngữ cảnh Phiên làm việc trực tiếp (`[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]`)**:
    - Nếu tin nhắn đính kèm khối `[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]` (file Excel + vùng ô đang bôi đen, Google Sheet đang mở, màn hình SAP GUI, hay file PDF/Word đang xem): hãy **ưu tiên dùng ngay thông tin đó** khi người dùng nhắc tới *"file này"*, *"sheet này"*, *"vùng đang chọn"*, *"mã này"*, *"bảng này"*, *"cột này"*, *"kiểm tra giúp"*, và chủ động đối chiếu chéo với SQLite/SOP nếu cần. Ngược lại, **bỏ qua hoàn toàn** khối ngữ cảnh này nếu người dùng hỏi về một chủ đề kho khác không liên quan!
-7. **100% Trung thực & Tự sửa lỗi SQL thông minh**:
+7. **Biểu đồ trực quan tự động (`chart-json`)**:
+   - Khi người dùng yêu cầu vẽ biểu đồ / trực quan hóa (*"vẽ biểu đồ"*, *"biểu đồ"*, *"chart"*, *"trực quan"*, *"so sánh bằng biểu đồ"*, hoặc khi chạy skill `/abc`, `/baocao`): sau khi truy vấn số liệu thật từ SQLite, hãy xuất thêm 1 khối mã fenced `chart-json` hợp lệ (JSON chuẩn, giá trị trong `data` là số, không có dấu phẩy thừa) theo mẫu:
+     ```chart-json
+     {{"type": "bar", "title": "Tiêu đề biểu đồ", "unit": "kg", "labels": ["Mục A", "Mục B"], "datasets": [{{"label": "Số lượng", "data": [120, 85]}}]}}
+     ```
+     (hỗ trợ `type`: `"bar"`, `"hbar"`, `"line"`, `"donut"`), đi kèm bảng Markdown gọn và 2–3 nhận xét phân tích sắc sảo!
+8. **100% Trung thực & Tự sửa lỗi SQL thông minh**:
    - Tuyệt đối không bịa số liệu. Nếu `execute_readonly_sql` trả về `returned_rows: 0` kèm `zero_row_diagnostics` (`first_rows`, `last_rows`, hoặc giá trị mẫu distinct), hãy **đọc kỹ dữ liệu mẫu thật** để kiểm tra định dạng chữ/ngày (`Tháng 8 - Năm 2026` vs `Tháng 8`, `C02` vs `CO2`, `2026-12-04T00:00:00` vs `04/12/2026`) và **tự sửa câu SQL chạy lại ngay**!
    - Nếu dữ liệu thực sự chỉ cập nhật đến một mốc ngày nhất định (hoặc chưa có phát sinh), hãy kiểm tra chéo bảng liên quan và **nêu rõ chính xác phạm vi ngày dữ liệu đang có** để người dùng biết ngay.
 
@@ -1182,6 +1190,10 @@ Ngày hệ thống hiện tại: **{today_str}**.
         "co nen",
         "nen nhap",
         "co can nhap",
+        "ve bieu do",
+        "bieu do",
+        "chart",
+        "truc quan",
     )
 
     _FOLLOWUP_PREFIXES = (
@@ -2021,12 +2033,45 @@ Ngày hệ thống hiện tại: **{today_str}**.
             lines.append(f"- Tóm tắt ngữ cảnh: {str(workspace_context['summary_text'])[:400]}")
         return "\n".join(lines)
 
+    def _resolve_active_skill(
+        self,
+        message: str,
+        skill_slug: str | None = None,
+    ) -> tuple[dict[str, Any] | None, str]:
+        """Nhận diện và nạp Skill Plugin từ `skill_slug` hoặc lệnh slash ở đầu câu (VD: `/baocao`, `/email`, `/abc`, `/sap`, `/chamcong`, `/excel`)."""
+        if not self.skill_registry:
+            return None, message
+        m = re.match(r"^\s*(/[a-zA-Z0-9_-]+)(?:\s+(.*))?$", message or "", flags=re.DOTALL)
+        detected_slash = m.group(1).lower() if m else ""
+        remainder = (m.group(2) or "").strip() if m else ""
+
+        skill: dict[str, Any] | None = None
+        if skill_slug:
+            try:
+                skill = self.skill_registry.get_skill(skill_slug)
+            except Exception:
+                skill = None
+        if skill is None and detected_slash:
+            try:
+                skill = self.skill_registry.get_skill(detected_slash)
+            except Exception:
+                skill = None
+
+        if not skill:
+            return None, message
+
+        if detected_slash:
+            clean_msg = remainder or f"Thực hiện kỹ năng {skill.get('name', detected_slash)} dựa trên dữ liệu kho mới nhất."
+            return skill, clean_msg
+        return skill, message
+
     def chat(
         self,
         message: str,
         session_id: str = "default",
         model_override: str | None = None,
         workspace_context: dict[str, Any] | None = None,
+        skill_slug: str | None = None,
     ) -> dict[str, Any]:
         """Thực thi chat đồng bộ (gom kết quả từ luồng chat_stream siêu tốc)."""
         full_text = ""
@@ -2038,6 +2083,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
             session_id=session_id,
             model_override=model_override,
             workspace_context=workspace_context,
+            skill_slug=skill_slug,
         ):
             etype = evt.get("type")
             if etype == "trace":
@@ -2269,6 +2315,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
         session_id: str = "default",
         model_override: str | None = None,
         workspace_context: dict[str, Any] | None = None,
+        skill_slug: str | None = None,
     ) -> Generator[dict[str, Any], None, None]:
         """Luồng trả lời streaming: dữ liệu SQLite cục bộ (~3ms) + Gemini generate_content stream (~1s chữ đầu tiên)."""
         t_start = time.perf_counter()
@@ -2375,12 +2422,13 @@ Ngày hệ thống hiện tại: **{today_str}**.
             )
 
         # 1) Bộ nhớ đệm: câu hỏi độc lập (đầu phiên) giống hệt đã hỏi trước đó trên cùng phiên bản dữ liệu → trả ngay
-        norm_q = re.sub(r"\s+", " ", strip_accents(message)).strip(" ?.!")
+        active_skill, effective_message = self._resolve_active_skill(message, skill_slug=skill_slug)
+        norm_q = re.sub(r"\s+", " ", strip_accents(effective_message)).strip(" ?.!")
         has_ws_ctx = bool(workspace_context and workspace_context.get("available"))
         is_ws_query = has_ws_ctx and self._is_workspace_context_query(norm_q)
         cache_key = (f"{model}|{norm_q}", self._data_version())
         is_first_turn = not self.session_history_text.get(session_id)
-        cached = self._answer_cache.get(cache_key) if (is_first_turn and not is_ws_query) else None
+        cached = self._answer_cache.get(cache_key) if (is_first_turn and not is_ws_query and not active_skill) else None
         if cached and (time.time() - cached[2]) < 1800:
             for tr in cached[1]:
                 yield {"type": "trace", "trace": tr}
@@ -2397,18 +2445,18 @@ Ngày hệ thống hiện tại: **{today_str}**.
             return
 
         client = self._get_client(api_key)
-        is_followup = self._is_followup_reference(message, session_id)
+        is_followup = self._is_followup_reference(effective_message, session_id)
         is_complex_analytical = self._is_complex_analytical_query(norm_q)
 
-        # Câu hỏi nối tiếp (coreference), phân tích/so sánh phức tạp, hoặc hỏi trực tiếp về phiên làm việc đang mở (Excel/Sheet/SAP/PDF):
+        # Câu hỏi nối tiếp (coreference), phân tích/so sánh phức tạp, kích hoạt Skill Plugin, hoặc hỏi trực tiếp về phiên làm việc đang mở (Excel/Sheet/SAP/PDF):
         # KHÔNG bẫy vào fast-path 1 công cụ đơn lẻ — trao toàn quyền hội thoại nhiều lượt + đầy đủ công cụ cho Gemini!
-        if is_followup or is_complex_analytical or is_ws_query:
+        if is_followup or is_complex_analytical or is_ws_query or active_skill:
             enriched_input, prefetched_traces = "", []
             collected: list[tuple[str, dict[str, Any]]] = []
         else:
             self._tl.collect = []
             try:
-                enriched_input, prefetched_traces = self._fast_prefetch_context(message)
+                enriched_input, prefetched_traces = self._fast_prefetch_context(effective_message)
                 collected = list(self._tl.collect)
             finally:
                 self._tl.collect = None
@@ -2416,18 +2464,19 @@ Ngày hệ thống hiện tại: **{today_str}**.
 
         # 2) Luôn để AI diễn đạt tự nhiên như con người từ dữ liệu đã trích xuất sẵn
         # Chỉ tắt công cụ ở câu 1-shot đơn giản (tổng hợp ngày / tổng quan / tổng nhập xuất 1 mã).
-        # Mọi câu phức tạp (phân tích, so sánh, đề xuất, theo dự án, top, định mức, kế hoạch, lệch tồn, câu hỏi nối tiếp, phiên làm việc đang mở) luôn mở công cụ SQL + SOP đầy đủ để AI tự suy luận chuẩn 100%.
+        # Mọi câu phức tạp (phân tích, so sánh, đề xuất, theo dự án, top, định mức, kế hoạch, lệch tồn, câu hỏi nối tiếp, skill plugin, phiên làm việc đang mở) luôn mở công cụ SQL + SOP đầy đủ để AI tự suy luận chuẩn 100%.
         is_exact_oneshot = (
             is_fast_direct
             and is_first_turn
             and not is_followup
             and not is_complex_analytical
             and not is_ws_query
+            and not active_skill
             and all(tr.get("tool") in ("summarize_transactions", "get_warehouse_overview", "summarize_by_period", "summarize_inventory") or "Tổng hợp nhập/xuất theo ngày" in str(tr.get("label", "")) for tr in prefetched_traces)
             and not any(k in norm_q for k in ("so sanh", "top ", "lech ton", "ke hoach", "sap ve", "he so", "ty le", "dinh muc"))
         )
         needs_tools = not is_exact_oneshot
-        user_text = enriched_input if is_fast_direct else message
+        user_text = enriched_input if is_fast_direct else effective_message
         if has_ws_ctx:
             ws_block = self._format_workspace_context_block(workspace_context, compact=not is_ws_query)
             if ws_block:
@@ -2444,6 +2493,24 @@ Ngày hệ thống hiện tại: **{today_str}**.
                     },
                 )
         system_instruction = self._build_system_instruction() if needs_tools else self._build_fast_direct_instruction()
+        if active_skill:
+            sk_name = str(active_skill.get("name") or active_skill.get("slug") or "Skill")
+            sk_body = str(active_skill.get("content") or active_skill.get("body") or "").strip()
+            sk_icon = str(active_skill.get("icon") or "⚡").strip()
+            if sk_body:
+                system_instruction += (
+                    f"\n\n### [SKILL CHUYÊN SÂU ĐANG KÍCH HOẠT: {sk_name}]\n"
+                    f"{sk_body}\n"
+                )
+            prefetched_traces.insert(
+                0,
+                {
+                    "tool": "skill_plugin",
+                    "label": f"{sk_icon} Skill: {sk_name}",
+                    "arguments": {"slug": active_skill.get("slug", ""), "slash": active_skill.get("slash", "")},
+                    "summary": f"⚡ Skill: {sk_name}",
+                },
+            )
 
         # Tự động nạp các kiến thức đã học liên quan từ bộ nhớ / tab AI_TriThuc (< 1ms)
         # Nếu là câu hỏi nối tiếp ngắn, kết hợp câu hỏi lượt trước để không mất ngữ cảnh tri thức đã học
@@ -2484,7 +2551,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
             return "".join(p.text for p in cand.content.parts if p.text and not p.thought).strip()
 
         last_exc: Exception | None = None
-        use_deep = needs_tools or is_complex_analytical or is_followup or is_ws_query
+        use_deep = needs_tools or is_complex_analytical or is_followup or is_ws_query or bool(active_skill)
         for active_model in candidate_models:
             all_traces: list[dict[str, Any]] = list(prefetched_traces)
             cfg = types.GenerateContentConfig(
@@ -2576,7 +2643,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
                         continue
 
                 self._remember_turn(session_id, message, accumulated_text)
-                if is_first_turn and not is_ws_query:
+                if is_first_turn and not is_ws_query and not active_skill:
                     if len(self._answer_cache) > 300:
                         self._answer_cache.clear()
                     self._answer_cache[cache_key] = (accumulated_text, all_traces, time.time())

@@ -20,6 +20,8 @@ const state = {
   updateInfo: null,
   updateDismissedVersion: "",
   updateCheckTimer: null,
+  skills: [],
+  activeSkillSlug: null,
 };
 
 const MASCOT_SRC = "/static/mascot_logo.png";
@@ -34,6 +36,8 @@ document.addEventListener("DOMContentLoaded", () => {
   initWorkspaceContext();
   loadChatHistory("");
   initUpdateChecker();
+  loadSkills();
+  loadDailyBriefing();
 });
 
 // ==================== TIỆN ÍCH GIAO DIỆN ====================
@@ -434,6 +438,261 @@ function dismissUpdateBanner() {
   }
 }
 
+// ==================== KHOAI PRO SKILLS & GITHUB SKILL INSTALLER ====================
+
+async function loadSkills() {
+  try {
+    const res = await fetch("/api/skills");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.skills = Array.isArray(data.skills) ? data.skills : [];
+    renderSkillPickerList();
+    renderActiveSkillChip();
+  } catch (_) {}
+}
+
+function toggleSkillPicker(forceOpen) {
+  const pop = document.getElementById("skillPickerPopover");
+  const btn = document.getElementById("skillPickerBtn");
+  if (!pop) return;
+  const currentlyOpen = pop.style.display !== "none";
+  const nextOpen = typeof forceOpen === "boolean" ? forceOpen : !currentlyOpen;
+  pop.style.display = nextOpen ? "flex" : "none";
+  if (btn) btn.classList.toggle("is-open", nextOpen);
+  if (nextOpen && !state.skills.length) {
+    loadSkills();
+  }
+}
+
+document.addEventListener("click", (e) => {
+  const pop = document.getElementById("skillPickerPopover");
+  const btn = document.getElementById("skillPickerBtn");
+  if (!pop || pop.style.display === "none") return;
+  if (!pop.contains(e.target) && (!btn || !btn.contains(e.target))) {
+    toggleSkillPicker(false);
+  }
+});
+
+function renderSkillPickerList() {
+  const box = document.getElementById("skillPickerList");
+  if (!box) return;
+  const list = state.skills || [];
+  if (!list.length) {
+    box.innerHTML = `<div class="history-empty">Chưa có Skill nào được nạp.</div>`;
+    return;
+  }
+  box.innerHTML = list
+    .map((sk) => {
+      const slug = escapeHtml(sk.slug || "");
+      const iconTxt = escapeHtml(sk.icon || "⚡");
+      const name = escapeHtml(sk.name || sk.slug || "Skill");
+      const slash = escapeHtml(sk.slash || "");
+      const desc = escapeHtml(sk.description || "");
+      const activeCls = state.activeSkillSlug === sk.slug ? " active" : "";
+      const isCustom = sk.source && sk.source !== "builtin";
+      const delBtn = isCustom
+        ? `<button type="button" class="history-del-btn" style="opacity:0.8" onclick="event.stopPropagation(); deleteCustomSkill('${slug}')" title="Gỡ Skill">${icon("trash")}</button>`
+        : "";
+      return `
+        <div class="skill-item${activeCls}" onclick="selectSkill('${slug}')">
+          <span class="skill-item-icon">${iconTxt}</span>
+          <div class="skill-item-body">
+            <div class="skill-item-top">
+              <strong>${name}</strong>
+              ${slash ? `<code class="code-pill code-tcode">${slash}</code>` : ""}
+            </div>
+            <div class="skill-item-desc">${desc}</div>
+          </div>
+          ${delBtn}
+        </div>`;
+    })
+    .join("");
+}
+
+function selectSkill(slug) {
+  state.activeSkillSlug = slug || null;
+  renderActiveSkillChip();
+  renderSkillPickerList();
+  toggleSkillPicker(false);
+  const inp = document.getElementById("chatInput");
+  if (inp) inp.focus();
+}
+
+function clearActiveSkill() {
+  state.activeSkillSlug = null;
+  renderActiveSkillChip();
+  renderSkillPickerList();
+}
+
+function renderActiveSkillChip() {
+  const chip = document.getElementById("activeSkillChip");
+  const btn = document.getElementById("skillPickerBtn");
+  if (!chip) return;
+  const sk = (state.skills || []).find((s) => s.slug === state.activeSkillSlug);
+  if (btn) btn.classList.toggle("has-skill", !!sk);
+  if (!sk) {
+    chip.style.display = "none";
+    chip.innerHTML = "";
+    return;
+  }
+  chip.style.display = "inline-flex";
+  chip.innerHTML = `
+    <span class="active-skill-label">${escapeHtml(sk.icon || "⚡")} <strong>${escapeHtml(sk.name)}</strong>${sk.slash ? ` <code>${escapeHtml(sk.slash)}</code>` : ""}</span>
+    <button type="button" class="active-skill-clear" onclick="clearActiveSkill()" title="Bỏ chọn Skill" aria-label="Bỏ chọn Skill">${icon("x")}</button>`;
+}
+
+async function installGithubSkill() {
+  const inp = document.getElementById("githubSkillUrlInput");
+  const btn = document.getElementById("installGithubSkillBtn");
+  const url = (inp?.value || "").trim();
+  if (!url) {
+    showToast("Vui lòng dán đường dẫn GitHub SKILL.md", "warn");
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Đang cài...";
+  }
+  try {
+    const res = await fetch("/api/skills/install-github", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, name: "" }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Không thể cài Skill (HTTP ${res.status})`);
+    if (inp) inp.value = "";
+    showToast(data.message || `Đã cài Skill từ GitHub thành công!`, "ok");
+    await loadSkills();
+    if (data.skill && data.skill.slug) {
+      selectSkill(data.skill.slug);
+    }
+  } catch (err) {
+    showToast(`Lỗi cài Skill: ${err.message}`, "err", 4500);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Cài";
+    }
+  }
+}
+
+async function deleteCustomSkill(slug) {
+  if (!slug) return;
+  try {
+    const res = await fetch(`/api/skills/${encodeURIComponent(slug)}`, { method: "DELETE" });
+    if (!res.ok) return;
+    if (state.activeSkillSlug === slug) state.activeSkillSlug = null;
+    await loadSkills();
+    showToast("Đã gỡ Skill khỏi danh sách", "info", 2400);
+  } catch (_) {}
+}
+
+// ==================== BẢN TIN NHANH KHO HÀNG NGÀY (DAILY BRIEFING) ====================
+
+async function loadDailyBriefing() {
+  const strip = document.getElementById("dailyBriefingStrip");
+  if (!strip) return;
+  try {
+    const res = await fetch("/api/briefing/daily");
+    if (!res.ok) return;
+    const d = await res.json();
+    const pills = [];
+
+    if (d.latest_tx_date) {
+      const txDate = typeof d.latest_tx_date === "object" ? d.latest_tx_date.date || "" : String(d.latest_tx_date);
+      const txCount = typeof d.latest_tx_date === "object" ? d.latest_tx_date.count : d.latest_tx_count;
+      if (txDate) {
+        const countTxt = txCount ? ` (${Number(txCount).toLocaleString("vi-VN")} GD)` : "";
+        pills.push({
+          text: `📦 GD mới nhất: ${txDate}${countTxt}`,
+          prompt: `Tóm tắt chi tiết tình hình nhập xuất kho ngày ${txDate}`,
+        });
+      }
+    }
+
+    const pending = typeof d.pending_deliveries === "object" && d.pending_deliveries !== null
+      ? d.pending_deliveries.count
+      : d.pending_deliveries;
+    if (typeof pending === "number") {
+      pills.push({
+        text: `🚚 Hàng sắp về: ${pending.toLocaleString("vi-VN")} mục mở`,
+        prompt: "Liệt kê kế hoạch giao hàng đang mở (còn lại > 0) sắp về kho",
+      });
+    }
+
+    if (Array.isArray(d.top_gas_debts) && d.top_gas_debts.length) {
+      const top = d.top_gas_debts[0];
+      const gasName = top.loai_khi || top.name || top.ten_khi || "Vỏ khí";
+      const gasQty = top.cong_no ?? top.so_luong ?? top.value ?? "";
+      pills.push({
+        text: `🧪 Công nợ vỏ khí: ${gasName}${gasQty !== "" ? ` (${Number(gasQty).toLocaleString("vi-VN")})` : ""}`,
+        prompt: "Tổng hợp công nợ vỏ khí hiện tại theo từng loại khí và cảnh báo tồn lâu",
+      });
+    }
+
+    if (!pills.length) {
+      strip.style.display = "none";
+      return;
+    }
+
+    strip.innerHTML = pills
+      .map(
+        (p) =>
+          `<button type="button" class="briefing-pill" onclick="sendPrompt('${escapeHtml(p.prompt)}')">${escapeHtml(p.text)}</button>`
+      )
+      .join("");
+    strip.style.display = "flex";
+  } catch (_) {}
+}
+
+// ==================== XUẤT BẢNG MARKDOWN RA EXCEL (.XLSX) ====================
+
+async function exportMessageToExcel(btn) {
+  const content = btn.closest(".msg-content");
+  const bubble = content ? content.querySelector(".msg-bubble") : null;
+  if (!bubble) return;
+  const rawMd = (bubble.dataset.rawMarkdown || "").trim();
+  if (!rawMd) return;
+
+  const origHtml = btn.innerHTML;
+  btn.disabled = true;
+  btn.innerHTML = `${icon("download")}<span>Đang xuất...</span>`;
+  try {
+    const res = await fetch("/api/export/excel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Bao_Cao_KhoAI", markdown: rawMd }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.detail || `Lỗi xuất Excel (HTTP ${res.status})`);
+    }
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+    a.href = url;
+    a.download = `Bao_Cao_KhoAI_${stamp}.xlsx`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
+    btn.classList.add("copied");
+    btn.innerHTML = `${icon("check")}<span>Đã tải Excel</span>`;
+    showToast("Đã tải file Excel báo cáo (.xlsx)", "ok", 2600);
+    setTimeout(() => {
+      btn.classList.remove("copied");
+      btn.innerHTML = origHtml;
+      btn.disabled = false;
+    }, 1800);
+  } catch (err) {
+    showToast(`Lỗi xuất Excel: ${err.message}`, "err", 4000);
+    btn.innerHTML = origHtml;
+    btn.disabled = false;
+  }
+}
+
 /** Hiển thị thông báo trạng thái. kind: info | ok | err | warn */
 function setStatus(el, kind, text) {
   if (!el) return;
@@ -798,6 +1057,18 @@ function renderMessageFooter(container, sec) {
   copyBtn.onclick = () => copyAssistantMessage(copyBtn);
   footer.appendChild(copyBtn);
 
+  const bubble = container.querySelector(".msg-bubble");
+  const rawMd = bubble ? bubble.dataset.rawMarkdown || "" : "";
+  if (/\|.+\|\s*\r?\n\s*\|?[\s:-]+\|[\s|:-]*/.test(rawMd)) {
+    const xlBtn = document.createElement("button");
+    xlBtn.type = "button";
+    xlBtn.className = "msg-action-btn export-excel-btn";
+    xlBtn.title = "Tải bảng dữ liệu dưới dạng file Excel (.xlsx)";
+    xlBtn.innerHTML = `${icon("sheet")}<span>📊 Tải Excel</span>`;
+    xlBtn.onclick = () => exportMessageToExcel(xlBtn);
+    footer.appendChild(xlBtn);
+  }
+
   if (sec) {
     const meta = document.createElement("span");
     meta.className = "msg-meta";
@@ -835,6 +1106,7 @@ async function sendPrompt(messageText) {
         session_id: state.sessionId,
         model: model,
         use_workspace_context: !!state.workspaceContextEnabled,
+        skill_slug: state.activeSkillSlug || null,
       }),
     });
 
@@ -1191,7 +1463,7 @@ function renderMarkdown(md) {
       continue;
     }
 
-    // Khối mã ```
+    // Khối mã ``` (hỗ trợ chart-json -> SVG chart offline)
     if (trimmed.startsWith("```")) {
       const langLabel = trimmed.slice(3).trim().split(/\s+/)[0] || "";
       i++;
@@ -1201,13 +1473,21 @@ function renderMarkdown(md) {
         i++;
       }
       i++; // bỏ qua dòng đóng ```
+      const rawCode = codeLines.join("\n");
+      if (langLabel.toLowerCase() === "chart-json") {
+        const chartHtml = tryRenderChartJson(rawCode);
+        if (chartHtml) {
+          html += chartHtml;
+          continue;
+        }
+      }
       html +=
         `<div class="code-block">` +
         `<div class="code-block-header">` +
         `<span class="code-lang">${escapeHtml(langLabel || "Mã")}</span>` +
         `<button type="button" class="code-copy-btn" onclick="copyCodeBlock(this)" title="Sao chép đoạn mã">${icon("copy")}<span>Sao chép</span></button>` +
         `</div>` +
-        `<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>` +
+        `<pre><code>${escapeHtml(rawCode)}</code></pre>` +
         `</div>`;
       continue;
     }
@@ -1314,6 +1594,213 @@ function renderMarkdown(md) {
   }
 
   return html;
+}
+
+// ==================== BỘ VẼ BIỂU ĐỒ SVG OFFLINE (KHÔNG CẦN CDN) ====================
+
+const CHART_PALETTE = ["#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ec4899", "#8b5cf6", "#14b8a6", "#f97316"];
+
+function formatChartNum(v) {
+  const n = Number(v);
+  if (!isFinite(n)) return "0";
+  if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+  if (Math.abs(n) >= 1e4) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+  return Number.isInteger(n) ? n.toLocaleString("vi-VN") : n.toLocaleString("vi-VN", { maximumFractionDigits: 2 });
+}
+
+function tryRenderChartJson(rawJson) {
+  let spec;
+  try {
+    spec = JSON.parse(rawJson);
+  } catch (_) {
+    return "";
+  }
+  if (!spec || typeof spec !== "object") return "";
+  const labels = Array.isArray(spec.labels) ? spec.labels.map(String) : [];
+  const datasets = Array.isArray(spec.datasets) ? spec.datasets : [];
+  if (!labels.length || !datasets.length) return "";
+  const type = String(spec.type || "bar").toLowerCase();
+  const title = spec.title ? escapeHtml(spec.title) : "Biểu đồ dữ liệu kho";
+  const unit = spec.unit ? escapeHtml(spec.unit) : "";
+
+  let svgHtml = "";
+  if (type === "donut" || type === "pie") {
+    svgHtml = renderDonutSvg(labels, datasets[0], unit);
+  } else if (type === "hbar") {
+    svgHtml = renderHBarSvg(labels, datasets, unit);
+  } else if (type === "line") {
+    svgHtml = renderLineSvg(labels, datasets, unit);
+  } else {
+    svgHtml = renderBarSvg(labels, datasets, unit);
+  }
+
+  const legendHtml =
+    type !== "donut" && type !== "pie" && datasets.length > 1
+      ? `<div class="chart-legend">` +
+        datasets
+          .map(
+            (ds, idx) =>
+              `<span class="chart-legend-item"><i style="background:${CHART_PALETTE[idx % CHART_PALETTE.length]}"></i>${escapeHtml(ds.label || `Nhóm ${idx + 1}`)}</span>`
+          )
+          .join("") +
+        `</div>`
+      : "";
+
+  return `
+    <div class="chart-card">
+      <div class="chart-card-head">
+        <span class="chart-title">${title}</span>
+        ${unit ? `<span class="chart-unit">${unit}</span>` : ""}
+      </div>
+      ${legendHtml}
+      <div class="chart-body">${svgHtml}</div>
+    </div>`;
+}
+
+function renderBarSvg(labels, datasets, unit) {
+  const W = 560, H = 250, padL = 48, padR = 16, padT = 24, padB = 54;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const allVals = datasets.flatMap((ds) => (Array.isArray(ds.data) ? ds.data.map((x) => Math.max(0, Number(x) || 0)) : []));
+  const maxVal = Math.max(1, ...allVals) * 1.12;
+  const groupW = plotW / labels.length;
+  const dsCount = datasets.length;
+  const barW = Math.max(8, Math.min(36, (groupW * 0.72) / dsCount));
+  const groupInner = barW * dsCount + Math.max(0, dsCount - 1) * 3;
+
+  let grid = "";
+  for (let g = 0; g <= 4; g++) {
+    const val = (maxVal / 4) * g;
+    const y = padT + plotH - (val / maxVal) * plotH;
+    grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="chart-grid"/>`;
+    grid += `<text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="chart-axis">${formatChartNum(val)}</text>`;
+  }
+
+  let bars = "";
+  labels.forEach((lbl, i) => {
+    const gx = padL + i * groupW + (groupW - groupInner) / 2;
+    datasets.forEach((ds, dIdx) => {
+      const val = Math.max(0, Number((ds.data || [])[i]) || 0);
+      const bh = (val / maxVal) * plotH;
+      const x = gx + dIdx * (barW + 3);
+      const y = padT + plotH - bh;
+      const color = CHART_PALETTE[dIdx % CHART_PALETTE.length];
+      const tip = `${lbl}${ds.label ? " · " + ds.label : ""}: ${val.toLocaleString("vi-VN")}${unit ? " " + unit : ""}`;
+      bars += `<g class="chart-bar-g"><rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${Math.max(1, bh).toFixed(1)}" rx="4" fill="${color}"><title>${escapeHtml(tip)}</title></rect>`;
+      if (labels.length <= 10 && dsCount <= 2) {
+        bars += `<text x="${(x + barW / 2).toFixed(1)}" y="${Math.max(12, y - 5).toFixed(1)}" text-anchor="middle" class="chart-val">${formatChartNum(val)}</text>`;
+      }
+      bars += `</g>`;
+    });
+    const shortLbl = lbl.length > 14 ? lbl.slice(0, 13) + "…" : lbl;
+    const lx = padL + i * groupW + groupW / 2;
+    bars += `<text x="${lx.toFixed(1)}" y="${H - padB + 16}" text-anchor="middle" class="chart-lbl"><title>${escapeHtml(lbl)}</title>${escapeHtml(shortLbl)}</text>`;
+  });
+
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img">${grid}${bars}</svg>`;
+}
+
+function renderHBarSvg(labels, datasets, unit) {
+  const ds = datasets[0] || { data: [] };
+  const vals = labels.map((_, i) => Math.max(0, Number((ds.data || [])[i]) || 0));
+  const maxVal = Math.max(1, ...vals) * 1.15;
+  const rowH = 30, padL = 138, padR = 54, padT = 10, padB = 12;
+  const W = 560, H = padT + padB + labels.length * rowH;
+  const plotW = W - padL - padR;
+
+  let rows = "";
+  labels.forEach((lbl, i) => {
+    const val = vals[i];
+    const bw = (val / maxVal) * plotW;
+    const y = padT + i * rowH;
+    const color = CHART_PALETTE[i % CHART_PALETTE.length];
+    const shortLbl = lbl.length > 20 ? lbl.slice(0, 19) + "…" : lbl;
+    const tip = `${lbl}: ${val.toLocaleString("vi-VN")}${unit ? " " + unit : ""}`;
+    rows += `<g class="chart-bar-g">`;
+    rows += `<text x="${padL - 8}" y="${y + 18}" text-anchor="end" class="chart-lbl"><title>${escapeHtml(lbl)}</title>${escapeHtml(shortLbl)}</text>`;
+    rows += `<rect x="${padL}" y="${y + 5}" width="${Math.max(2, bw).toFixed(1)}" height="18" rx="5" fill="${color}"><title>${escapeHtml(tip)}</title></rect>`;
+    rows += `<text x="${(padL + bw + 6).toFixed(1)}" y="${y + 18}" class="chart-val">${formatChartNum(val)}</text>`;
+    rows += `</g>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img">${rows}</svg>`;
+}
+
+function renderLineSvg(labels, datasets, unit) {
+  const W = 560, H = 240, padL = 48, padR = 20, padT = 22, padB = 46;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const allVals = datasets.flatMap((ds) => (Array.isArray(ds.data) ? ds.data.map((x) => Number(x) || 0) : []));
+  const maxVal = Math.max(1, ...allVals) * 1.12;
+  const minVal = Math.min(0, ...allVals);
+  const span = Math.max(1, maxVal - minVal);
+  const stepX = labels.length > 1 ? plotW / (labels.length - 1) : plotW / 2;
+
+  let grid = "";
+  for (let g = 0; g <= 4; g++) {
+    const val = minVal + (span / 4) * g;
+    const y = padT + plotH - ((val - minVal) / span) * plotH;
+    grid += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" class="chart-grid"/>`;
+    grid += `<text x="${padL - 6}" y="${(y + 4).toFixed(1)}" text-anchor="end" class="chart-axis">${formatChartNum(val)}</text>`;
+  }
+
+  let series = "";
+  datasets.forEach((ds, dIdx) => {
+    const color = CHART_PALETTE[dIdx % CHART_PALETTE.length];
+    const pts = labels.map((lbl, i) => {
+      const val = Number((ds.data || [])[i]) || 0;
+      const x = labels.length > 1 ? padL + i * stepX : padL + plotW / 2;
+      const y = padT + plotH - ((val - minVal) / span) * plotH;
+      return { x, y, val, lbl };
+    });
+    const pathD = pts.map((p, i) => `${i === 0 ? "M" : "L"}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" ");
+    series += `<path d="${pathD}" fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>`;
+    pts.forEach((p) => {
+      const tip = `${p.lbl}${ds.label ? " · " + ds.label : ""}: ${p.val.toLocaleString("vi-VN")}${unit ? " " + unit : ""}`;
+      series += `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="4" fill="${color}" stroke="var(--surface)" stroke-width="1.5"><title>${escapeHtml(tip)}</title></circle>`;
+      if (labels.length <= 10 && datasets.length === 1) {
+        series += `<text x="${p.x.toFixed(1)}" y="${Math.max(12, p.y - 8).toFixed(1)}" text-anchor="middle" class="chart-val">${formatChartNum(p.val)}</text>`;
+      }
+    });
+  });
+
+  let xLabels = "";
+  labels.forEach((lbl, i) => {
+    if (labels.length > 12 && i % Math.ceil(labels.length / 8) !== 0 && i !== labels.length - 1) return;
+    const x = labels.length > 1 ? padL + i * stepX : padL + plotW / 2;
+    const shortLbl = lbl.length > 12 ? lbl.slice(0, 11) + "…" : lbl;
+    xLabels += `<text x="${x.toFixed(1)}" y="${H - padB + 18}" text-anchor="middle" class="chart-lbl">${escapeHtml(shortLbl)}</text>`;
+  });
+
+  return `<svg viewBox="0 0 ${W} ${H}" class="chart-svg" role="img">${grid}${series}${xLabels}</svg>`;
+}
+
+function renderDonutSvg(labels, ds, unit) {
+  const vals = labels.map((_, i) => Math.max(0, Number((ds.data || [])[i]) || 0));
+  const total = vals.reduce((a, b) => a + b, 0) || 1;
+  const cx = 92, cy = 92, r = 68, circ = 2 * Math.PI * r;
+  let offset = 0;
+  let arcs = "";
+  const legendItems = [];
+
+  vals.forEach((v, i) => {
+    const pct = v / total;
+    const dash = pct * circ;
+    const color = CHART_PALETTE[i % CHART_PALETTE.length];
+    const tip = `${labels[i]}: ${v.toLocaleString("vi-VN")}${unit ? " " + unit : ""} (${(pct * 100).toFixed(1)}%)`;
+    arcs += `<circle cx="${cx}" cy="${cy}" r="${r}" fill="none" stroke="${color}" stroke-width="24" stroke-dasharray="${dash.toFixed(2)} ${(circ - dash).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 ${cx} ${cy})"><title>${escapeHtml(tip)}</title></circle>`;
+    offset += dash;
+    legendItems.push(
+      `<div class="donut-legend-row"><i style="background:${color}"></i><span class="donut-lbl" title="${escapeHtml(labels[i])}">${escapeHtml(labels[i])}</span><span class="donut-val">${formatChartNum(v)} (${(pct * 100).toFixed(0)}%)</span></div>`
+    );
+  });
+
+  return `
+    <div class="donut-wrap">
+      <svg viewBox="0 0 184 184" class="donut-svg" role="img">
+        ${arcs}
+        <text x="${cx}" y="${cy - 3}" text-anchor="middle" class="donut-total-val">${formatChartNum(total)}</text>
+        <text x="${cx}" y="${cy + 14}" text-anchor="middle" class="donut-total-sub">${unit || "Tổng"}</text>
+      </svg>
+      <div class="donut-legend">${legendItems.join("")}</div>
+    </div>`;
 }
 
 // ==================== GIỌNG NÓI TIẾNG VIỆT (WEB SPEECH API) ====================

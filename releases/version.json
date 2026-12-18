@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.6.1",
+  "version": "2.0.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v1.6.1: Them Lich su tro chuyen vinh vien (luu SQLite, tim kiem, mo lai & hoi noi tiep giu nguyen ngu canh tren ca Sidebar lan KhoAI Mini) va Thong bao co ban cap nhat tu dong ngay tren giao dien (tu kiem tra LAN/GitHub moi 15 phut + cap nhat 1 cham)."
+  "notes": "KhoAI v2.0.0 Pro: He sinh thai Skill Plugin cai truc tiep tu GitHub (kem 6 Skill kho chuyen nghiep: /baocao, /email, /abc, /sap, /chamcong, /excel dong bo chung qua LAN SKILLS), xuat bao cao Excel (.xlsx) dep 1 cham, ve bieu do SVG tuong tac offline trong khung chat va Ban tin kho dau ngay."
 }
