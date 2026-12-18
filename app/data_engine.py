@@ -1871,15 +1871,102 @@ class WarehouseDataEngine:
                 "error": str(exc),
             }
 
-    async def sync_all_google_sheets(self, force_reload: bool = False) -> dict[str, Any]:
-        """Tải song song toàn bộ danh sách Google Sheets đã kết nối, chỉ ghi đĩa & cập nhật SQLite khi nội dung thực sự thay đổi."""
-        ensure_directories()
-        items = self.get_google_sheets_config()
-        enabled_items = [it for it in items if it.get("enabled", True)]
-        if not enabled_items:
-            return {"synced_count": 0, "updated_files": 0, "results": []}
+    async def sync_registry_from_google_sheet(
+        self,
+        client: httpx.AsyncClient,
+        registry_sheet_id: str = "1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc",
+        tab_name: str = "AI_NguonData",
+    ) -> int:
+        """Đọc danh sách nguồn Google Sheets dùng chung từ tab AI_NguonData (~1KB) để MỌI máy trong phòng kho tự động nhận link mới."""
+        url = f"https://docs.google.com/spreadsheets/d/{registry_sheet_id}/gviz/tq?tqx=out:csv&sheet={tab_name}"
+        try:
+            r = await client.get(url, timeout=12.0)
+            if r.status_code != 200 or not r.text.strip():
+                return 0
+            reader = csv.reader(io.StringIO(r.text))
+            rows_raw = list(reader)
+            if len(rows_raw) < 2:
+                return 0
+            headers = [sanitize_identifier(h, fallback=f"col_{i}") for i, h in enumerate(rows_raw[0])]
+            items = self.get_google_sheets_config()
+            by_id = {it["sheet_id"]: it for it in items}
+            changed = 0
 
+            for row in rows_raw[1:]:
+                if not any(str(c or "").strip() for c in row):
+                    continue
+                d = {headers[i]: (row[i].strip() if i < len(row) else "") for i in range(len(headers))}
+                raw_link = d.get("link_google_sheet") or d.get("link") or d.get("url") or ""
+                m_id = re.search(r"/spreadsheets/d/([a-zA-Z0-9_-]{15,})", raw_link)
+                sid = m_id.group(1) if m_id else (raw_link.strip() if re.fullmatch(r"[a-zA-Z0-9_-]{20,}", raw_link.strip()) else "")
+                if not sid:
+                    continue
+
+                label = d.get("ten_nguon") or d.get("ten") or f"Google Sheets ({sid[:8]})"
+                status_norm = strip_accents(d.get("trang_thai") or "Đang áp dụng")
+                is_enabled = not any(k in status_norm for k in ("tat", "huy", "xoa", "off", "inactive", "ngung"))
+
+                tabs_raw = (d.get("tab_cho_phep") or "").strip()
+                allowed_tabs: list[str] = []
+                gviz_tabs: list[dict[str, str]] = []
+                if tabs_raw:
+                    if tabs_raw.upper().startswith("GVIZ:"):
+                        parts = [p.strip() for p in tabs_raw.split(":")]
+                        if len(parts) >= 3:
+                            gviz_tabs.append({"name": parts[1], "gid": parts[2]})
+                    else:
+                        allowed_tabs = [t.strip() for t in tabs_raw.split(",") if t.strip()]
+
+                existing = by_id.get(sid)
+                if existing is None:
+                    if not is_enabled:
+                        continue
+                    slug = sanitize_identifier(label[:18], fallback=sid[:8])
+                    new_it: dict[str, Any] = {
+                        "sheet_id": sid,
+                        "slug": slug,
+                        "label": label,
+                        "url": raw_link if raw_link.startswith("http") else f"https://docs.google.com/spreadsheets/d/{sid}/edit",
+                        "filename": f"gs_{slug}_{sid[:6]}.xlsx",
+                        "enabled": True,
+                        "from_registry": True,
+                    }
+                    if allowed_tabs:
+                        new_it["allowed_tabs"] = allowed_tabs
+                    if gviz_tabs:
+                        new_it["gviz_tabs"] = gviz_tabs
+                    items.append(new_it)
+                    by_id[sid] = new_it
+                    changed += 1
+                else:
+                    if existing.get("enabled", True) != is_enabled:
+                        existing["enabled"] = is_enabled
+                        changed += 1
+                    if label and existing.get("from_registry") and existing.get("label") != label:
+                        existing["label"] = label
+                        changed += 1
+                    if allowed_tabs and existing.get("allowed_tabs") != allowed_tabs:
+                        existing["allowed_tabs"] = allowed_tabs
+                        changed += 1
+                    if gviz_tabs and existing.get("gviz_tabs") != gviz_tabs:
+                        existing["gviz_tabs"] = gviz_tabs
+                        changed += 1
+
+            if changed:
+                self.save_google_sheets_config(items)
+            return changed
+        except Exception:
+            return 0
+
+    async def sync_all_google_sheets(self, force_reload: bool = False) -> dict[str, Any]:
+        """Tải song song toàn bộ danh sách Google Sheets đã kết nối (tự kéo thêm link mới từ tab AI_NguonData), chỉ ghi đĩa & cập nhật SQLite khi nội dung thực sự thay đổi."""
+        ensure_directories()
         async with httpx.AsyncClient(follow_redirects=True, timeout=90.0) as client:
+            await self.sync_registry_from_google_sheet(client)
+            items = self.get_google_sheets_config()
+            enabled_items = [it for it in items if it.get("enabled", True)]
+            if not enabled_items:
+                return {"synced_count": 0, "updated_files": 0, "results": []}
             results = await asyncio.gather(*(self._download_single_gsheet(client, it) for it in enabled_items))
 
         now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")

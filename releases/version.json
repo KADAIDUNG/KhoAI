@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.4.1",
+  "version": "1.4.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Ban QA sau Stress-Test 5.000.000 cau hoi: ho tro ngay dau cham (4.12, 17.12), thang viet tat (t12, T8/2026), viet tat nx / OT va tra cuu SDT / lien he nhan su kho."
+  "notes": "Bo sung tab dung chung AI_NguonData tren Google Sheet: chi can dan link Sheet moi 1 lan vao tab AI_NguonData la tat ca cac may trong phong kho tu dong nhan nguon data moi sau 5 phut!"
 }
