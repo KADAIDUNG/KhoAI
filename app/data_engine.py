@@ -1315,7 +1315,13 @@ class WarehouseDataEngine:
                              WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
                         base_unit_of_measure AS dvt, project_name AS du_an, document_header_text AS dien_giai,
                         {_cid('material_document')} AS so_phieu, {_cid('purchase_order')} AS so_po,
-                        '' AS movement_type, '' AS sloc, '' AS reason_for_movement, '' AS loai_cap_phat, _search_norm
+                        '' AS movement_type, '' AS sloc, '' AS reason_for_movement, '' AS loai_cap_phat,
+                        CASE
+                            WHEN vn_norm(material_description) LIKE '%to hop thu hoi%' THEN 'Thép tổ hợp thu hồi'
+                            WHEN vn_norm(material_description) LIKE '%to hop%' THEN 'Thép tổ hợp'
+                            ELSE 'Thép nguyên liệu'
+                        END AS mang_thep,
+                        _search_norm
                     FROM gs_thep_thep
                     WHERE COALESCE(CAST(posting_date AS TEXT), '') != 'Posting Date'
                     """
@@ -1333,7 +1339,13 @@ class WarehouseDataEngine:
                         COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, wbs_description AS du_an, document_header_text AS dien_giai,
                         {_cid('material_document')} AS so_phieu, '' AS so_po,
                         CAST(movement_type AS TEXT) AS movement_type, {_cid('storage_location')} AS sloc,
-                        '' AS reason_for_movement, '' AS loai_cap_phat, _search_norm
+                        '' AS reason_for_movement, '' AS loai_cap_phat,
+                        CASE
+                            WHEN vn_norm(material_description) LIKE '%to hop thu hoi%' THEN 'Thép tổ hợp thu hồi'
+                            WHEN vn_norm(material_description) LIKE '%to hop%' THEN 'Thép tổ hợp'
+                            ELSE 'Thép nguyên liệu'
+                        END AS mang_thep,
+                        _search_norm
                     FROM gs_thep_z93
                     """
                 )
@@ -1348,7 +1360,7 @@ class WarehouseDataEngine:
                         CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(qty_in_unit_of_entry AS TEXT), ''), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
                              WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(qty_in_unit_of_entry AS TEXT), ''), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
                         unit_of_entry AS dvt, COALESCE(NULLIF(project_name, ''), don_vi_nhan) AS du_an, document_header_text AS dien_giai,
-                        '' AS so_phieu, '' AS so_po, '' AS movement_type, '' AS sloc, '' AS reason_for_movement, '' AS loai_cap_phat, _search_norm
+                        '' AS so_phieu, '' AS so_po, '' AS movement_type, '' AS sloc, '' AS reason_for_movement, '' AS loai_cap_phat, '' AS mang_thep, _search_norm
                     FROM gs_camly_giaodich
                     """
                 )
@@ -1365,7 +1377,7 @@ class WarehouseDataEngine:
                         COALESCE(NULLIF(base_unit_of_measure, ''), unit_of_entry) AS dvt, COALESCE(NULLIF(project_name, ''), wbs_description) AS du_an, document_header_text AS dien_giai,
                         {_cid('material_document')} AS so_phieu, '' AS so_po,
                         CAST(movement_type_text AS TEXT) AS movement_type, {_cid('storage_location')} AS sloc,
-                        '' AS reason_for_movement, '' AS loai_cap_phat, _search_norm
+                        '' AS reason_for_movement, '' AS loai_cap_phat, '' AS mang_thep, _search_norm
                     FROM gs_camly_z93
                     """
                 )
@@ -1389,6 +1401,7 @@ class WarehouseDataEngine:
                             WHEN TRIM(CAST(reason_for_movement AS TEXT)) IN ('3', '3.0') THEN 'Cấp thâm niên'
                             ELSE ''
                         END AS loai_cap_phat,
+                        '' AS mang_thep,
                         _search_norm
                     FROM gs_vtpluong_mb51
                     """
@@ -1446,7 +1459,13 @@ class WarehouseDataEngine:
                         0.0 AS ton_thuc_te, don_vi_tinh_chinh_base_unit AS dvt,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
                         ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi, don_vi_tinh_quy_doi_alt_unit AS dvt_quy_doi,
-                        ten_du_an_project_name AS du_an, '' AS vi_tri, {_cid('kho_sloc')} AS sloc, nha_may_plant AS plant, _search_norm
+                        ten_du_an_project_name AS du_an, '' AS vi_tri, {_cid('kho_sloc')} AS sloc, nha_may_plant AS plant,
+                        CASE
+                            WHEN vn_norm(dien_giai_material_description) LIKE '%to hop thu hoi%' THEN 'Thép tổ hợp thu hồi'
+                            WHEN vn_norm(dien_giai_material_description) LIKE '%to hop%' THEN 'Thép tổ hợp'
+                            ELSE 'Thép nguyên liệu'
+                        END AS mang_thep,
+                        _search_norm
                     FROM gs_thep_zmm07
                     """
                 )
@@ -1461,7 +1480,7 @@ class WarehouseDataEngine:
                         CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_thuc_te,
                         'Tấm' AS dvt, CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
                         so_luong AS ton_quy_doi, 'Tấm' AS dvt_quy_doi,
-                        du_an AS du_an, vi_tri AS vi_tri, '' AS sloc, '' AS plant, _search_norm
+                        du_an AS du_an, vi_tri AS vi_tri, '' AS sloc, '' AS plant, 'Thép nguyên liệu' AS mang_thep, _search_norm
                     FROM gs_thep_ton_kho_thuc_te
                     """
                 )
@@ -1477,7 +1496,7 @@ class WarehouseDataEngine:
                         0.0 AS ton_thuc_te, don_vi_tinh_chinh_base_unit AS dvt,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
                         ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi, don_vi_tinh_quy_doi_alt_unit AS dvt_quy_doi,
-                        ten_du_an_project_name AS du_an, '' AS vi_tri, '' AS sloc, '' AS plant, _search_norm
+                        ten_du_an_project_name AS du_an, '' AS vi_tri, '' AS sloc, '' AS plant, '' AS mang_thep, _search_norm
                     FROM gs_camly_zmm07
                     """
                 )
@@ -1494,7 +1513,7 @@ class WarehouseDataEngine:
                         0.0 AS ton_thuc_te, don_vi_tinh_chinh_base_unit AS dvt,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
                         ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi, don_vi_tinh_quy_doi_alt_unit AS dvt_quy_doi,
-                        ten_du_an_project_name AS du_an, '' AS vi_tri, {_cid('kho_sloc')} AS sloc, nha_may_plant AS plant, _search_norm
+                        ten_du_an_project_name AS du_an, '' AS vi_tri, {_cid('kho_sloc')} AS sloc, nha_may_plant AS plant, '' AS mang_thep, _search_norm
                     FROM gs_vtpluong_zmm07
                     """
                 )
@@ -1509,7 +1528,7 @@ class WarehouseDataEngine:
                         CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_thuc_te,
                         dvt AS dvt, 0.0 AS so_tam_quy_doi, 0.0 AS ton_quy_doi, '' AS dvt_quy_doi,
                         '' AS du_an, TRIM(COALESCE(khu_vuc_ke, '') || ' ' || COALESCE(ke_so_o, '') || ' ' || COALESCE(tang, '')) AS vi_tri,
-                        '' AS sloc, '' AS plant, _search_norm
+                        '' AS sloc, '' AS plant, '' AS mang_thep, _search_norm
                     FROM gs_vtpluong_sheet5
                     """
                 )
