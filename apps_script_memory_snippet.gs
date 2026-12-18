@@ -1,61 +1,70 @@
 /**
- * DÁN HÀM doPost(e) NÀY VÀO CUỐI FILE APPS SCRIPT TRÊN GOOGLE SHEET "DATA AI - Tổng hợp kho"
- * Sau khi dán: bấm Deploy (Triển khai) -> Manage deployments -> biểu tượng bút chì (Edit)
- * -> Version: New version -> bấm Deploy.
- * Từ đó KhoAI sẽ tự động ghi/cập nhật mọi kiến thức học được vào tab "AI_TriThuc"!
+ * KHOAI 2-WAY SYNC (AI_TriThuc + AI_NguonData)
+ * Dán toàn bộ hàm doPost(e) này vào cuối file Code.gs trong Apps Script của Google Sheet chung
+ * (https://docs.google.com/spreadsheets/d/1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc/edit)
+ * rồi bấm: Triển khai (Deploy) -> Quản lý các bản triển khai -> Biểu tượng Bút chì -> Phiên bản mới -> Triển khai.
  */
 function doPost(e) {
   try {
-    var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
-    if (body.action !== 'upsert_memory') {
-      return ContentService
-        .createTextOutput(JSON.stringify({ ok: false, error: 'Unsupported action' }))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-
+    var payload = JSON.parse((e && e.postData && e.postData.contents) ? e.postData.contents : '{}');
+    var action = payload.action || '';
     var ss = SpreadsheetApp.getActiveSpreadsheet();
-    var tabName = body.sheet || 'AI_TriThuc';
-    var sh = ss.getSheetByName(tabName);
-    if (!sh) {
-      sh = ss.insertSheet(tabName);
-      sh.appendRow(['ID', 'Thoi_Gian', 'Phan_Loai', 'Tu_Khoa', 'Noi_Dung_Ghi_Nho', 'Nguon_Hoi_Thoai', 'Trang_Thai']);
-    }
 
-    var rec = body.record || {};
-    var rowVals = [
-      rec.ID || '',
-      rec.Thoi_Gian || '',
-      rec.Phan_Loai || '',
-      rec.Tu_Khoa || '',
-      rec.Noi_Dung_Ghi_Nho || '',
-      rec.Nguon_Hoi_Thoai || '',
-      rec.Trang_Thai || 'Đang áp dụng'
-    ];
-
-    var lastRow = sh.getLastRow();
-    var targetRow = -1;
-    if (lastRow >= 2 && rec.ID) {
-      var ids = sh.getRange(2, 1, lastRow - 1, 1).getValues();
-      for (var i = 0; i < ids.length; i++) {
-        if (String(ids[i][0]).trim() === String(rec.ID).trim()) {
-          targetRow = i + 2;
-          break;
+    // 1. Tự ghi kiến thức AI học được vào tab AI_TriThuc
+    if (action === 'upsert_memory') {
+      var sh = ss.getSheetByName('AI_TriThuc') || ss.insertSheet('AI_TriThuc');
+      if (sh.getLastRow() === 0) {
+        sh.appendRow(['ID', 'Thoi_Gian', 'Phan_Loai', 'Tu_Khoa', 'Noi_Dung_Ghi_Nho', 'Nguon_Hoi_Thoai', 'Trang_Thai']);
+      }
+      var id = String(payload.id || ('MEM-' + Date.now())).trim();
+      var row = [
+        id,
+        payload.thoi_gian || Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss'),
+        payload.phan_loai || 'Ghi chú kho',
+        payload.tu_khoa || '',
+        payload.noi_dung || '',
+        payload.nguon || 'Hội thoại KhoAI',
+        payload.trang_thai || 'Đang áp dụng'
+      ];
+      var data = sh.getDataRange().getValues();
+      for (var i = 1; i < data.length; i++) {
+        if (String(data[i][0]).trim() === id) {
+          sh.getRange(i + 1, 1, 1, 7).setValues([row]);
+          return ContentService.createTextOutput(JSON.stringify({ ok: true, mode: 'updated', id: id })).setMimeType(ContentService.MimeType.JSON);
         }
       }
+      sh.appendRow(row);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, mode: 'inserted', id: id })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    if (targetRow > 0) {
-      sh.getRange(targetRow, 1, 1, rowVals.length).setValues([rowVals]);
-    } else {
-      sh.appendRow(rowVals);
+    // 2. Tự ghi link Google Sheet mới vào tab AI_NguonData để mọi máy cùng nhận
+    if (action === 'upsert_source') {
+      var sh2 = ss.getSheetByName('AI_NguonData') || ss.insertSheet('AI_NguonData');
+      if (sh2.getLastRow() === 0) {
+        sh2.appendRow(['Ten_Nguon', 'Link_Google_Sheet', 'Tab_Cho_Phep', 'Trang_Thai']);
+      }
+      var link = String(payload.url || '').trim();
+      var sid = String(payload.sheet_id || '').trim();
+      var row2 = [
+        String(payload.label || 'Google Sheet mới').trim(),
+        link,
+        String(payload.allowed_tabs || '').trim(),
+        String(payload.trang_thai || 'Đang áp dụng').trim()
+      ];
+      var data2 = sh2.getDataRange().getValues();
+      for (var j = 1; j < data2.length; j++) {
+        var oldLink = String(data2[j][1] || '');
+        if ((sid && oldLink.indexOf(sid) !== -1) || (link && oldLink.trim() === link)) {
+          sh2.getRange(j + 1, 1, 1, 4).setValues([row2]);
+          return ContentService.createTextOutput(JSON.stringify({ ok: true, mode: 'updated', sheet_id: sid })).setMimeType(ContentService.MimeType.JSON);
+        }
+      }
+      sh2.appendRow(row2);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, mode: 'inserted', sheet_id: sid })).setMimeType(ContentService.MimeType.JSON);
     }
 
-    return ContentService
-      .createTextOutput(JSON.stringify({ ok: true, id: rec.ID, sheet: tabName, updated: targetRow > 0 }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unknown action: ' + action })).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
-    return ContentService
-      .createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
-      .setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);
   }
 }

@@ -1958,6 +1958,32 @@ class WarehouseDataEngine:
         except Exception:
             return 0
 
+    def push_source_to_registry(
+        self,
+        sheet_id: str,
+        label: str,
+        url: str,
+        allowed_tabs: list[str] | None = None,
+        trang_thai: str = "Đang áp dụng",
+        webapp_url: str = "https://script.google.com/macros/s/AKfycbwW5EwjhPfL24mSjK4k8jSessvKVuBdyZuduFhukbGtApLYnRjOe9GOPC7eczP-75Qm/exec",
+    ) -> dict[str, Any]:
+        """Tự động đẩy link Google Sheet mới vừa dán trong app lên tab AI_NguonData qua Apps Script doPost."""
+        try:
+            payload = {
+                "action": "upsert_source",
+                "sheet_id": sheet_id,
+                "label": label,
+                "url": url,
+                "allowed_tabs": ", ".join(allowed_tabs or []),
+                "trang_thai": trang_thai,
+            }
+            r = httpx.post(webapp_url, json=payload, timeout=15.0, follow_redirects=True)
+            if r.status_code == 200 and r.text.strip().startswith("{"):
+                return r.json()
+            return {"ok": False, "error": f"HTTP {r.status_code}"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+
     async def sync_all_google_sheets(self, force_reload: bool = False) -> dict[str, Any]:
         """Tải song song toàn bộ danh sách Google Sheets đã kết nối (tự kéo thêm link mới từ tab AI_NguonData), chỉ ghi đĩa & cập nhật SQLite khi nội dung thực sự thay đổi."""
         ensure_directories()

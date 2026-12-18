@@ -109,7 +109,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="1.4.2",
+    version="1.4.3",
     lifespan=lifespan,
 )
 
@@ -242,6 +242,14 @@ async def learn_google_sheet_endpoint(req: LearnGoogleSheetRequest) -> dict[str,
     try:
         res = await data_engine.sync_from_google_sheet(req.sheet_url, label=req.label)
         slug_label = res.get("label") or req.label or res.get("sheet_id", "")[:10]
+        asyncio.create_task(
+            asyncio.to_thread(
+                data_engine.push_source_to_registry,
+                str(res.get("sheet_id") or ""),
+                slug_label,
+                req.sheet_url,
+            )
+        )
         src_marker = f"Google Sheets: {slug_label}"
         matched_tables = [t["table_name"] for t in data_engine.get_catalog() if t["source_file"] == src_marker]
         analysis = await asyncio.to_thread(
@@ -582,6 +590,14 @@ async def sync_google_sheet_endpoint(req: GoogleSheetSyncRequest) -> dict[str, A
     try:
         before_tables = {t["table_name"] for t in data_engine.get_catalog()}
         res = await data_engine.sync_from_google_sheet(req.sheet_url, label=req.label)
+        asyncio.create_task(
+            asyncio.to_thread(
+                data_engine.push_source_to_registry,
+                str(res.get("sheet_id") or ""),
+                res.get("label") or req.label or "Google Sheet mới",
+                req.sheet_url,
+            )
+        )
         update_settings(
             google_sheet_url=req.sheet_url,
             auto_sync_minutes=req.auto_sync_minutes,

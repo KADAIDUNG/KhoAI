@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from dotenv import load_dotenv, set_key
 
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
