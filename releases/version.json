@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.4.7",
+  "version": "1.5.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Fix 7 loi sau kiem thu 2 trieu cau hoi: fast-path tuc thi cho tai lieu PDF SAP MM/ISO/JD/SOW/OC, fast-path cham cong van tay v_cham_cong_van_tay (sua loi ten co chu Anh nhu Do Anh Kiet), sua tieu de PDF (bo Trang 1), sua OT 'nhieu nhat', sua ngay dau cham '17.12' va loc SQL injection."
+  "notes": "Nang cap KhoAI v1.5.0 thong minh chuan Claude/GPT/Gemini: tri nho hoi thoai da luot, phan tich chuyen sau da buoc, tu hieu Google Sheet moi + SQL tu sua loi, RAG PDF/Word nang cao, giao dien chat Markdown/bang dep + sao chep + dinh kem file truc tiep trong chat."
 }

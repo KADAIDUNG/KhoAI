@@ -8,7 +8,7 @@ function doPost(e) {
   try {
     var payload = JSON.parse((e && e.postData && e.postData.contents) ? e.postData.contents : '{}');
     var action = payload.action || '';
-    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var ss = SpreadsheetApp.openById('1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc');
 
     // 1. Tự ghi kiến thức AI học được vào tab AI_TriThuc
     if (action === 'upsert_memory') {

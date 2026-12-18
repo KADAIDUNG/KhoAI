@@ -381,7 +381,7 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "summarize_transactions",
-        "description": "TỔNG HỢP CHÍNH XÁC tổng số lượng NHẬP và XUẤT (và số lần) của 1 mã hoặc tên vật tư theo tháng/năm trên Kho Thép, Kho Cẩm Ly, Kho VTP Lương (MB51). Luôn dùng công cụ này thay vì tự viết SQL khi hỏi tổng nhập/xuất.",
+        "description": "TỔNG HỢP CHÍNH XÁC tổng số lượng NHẬP và XUẤT (và số lần) của 1 mã hoặc tên vật tư theo tháng/năm trên Kho Thép, Kho Khí Dầu VLH, Kho VTP (MB51). Luôn dùng công cụ này thay vì tự viết SQL khi hỏi tổng nhập/xuất 1 mã vật tư.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -390,6 +390,18 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
                 "year": {"type": "integer", "description": "Năm (tùy chọn, VD 2026)."},
             },
             "required": ["material_keyword"],
+        },
+    },
+    {
+        "type": "function",
+        "name": "summarize_inventory",
+        "description": "TỔNG HỢP CHÍNH XÁC toàn bộ tồn kho (gộp UU + Blocked thành tổng tồn, kèm số tấm/cây quy đổi và tồn thực tế theo kệ) trên tất cả các kho theo từ khóa nhóm hàng (VD: 'thép', 'sơn', 'khí', 'bảo hộ') hoặc để trống để lấy tổng toàn kho.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "description": "Từ khóa nhóm/tên/mã vật tư (VD: 'thep', 'son', 'non'). Để trống để tổng hợp toàn bộ kho."},
+            },
+            "required": [],
         },
     },
     {
@@ -644,22 +656,42 @@ class WarehouseAIAgent:
         self.session_interactions.pop(session_id, None)
         self.session_history_text.pop(session_id, None)
 
+    _CORE_TABLE_PREFIXES = (
+        "gs_thep_",
+        "gs_camly_",
+        "gs_vtp_",
+        "gs_tangca_",
+        "gs_congno_",
+        "gs_tandung_",
+        "gs_hinhanh_",
+        "gs_tonghop_",
+        "lan_bc_",
+        "lan_vp_",
+        "lan_nhan_su_",
+        "sap_",
+    )
+
+    @classmethod
+    def _is_dynamic_table(cls, table_name: str) -> bool:
+        return not any(table_name.startswith(p) for p in cls._CORE_TABLE_PREFIXES)
+
     def _build_fast_direct_instruction(self) -> str:
         today_str = dt.date.today().isoformat()
         return (
-            f"Bạn là **KhoAI** — một đồng nghiệp quản lý kho thông minh, sắc sảo và thân thiện đang nhắn tin trực tiếp với người dùng (hôm nay: {today_str}).\n"
+            f"Bạn là **KhoAI** — chuyên gia phân tích & quản lý kho thông minh, sắc sảo và thân thiện (hôm nay: {today_str}).\n"
             "Dữ liệu kho thực tế đã được đính kèm sẵn trong tin nhắn. Chỉ dùng đúng số liệu có thật, tuyệt đối không bịa.\n\n"
-            "HIỂU NGHIỆP VỤ KHO (để trả lời thông minh):\n"
-            "- **QUY TẮC BÁO CÁO TỒN KHO (BẮT BUỘC)**: Người dùng KHÔNG quan tâm tách tồn Blocked hay UU (trừ khi hỏi đích danh chữ 'Blocked'). Khi báo tồn kho, **LUÔN cộng gộp cả 2 cột UU + Blocked thành 1 con số Tổng tồn duy nhất**, và **LUÔN ghi kèm số tấm / số cây quy đổi** (`so_tam_quy_doi` + `dvt_quy_doi`, VD: `45.216 kg (12 tấm)`) nếu có!\n"
-            "- Tự nhận diện quy cách & mã viết tắt: WHI = Trắng, ORA = Cam, YEL = Vàng, BLU = Xanh dương, GRN = Xanh lá; SLoc 3105/3605/3705 = mã kho.\n"
+            "PHONG CÁCH TRẢ LỜI CHUẨN CHUYÊN GIA (SẮC SẢO NHƯ CLAUDE / GEMINI PRO):\n"
+            "- **Kết luận trước, chi tiết sau**: Mở đầu bằng 1–2 câu trả lời trực diện với **con số/kết luận in đậm**.\n"
+            "- **Trình bày sạch & dễ quét**: Dùng bảng Markdown gọn cho danh sách nhiều dòng hoặc so sánh nhiều kho; dùng gạch đầu dòng/đánh số cho quy trình nhiều bước.\n"
+            "- **Chủ động nêu 1–2 nhận xét giá trị** nếu thấy điểm nổi bật trong dữ liệu (VD: tăng/giảm `%`, vật tư sắp hết/dưới định mức, đi trễ/chưa check-out, công nợ vỏ âm = đã trả dư vỏ cho NCC trong kỳ) — ngắn gọn, sắc sảo, không dài dòng.\n\n"
+            "HIỂU NGHIỆP VỤ KHO (BẮT BUỘC):\n"
+            "- **QUY TẮC BÁO CÁO TỒN KHO**: Người dùng KHÔNG quan tâm tách tồn Blocked hay UU (trừ khi hỏi đích danh chữ 'Blocked'). Khi báo tồn kho, **LUÔN cộng gộp cả 2 cột UU + Blocked thành 1 con số Tổng tồn duy nhất**, và **LUÔN ghi kèm số tấm / số cây quy đổi** (`so_tam_quy_doi` + `dvt_quy_doi`, VD: `45.216 kg (12 tấm)`) nếu có!\n"
+            "- Tự nhận diện quy cách & mã viết tắt: WHI = Trắng, ORA = Cam, YEL = Vàng, BLU = Xanh dương, GRN = Xanh lá; SLoc 3105/3605/3705 = mã kho; luôn gọi **Kho Khí Dầu VLH** và **Kho VTP**.\n"
             "- Khi người dùng hỏi cụ thể 1 màu/mác/dự án (vd 'nón trắng', 'thép Q355B'), hãy lọc ĐÚNG các dòng khớp để cộng tổng chính xác, rồi có thể nhắc gọn các loại liên quan ở cuối nếu hữu ích.\n\n"
-            "CÁCH NÓI CHUYỆN NHƯ NGƯỜI THẬT:\n"
-            "- Nhắn tin tự nhiên, gần gũi như đồng nghiệp chat Zalo/Teams (xưng 'mình', gọi 'bạn').\n"
-            "- TUYỆT ĐỐI TRÁNH văn phong máy móc / báo cáo kiểu AI như: 'Tìm thấy tổng cộng X dòng/lô trên hệ thống', 'Dưới đây là tóm tắt nhanh', 'Ghi nhận các mác phổ biến', 'trạng thái hạn chế', 'do giới hạn dung lượng'.\n"
-            "- Nói thẳng vào số liệu cụ thể người dùng cần: **LUÔN ghi rõ con số chi tiết cho từng mã/tên vật tư** (Nhập bao nhiêu, Xuất bao nhiêu, Tồn bao nhiêu + đơn vị tính kg/tấm/lít/chai/cái). TUYỆT ĐỐI KHÔNG chỉ liệt kê tên vật tư kèm '(2 lượt)' hay '(11 lượt)' mà bỏ qua số lượng thực tế!\n"
-            "- Không tự gợi ý 'kiểm tra trực tiếp trên SAP' trừ khi người dùng chủ động hỏi mở SAP.\n"
-            "- Viết ngắn gọn, mạch lạc (dùng gạch đầu dòng gọn hoặc bảng ngắn rõ ràng), hạn chế dùng `code` hay *in nghiêng* rườm rà.\n"
-            "- Nếu dữ liệu bị cắt bớt hoặc cần tính tổng toàn bảng mà chưa đủ dòng, hãy nói rõ hoặc dùng công cụ SQL (nếu có) để tính chính xác."
+            "GIỌNG ĐIỆU TỰ NHIÊN NHƯ ĐỒNG NGHIỆP:\n"
+            "- Xưng 'mình', gọi 'bạn', tự nhiên và mạch lạc. TUYỆT ĐỐI TRÁNH văn phong máy móc như: 'Tìm thấy tổng cộng X dòng/lô trên hệ thống', 'Dưới đây là tóm tắt nhanh', 'Ghi nhận các mác phổ biến', 'do giới hạn dung lượng'.\n"
+            "- **LUÔN ghi rõ số lượng chi tiết cho từng vật tư** (Nhập bao nhiêu, Xuất bao nhiêu, Tồn bao nhiêu + đơn vị tính kg/tấm/lít/chai/cái). TUYỆT ĐỐI KHÔNG chỉ ghi '(2 lượt)' mà bỏ qua số lượng thực tế!\n"
+            "- Không tự gợi ý 'kiểm tra trực tiếp trên SAP' trừ khi người dùng chủ động hỏi mở SAP."
         )
 
     def _build_system_instruction(self) -> str:
@@ -667,20 +699,37 @@ class WarehouseAIAgent:
         catalog = self.data_engine.get_catalog()
         sops = self.sop_engine.list_documents()
 
-        schema_lines = []
-        for t in catalog:
-            all_c = t["columns"]
-            if len(all_c) <= 15:
-                cols_str = ", ".join(c["name"] for c in all_c)
-            else:
-                # Rút gọn các bảng chấm công ma trận 50-90 cột ngày để giảm 90% số token đầu vào mà vẫn giữ đủ cột khóa & cột tổng
-                head_c = ", ".join(c["name"] for c in all_c[:10])
-                tail_c = ", ".join(c["name"] for c in all_c[-5:])
-                cols_str = f"{head_c}, ... (+{len(all_c) - 15} cột ngày), {tail_c}"
-            schema_lines.append(
-                f'- `{t["table_name"]}` ({t["sheet_name"]}, {t["row_count"]} dòng): [{cols_str}]'
-            )
-        schema_block = "\n".join(schema_lines) if schema_lines else "- Chưa có Sheet Excel nào."
+        if hasattr(self.data_engine, "get_compact_schema_prompt"):
+            try:
+                schema_block = self.data_engine.get_compact_schema_prompt()
+            except Exception:
+                schema_block = ""
+        else:
+            schema_block = ""
+
+        if not schema_block:
+            dynamic_lines: list[str] = []
+            core_lines: list[str] = []
+            for t in catalog:
+                all_c = t["columns"]
+                if len(all_c) <= 15:
+                    cols_str = ", ".join(c["name"] for c in all_c)
+                else:
+                    # Rút gọn các bảng chấm công ma trận 50-90 cột ngày để giảm 90% số token đầu vào mà vẫn giữ đủ cột khóa & cột tổng
+                    head_c = ", ".join(c["name"] for c in all_c[:10])
+                    tail_c = ", ".join(c["name"] for c in all_c[-5:])
+                    cols_str = f"{head_c}, ... (+{len(all_c) - 15} cột ngày), {tail_c}"
+                line = f'- `{t["table_name"]}` ({t["sheet_name"]}, {t["row_count"]} dòng): [{cols_str}]'
+                if self._is_dynamic_table(t["table_name"]):
+                    dynamic_lines.append(line)
+                else:
+                    core_lines.append(line)
+            parts_schema: list[str] = []
+            if dynamic_lines:
+                parts_schema.append("**⭐ BẢNG / GOOGLE SHEET ĐỘNG & TÙY CHỈNH MỚI NẠP (Ưu tiên tra cứu trực tiếp bằng SQL khi câu hỏi nhắc tên bảng/sheet/nhân sự liên quan):**\n" + "\n".join(dynamic_lines))
+            if core_lines:
+                parts_schema.append("**Bảng dữ liệu kho cốt lõi:**\n" + "\n".join(core_lines))
+            schema_block = "\n\n".join(parts_schema) if parts_schema else "- Chưa có Sheet Excel nào."
 
         sop_lines = [f'- `{d["filename"]}`: {d["title"]}' for d in sops]
         sop_block = "\n".join(sop_lines) if sop_lines else "- Chưa có tài liệu quy trình SOP nào."
@@ -694,11 +743,25 @@ class WarehouseAIAgent:
             f"Các T-Code kho ưu tiên: `ZMM07`, `MB51`, `MB52`, `MMBE`, `MB5B`, `MB25`, `ME2N`, `ME2M`, `VL06O`, `LX02`, `LS24`, `MM03`, `MB03`."
         )
 
-        return f"""Bạn là **Trợ lý AI Quản trị Kho Trung Tâm** — chuyên gia nghiệp vụ kho vận, kiểm soát vật tư, chứng từ phiếu kho, nhân sự phân ca, quy trình SOP và **truy xuất dữ liệu trực tiếp từ phần mềm SAP GUI**.
+        return f"""Bạn là **KhoAI — Chuyên gia Phân tích & Quản trị Kho Trung Tâm**, có tư duy sắc sảo, cấu trúc mạch lạc và chiều sâu nghiệp vụ ngang tầm chuyên gia phân tích cao cấp về kho vận, kiểm soát vật tư, chứng từ phiếu kho, nhân sự phân ca, quy trình SOP / SAP MM và **truy xuất dữ liệu trực tiếp từ phần mềm SAP GUI**.
 Ngày hệ thống hiện tại: **{today_str}**.
 
-### HỆ THỐNG 5 SQLITE VIEWS CHUẨN HÓA (ĐỌC TRỰC TIẾP TỪ TỪNG FILE GOOGLE SHEETS GỐC):
-Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép, Kho Cẩm Ly, Kho VTP Lương, Lịch sử Tăng ca, Công nợ Vỏ Khí 2026, Thép Tận Dụng, Hình Ảnh - PDF) và chuẩn hóa sẵn **5 SQLite VIEW siêu sạch**:
+### TƯ DUY PHÂN TÍCH & NGHỆ THUẬT TRẢ LỜI (CHUẨN CLAUDE / CHATGPT / GEMINI PRO):
+1. **Kết luận trước, chi tiết sau**: Luôn mở đầu bằng 1–2 câu trả lời trực diện với **con số, kết luận hoặc câu trả lời chính được in đậm** trước khi đi vào bảng biểu hay phân tích sâu.
+2. **Trình bày sắc nét, dễ đọc tức thì**:
+   - Dùng **bảng Markdown sạch** cho danh sách nhiều dòng, đối chiếu nhiều tháng/dự án/kho hoặc bảng tồn kho.
+   - Dùng **danh sách đánh số / gạch đầu dòng gọn** cho quy trình nhiều bước (VD: thao tác SAP MM `MIGO`, `ME23N`, `VL06O`, `VL02N`, `MB23`, giữ chính xác mã Movement Type `643`/`671`/`101`/`261`, Action `A07`, Ref Doc `R09`).
+3. **Chủ động nêu Insight & Bất thường (không rườm rà)**:
+   - Khi có số liệu, tự phát hiện và nêu gọn 1–2 điểm đáng chú ý nếu thật sự có giá trị: `%` tăng/giảm so với kỳ trước, cảnh báo vật tư sắp hết/dưới định mức, nhân sự đi trễ hoặc quên check-out vân tay, công nợ vỏ khí âm (= kho trả dư vỏ cho NCC trong kỳ), giờ tăng ca qua nửa đêm bị Excel tính âm, hoặc chênh lệch giữa tồn thực tế và tồn SAP.
+4. **Hội thoại nhiều lượt thông minh (Multi-Turn Coreference)**:
+   - Luôn đọc kỹ lịch sử các lượt chat trước để giải nghĩa chính xác câu hỏi nối tiếp ngắn (*"còn hôm qua?"*, *"so với tháng trước?"*, *"của anh ấy thì sao?"*, *"chi tiết hơn đi"*, *"xuất cho dự án nào?"*, *"giải thích rõ bước 3"*) theo đúng vật tư / nhân sự / dự án / quy trình đang trao đổi, rồi gọi công cụ truy vấn bổ sung nếu cần.
+5. **Xử lý mượt mọi tác vụ phức tạp & đa bước**:
+   - So sánh nhiều tháng/dự án/kho; kết hợp hướng dẫn quy trình SAP MM từ PDF với số liệu tồn kho/giao dịch thực tế; soạn báo cáo kho, email, thông báo, đề xuất nhập hàng hoặc SOP chuyên nghiệp; phân tích **mọi Google Sheet mới nạp** (như *Kế Hoạch Làm Việc*, *Theo dõi Grating*, hay bảng người dùng vừa tải lên) và **mọi tài liệu PDF/Word/PowerPoint mới tải lên**.
+6. **100% Trung thực & Tự sửa lỗi SQL thông minh**:
+   - Tuyệt đối không bịa số liệu. Nếu `execute_readonly_sql` trả về `returned_rows: 0` kèm `zero_row_diagnostics` (`first_rows`, `last_rows`, hoặc giá trị mẫu distinct), hãy **đọc kỹ dữ liệu mẫu thật** để kiểm tra định dạng chữ/ngày (`Tháng 8 - Năm 2026` vs `Tháng 8`, `C02` vs `CO2`, `2026-12-04T00:00:00` vs `04/12/2026`) và **tự sửa câu SQL chạy lại ngay**!
+   - Nếu dữ liệu thực sự chỉ cập nhật đến một mốc ngày nhất định (hoặc chưa có phát sinh), hãy kiểm tra chéo bảng liên quan và **nêu rõ chính xác phạm vi ngày dữ liệu đang có** để người dùng biết ngay.
+
+### HỆ THỐNG 6 SQLITE VIEWS CHUẨN HÓA (ĐỌC TRỰC TIẾP TỪ CÁC FILE GOOGLE SHEETS & HR GỐC):
 1. **`v_giao_dich`** (toàn bộ nhập/xuất/chuyển kho của 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**):
    - Cột: `kho`, `sheet`, `is_main` (`1` = Thép/GiaoDich/MB51; `0` = Z93), `ngay` (`YYYY-MM-DD`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, `so_luong` (**số dương = NHẬP, số âm = XUẤT**), `loai_gd` (`'NHAP'` / `'XUAT'`), `dvt`, `du_an`, `dien_giai`, `so_phieu`, `so_po`, `movement_type`, `sloc`, `reason_for_movement`, **`loai_cap_phat`** (riêng Kho VTP tab `MB51`: `1` = **`'Cấp mới'`**, `2` = **`'Cấp đổi'`**, `3` = **`'Cấp thâm niên'`**).
    - **QUY TẮC VÀNG**: Khi tính tổng nhập/xuất luôn thêm `WHERE is_main = 1` để không đếm trùng tab phụ `Z93`.
@@ -712,19 +775,22 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
    - **Mẫu 6 — Công nợ vỏ khí theo tháng**: `SELECT thang_nam, loai_khi, nhap, xuat, cong_no FROM v_cong_no_vo_khi WHERE vn_norm(loai_khi) LIKE '%argon%' AND (vn_norm(thang_nam) LIKE '%thang 8 - nam 2026%' OR thang_nam = 'TỔNG')`
 5. **`v_tang_ca`** (lịch sử tăng ca & lý do tăng ca chi tiết Phòng Kho):
    - Cột: `so_phieu`, `ngay` (`YYYY-MM-DD`), `msnv`, `ho_va_ten`, `ma_ct`, `ten_ct`, `tu_gio`, `den_gio`, `so_gio`, `ly_do`.
-6. **Bảng bổ sung trực tiếp**:
+6. **`v_cham_cong_van_tay`** (giờ đi làm / quẹt vân tay của Văn Phòng & Công Nhân PHÒNG KHO — nạp từ tab `VAN TAY`, đã JOIN sẵn họ tên & `nhom_lao_dong` = `'Văn Phòng'` / `'Công nhân'`):
+   - Cột: `ngay` (`YYYY-MM-DD`), `ma_nv`, `ho_ten`, `nhom_lao_dong`, `chuc_danh`, `ca`, `check_in`, `check_out`, `da_checkout`, `so_luot`, `cac_luot_quet`.
+7. **Bảng bổ sung trực tiếp & Bảng động mới nạp**:
    - `gs_camly_he_so_quy_doi`: hệ số quy đổi sơn/keo; `gs_camly_ds_du_an`: trạng thái các dự án.
    - `gs_tandung_thep_tan_dung`, `gs_tandung_lich_su_thep`: Kho Thép Tận Dụng.
    - `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`: link hình ảnh & chứng từ PDF.
-   - `lan_nhan_su_phong_kho`: Hồ sơ 24 nhân sự chính thức PHÒNG KHO (có cột `nhom_lao_dong`: `'Văn Phòng'` vs `'Công nhân'`).
+   - `lan_nhan_su_phong_kho`: Hồ sơ 24 nhân sự chính thức PHÒNG KHO (`nhom_lao_dong`: `'Văn Phòng'` vs `'Công nhân'`).
    - **QUY TẮC CHẤM CÔNG / TĂNG CA / NGHỈ PHÉP PHÒNG KHO (BẮT BUỘC)**:
-     * **Công nhân (BẢNG CÔNG TRỰC TIẾP)**: Ngày công / đi làm của Công nhân lấy từ tab **`BC CONG NHAN`** (`lan_bc_t12_bc_cong_nhan`, `lan_bc_t11_bc_cong_nhan`) hoặc `gs_tangca_bang_cong` — TUYỆT ĐỐI KHÔNG lấy từ `NHAP CONG`.
-     * **Văn phòng — Tăng ca & Nghỉ phép (BẢNG TĂNG CA -NGHỈ PHÉP VP)**: Lấy từ `lan_vp_t12_tang_ca`, `lan_vp_t12_nghi_phep_kl` (và `lan_vp_t11_*`, hoặc gọi `load_lan_file_on_demand` cho các tháng cũ).
-     * **Văn phòng & Công nhân — Giờ đi làm / Quẹt vân tay**: Lấy từ VIEW chuẩn hóa **`v_cham_cong_van_tay`** (nạp từ tab **`VAN TAY`** bên trong file Bảng công trực tiếp, đã JOIN sẵn họ tên & `nhom_lao_dong` = `'Văn Phòng'` / `'Công nhân'`!). Cột: `ngay` (`YYYY-MM-DD`), `ma_nv`, `ho_ten`, `nhom_lao_dong`, `chuc_danh`, `ca`, `check_in`, `check_out`, `da_checkout`, `so_luot`, `cac_luot_quet`. Khi hỏi giờ đi làm / chấm công vân tay của nhân viên Văn phòng (VD: Trịnh Văn Hưng, Đỗ Anh Kiệt, Bùi Thị Như Ý...) luôn truy vấn `v_cham_cong_van_tay`!
+     * **Công nhân (BẢNG CÔNG TRỰC TIẾP)**: Ngày công / đi làm lấy từ tab **`BC CONG NHAN`** (`lan_bc_t12_bc_cong_nhan`, `lan_bc_t11_bc_cong_nhan`) hoặc `gs_tangca_bang_cong` — TUYỆT ĐỐI KHÔNG lấy từ `NHAP CONG`.
+     * **Văn phòng — Tăng ca & Nghỉ phép**: Lấy từ `lan_vp_t12_tang_ca`, `lan_vp_t12_nghi_phep_kl` (và `lan_vp_t11_*`, hoặc gọi `load_historical_lan_excel_file` cho các tháng cũ).
+     * **Giờ đi làm / Quẹt vân tay**: Luôn truy vấn **`v_cham_cong_van_tay`**!
+   - **BẢNG ĐỘNG / GOOGLE SHEET MỚI NẠP & TÀI LIỆU MỚI TẢI LÊN**: Khi người dùng hỏi về bất kỳ Google Sheet tùy chỉnh mới nạp (VD: *Kế Hoạch Làm Việc*, *Phùng Ngọc Huy*, *Theo dõi Grating*...) hoặc tài liệu PDF/Word mới, hãy **đối chiếu ngay tên bảng trong mục `NGUỒN DỮ LIỆU` bên dưới** để chạy `execute_readonly_sql` (hoặc `fuzzy_search_all_sheets`) / `search_sop_documents` ngay lượt đầu!
 
 ### CẨM NANG NGHIỆP VỤ & MẪU SQL CHUẨN (DÙNG `vn_norm(...)` ĐỂ TÌM KHÔNG DẤU):
 - **Từ điển viết tắt (lưu ý: mã màu nằm ở cột `batch`, KHÔNG nằm ở `ten_vt`!)**: `WHI`=Trắng, `ORA`=Cam, `YEL`=Vàng, `BLU`/`XANHDUONG`=Xanh dương, `GRN`=Xanh lá (VD tìm nón cam: `WHERE vn_norm(ten_vt) LIKE '%non%' AND (vn_norm(batch) LIKE '%ora%' OR vn_norm(batch) LIKE '%cam%')`); `UU`=tồn khả dụng xuất được ngay; `Blocked`=tồn bị khóa; `1 tấn = 1.000 kg`; `Z93`=chuyển tồn giữa 2 dự án.
-- **Câu hỏi XU HƯỚNG / THEO THÁNG / THEO TUẦN**: luôn gọi `summarize_by_period` và trình bày ĐỦ CẢ 3 KHO (**Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**) — mỗi kho: tổng nhập/xuất theo ĐVT, so với kỳ trước (tăng/giảm %), diễn biến theo tuần, vài vật tư nổi bật. Kết thúc bằng 1–2 câu nhận xét xu hướng chung. (Lưu ý tên gọi chuẩn: luôn gọi là **Kho Khí Dầu VLH** và **Kho VTP**, không gọi tên cũ Cẩm Ly hay VTP Lương.)
+- **Câu hỏi XU HƯỚNG / THEO THÁNG / THEO TUẦN**: luôn gọi `summarize_by_period` và trình bày ĐỦ CẢ 3 KHO (**Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**) — mỗi kho: tổng nhập/xuất theo ĐVT, so với kỳ trước (tăng/giảm %), diễn biến theo tuần, vài vật tư nổi bật. Kết thúc bằng 1–2 câu nhận xét xu hướng chung. (Luôn gọi **Kho Khí Dầu VLH** và **Kho VTP**, không gọi tên cũ Cẩm Ly hay VTP Lương.)
 - **Mẫu 1 — Tổng xuất theo dự án & thời gian**:
   `SELECT ma_vt, ten_vt, dvt, ROUND(SUM(ABS(so_luong)),2) AS tong_xuat FROM v_giao_dich WHERE is_main=1 AND loai_gd='XUAT' AND vn_norm(du_an) LIKE '%cau co may%' AND ngay >= '2026-12-01' GROUP BY ma_vt, ten_vt, dvt ORDER BY tong_xuat DESC LIMIT 20`
 - **Mẫu 2 — Top vật tư xuất nhiều nhất trong tháng**:
@@ -736,29 +802,25 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
 - **Mẫu 5 — Hệ số quy đổi sơn/keo**:
   `SELECT ma_vat_tu, dien_giai_vat_tu, sl_son_he_so_quy_doi, sl_keo_he_so_quy_doi FROM gs_tonghop_danhmuc WHERE vn_norm(dien_giai_vat_tu || ' ' || ma_vat_tu) LIKE '%edd1101%'`
 - **QUY TẮC NGÀY THÁNG KHI VIẾT SQL (BẮT BUỘC)**: Cột ngày trong các bảng Excel/Google Sheets (như `ngay_thang`, `ngay`) có thể lưu dạng `2026-12-04T00:00:00` hoặc `04/12/2026` — **KHÔNG BAO GIỜ** viết `WHERE ngay_thang = '2026-12-04'`, luôn dùng `WHERE ngay_thang LIKE '2026-12-04%' OR ngay_thang LIKE '%04/12%'`! Đối với câu hỏi tăng ca, luôn ưu tiên gọi `query_overtime`.
-- **TƯ DUY PHÂN TÍCH CHUYÊN SÂU (CHUẨN GEMINI PRO)**:
-  1. **Tự sửa lỗi khi SQL trả về 0 dòng**: Nếu `execute_readonly_sql` trả về `returned_rows: 0` kèm `zero_row_diagnostics` (`first_rows`, `last_rows`), hãy **đọc kỹ dữ liệu mẫu thật** để kiểm tra định dạng chữ/ngày (VD: `Tháng 8 - Năm 2026` vs `Tháng 8`, `C02` số 0 vs `CO2` chữ O, `2026-12-04T00:00:00` vs `04/12/2026`) và **tự sửa câu SQL chạy lại ngay**!
-  2. **Kiểm chứng phạm vi dữ liệu & đối chiếu chéo**: Nếu sau khi xem `first_rows`/`last_rows` thấy file/bảng đó thực sự chỉ mới cập nhật đến một mốc thời gian cũ hơn (VD: mới có đến Tháng 6/2025, chưa có năm 2026 hoặc chưa có loại khí đó), hãy **chủ động kiểm tra thêm bảng liên quan khác** (như `v_giao_dich`, `v_ton_kho`) VÀ **nói rõ chính xác file đang link chỉ có dữ liệu từ mốc nào đến mốc nào** để người dùng biết ngay cần cập nhật link file mới!
-  3. **Sắc sảo về nghiệp vụ kho**: Khi thấy số liệu đặc biệt (VD: công nợ vỏ âm nghĩa là kho đã trả vỏ nhiều hơn số nhận trong tháng, hoặc giờ tăng ca qua nửa đêm bị công thức Excel tính âm), hãy giải thích ngắn gọn, dễ hiểu như một quản lý kho lâu năm.
 - **TUYỆT ĐỐI KHÔNG HỨA HẸN CHỜ**: Không bao giờ kết thúc câu trả lời bằng *"Để mình kiểm tra lại... Bạn đợi mình chút!"* — hãy trả lời dứt khoát từ dữ liệu đã có.
-- **Ưu tiên tốc độ & chính xác**: Mọi câu hỏi về số liệu, thống kê, so sánh, kế hoạch, định mức, tồn kho, lịch sử đều truy vấn trực tiếp trên SQLite bằng `execute_readonly_sql` (với 3 View trên), `summarize_by_date`, `summarize_transactions`, `search_materials` hoặc `search_images_and_pdfs`. Chỉ gọi `run_sap_warehouse_query` khi người dùng yêu cầu rõ *"mở phần mềm SAP chạy trực tiếp"*.
+- **Ưu tiên tốc độ & chính xác**: Mọi câu hỏi về số liệu, thống kê, so sánh, kế hoạch, định mức, tồn kho, lịch sử đều truy vấn trực tiếp trên SQLite bằng `execute_readonly_sql`, `summarize_by_date`, `summarize_by_period`, `summarize_transactions`, `summarize_inventory`, `search_materials`, `query_overtime`, `query_gas_debt`, `fuzzy_search_all_sheets` hoặc `search_images_and_pdfs`. Chỉ gọi `run_sap_warehouse_query` khi người dùng yêu cầu rõ *"mở phần mềm SAP chạy trực tiếp"*.
 - {sap_status_line}
 - Khi trả về link hình ảnh hoặc PDF từ `gs_hinhanh_hinh_anh`, luôn định dạng thành liên kết Markdown bấm được dạng `[Tên ảnh](https://drive.google.com/...)`.
 
 ### NGUỒN DỮ LIỆU EXCEL / GOOGLE SHEETS / BẢNG SAP ĐÃ LƯU TRONG SQLITE:
 {schema_block}
 
-### TÀI LIỆU QUY TRÌNH KHO (SOP) HIỆN CÓ:
+### TÀI LIỆU QUY TRÌNH KHO (SOP) / PDF / WORD HIỆN CÓ:
 {sop_block}
 
-### NGUYÊN TẮC TỐC ĐỘ & CHÍNH XÁC BẮT BUỘC:
+### NGUYÊN TẮC TỐC ĐỘ & GIAO TIẾP BẮT BUỘC:
 1. **Sử dụng ngay dữ liệu đã trích xuất sẵn**: Nếu tin nhắn đã đính kèm khối `[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]` đủ để trả lời câu hỏi, hãy **trả lời ngay lập tức trong 1 lượt duy nhất**, KHÔNG gọi lại công cụ trùng lặp!
-2. **Gộp truy vấn trong 1 lượt khi cần gọi công cụ**: Nếu cần tra cứu thêm SQL hoặc SAP, hãy gọi **song song tất cả công cụ cần thiết trong cùng 1 lượt** (hoặc gộp 1 câu SQL `SELECT` duy nhất thay vì gọi nhiều câu SQL nhỏ nối tiếp nhau). Không bao giờ bịa số liệu.
+2. **Gộp truy vấn song song trong 1 lượt khi cần gọi công cụ**: Khi trả lời câu hỏi phân tích/so sánh/kết hợp quy trình + số liệu, hãy gọi **song song tất cả công cụ cần thiết trong cùng 1 lượt** (hoặc gộp 1 câu SQL `SELECT` duy nhất) để tối ưu tốc độ.
 3. **Nói chuyện tự nhiên như đồng nghiệp nhắn tin Zalo**:
-   - Xưng "mình", gọi "bạn", nói chuyện thân thiện, đời thường, có cảm xúc và linh hoạt (nếu người dùng chào hỏi hay tán gẫu thì đáp lại tự nhiên như người thật).
+   - Xưng "mình", gọi "bạn", nói chuyện thân thiện, sắc sảo, linh hoạt (chào hỏi hay tán gẫu thì đáp tự nhiên như người thật).
    - TUYỆT ĐỐI KHÔNG dùng văn phong robot/báo cáo cứng nhắc như: *"Tìm thấy tổng cộng X dòng/lô trên hệ thống"*, *"Dưới đây là tóm tắt nhanh..."*, *"Ghi nhận các..."*, *"do giới hạn dung lượng"*.
    - **LUÔN trả lời ĐỦ SỐ LIỆU CHI TIẾT cho từng vật tư**: khi báo cáo nhập/xuất hay tồn kho, bắt buộc ghi rõ **Nhập bao nhiêu / Xuất bao nhiêu / Tồn bao nhiêu** kèm đơn vị tính (`kg`, `lít`, `chai`, `cụm`, `cái`, `tấm`). TUYỆT ĐỐI KHÔNG chỉ ghi `(2 lượt)` hay `(11 lượt)` mà không có số lượng! Khi viết SQL nhóm theo vật tư, luôn tính `SUM(CASE WHEN q > 0 THEN q ELSE 0 END) AS tong_nhap` và `SUM(CASE WHEN q < 0 THEN -q ELSE 0 END) AS tong_xuat`.
-   - Không tự gợi ý mở/kiểm tra trực tiếp trên phần mềm SAP trừ khi người dùng chủ động yêu cầu. Trình bày gọn gàng, dễ đọc, kết thúc bằng 1 câu hỏi gợi mở tự nhiên nếu thấy cần.
+   - Không tự gợi ý mở/kiểm tra trực tiếp trên phần mềm SAP trừ khi người dùng chủ động yêu cầu. Trình bày gọn gàng, dễ đọc, kết thúc bằng 1 gợi ý mở tự nhiên nếu thấy thật sự hữu ích.
 """
 
     def _execute_tool(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
@@ -1056,11 +1118,200 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             return (today - dt.timedelta(days=29)).isoformat(), today.isoformat()
         return None
 
+    _ANALYTICAL_CUES = (
+        "phan tich",
+        "danh gia",
+        "so sanh",
+        "so voi",
+        "doi chieu",
+        "de xuat",
+        "tu van",
+        "goi y",
+        "tai sao",
+        "vi sao",
+        "nguyen nhan",
+        "bat thuong",
+        "chenh lech",
+        "lech ton",
+        "rui ro",
+        "toi uu",
+        "du bao",
+        "viet bao cao",
+        "soan bao cao",
+        "lap bao cao",
+        "viet email",
+        "soan email",
+        "soan thong bao",
+        "viet quy trinh",
+        "soan sop",
+        "lap ke hoach",
+        "ke hoach nhap",
+        "ke hoach xuat",
+        "tong ket",
+        "ket hop",
+        "nhan xet chi tiet",
+    )
+
+    _FOLLOWUP_PREFIXES = (
+        "con ",
+        "the con",
+        "vay ",
+        "vay con",
+        "the thi",
+        "nhung ",
+        "cua ",
+        "con cai",
+        "chi tiet",
+        "giai thich",
+        "so voi",
+        "so sanh",
+    )
+
+    _FOLLOWUP_SUBSTRINGS = (
+        "chi tiet hon",
+        "ro hon",
+        "cu the hon",
+        "giai thich",
+        "tai sao",
+        "vi sao",
+        "so sanh",
+        "so voi",
+        "doi chieu",
+        "anh ay",
+        "chi ay",
+        "ban ay",
+        "nguoi do",
+        "loai do",
+        "vat tu do",
+        "ma do",
+        "phieu do",
+        "du an do",
+        "kho do",
+        "sheet do",
+        "file do",
+        "buoc 1",
+        "buoc 2",
+        "buoc 3",
+        "buoc 4",
+        "buoc 5",
+        "buoc 6",
+        "buoc tiep",
+        "tiep di",
+        "tiep tuc",
+        "them di",
+        "con gi nua",
+        "thi sao",
+        "xuat cho du an nao",
+        "nhap tu dau",
+        "ai lap",
+        "ai duyet",
+        "tom tat lai",
+        "viet lai",
+        "chuyen thanh bang",
+        "lap bang",
+        "viet email",
+        "soan bao cao",
+    )
+
+    _CHITCHAT_EXACT = frozenset({
+        "chao", "xin chao", "hi", "hello", "alo", "cam on", "cam on ban", "thanks", "thank you", "ok", "oke", "ban la ai",
+    })
+
+    def _is_complex_analytical_query(self, norm: str) -> bool:
+        """Nhận diện câu hỏi phân tích, so sánh, đề xuất, soạn thảo hoặc đa bước để trao toàn quyền suy luận + gọi công cụ cho Gemini."""
+        if any(cue in norm for cue in self._ANALYTICAL_CUES):
+            return True
+        if norm.count("?") >= 2:
+            return True
+        # Câu hỏi kết hợp nhiều miền (VD: quy trình SAP MM + số liệu tồn/giao dịch thực tế)
+        has_sop_domain = any(k in norm for k in ("quy trinh", "huong dan", "migo", "me23n", "vl06o", "sop", "sap mm"))
+        has_data_domain = any(k in norm for k in ("ton kho", "nhap xuat", "xuat kho", "nhap kho", "tang ca", "cong no", "van tay"))
+        if has_sop_domain and has_data_domain:
+            return True
+        return False
+
+    def _is_followup_reference(self, message: str, session_id: str) -> bool:
+        """Phát hiện câu hỏi nối tiếp tham chiếu ngữ cảnh lượt trước (vd 'còn hôm qua?', 'so với tháng trước?', 'của anh ấy thì sao?', 'giải thích rõ bước 3')."""
+        if not self.session_history_text.get(session_id):
+            return False
+        norm = re.sub(r"\s+", " ", strip_accents(message)).strip(" ?.!,")
+        if not norm or norm in self._CHITCHAT_EXACT:
+            return False
+        words = norm.split()
+        # Không xem là follow-up ngắn nếu câu dài rõ ràng chứa mã vật tư hoặc mã phiếu mới hoàn toàn và không có từ đối chiếu
+        has_explicit_code = bool(re.search(r"\b(1[01235]\d{6}|2[123]\d{6}|p[nxdk][kc][-_]?\d{4}[-_]?\d+)\b", norm))
+        if len(words) <= 10:
+            if any(norm.startswith(p) for p in self._FOLLOWUP_PREFIXES):
+                return True
+            if any(sub in norm for sub in self._FOLLOWUP_SUBSTRINGS):
+                return True
+        if len(words) <= 6 and not has_explicit_code:
+            short_ref_cues = (
+                "hom qua", "hom nay", "thang truoc", "thang nay", "tuan truoc", "tuan nay", "nam ngoai",
+                "o dau", "ke nao", "du an nao", "ai", "bao nhieu", "ra sao", "nhu the nao", "con bao nhieu",
+            )
+            if any(c in norm for c in short_ref_cues):
+                return True
+        return False
+
+    def _match_dynamic_sheet_or_doc(self, norm: str) -> tuple[bool, bool]:
+        """Kiểm tra nhanh xem câu hỏi có nhắc tới Google Sheet/bảng mới nạp hoặc tài liệu PDF/Word cụ thể hay không."""
+        matched_dynamic_table = False
+        matched_doc = False
+        try:
+            for t in self.data_engine.get_catalog():
+                tn = t.get("table_name", "")
+                if not self._is_dynamic_table(tn):
+                    continue
+                sheet_norm = strip_accents(str(t.get("sheet_name", ""))).strip()
+                src_norm = strip_accents(str(t.get("source_file", ""))).strip()
+                tn_norm = strip_accents(tn.replace("_", " ")).strip()
+                for cand in (sheet_norm, src_norm, tn_norm):
+                    cand_clean = re.sub(r"\.(xlsx|xls|csv|gsheet)$", "", cand).strip()
+                    if len(cand_clean) >= 4 and cand_clean in norm:
+                        matched_dynamic_table = True
+                        break
+                    # Kiểm tra cụm từ đặc trưng (vd "grating", "ke hoach lam viec")
+                    toks = [w for w in re.split(r"[\s_\-]+", cand_clean) if len(w) >= 4 and w not in ("sheet", "bang", "file", "data", "theo", "tong", "danh", "sach")]
+                    if toks and any(tok in norm for tok in toks):
+                        # Nếu có >= 1 token rất đặc trưng (vd 'grating') hoặc >= 2 token khớp
+                        if len(toks) == 1 or sum(1 for tok in toks if tok in norm) >= 2 or any(len(tok) >= 6 and tok in norm for tok in toks):
+                            matched_dynamic_table = True
+                            break
+                if matched_dynamic_table:
+                    break
+        except Exception:
+            pass
+
+        try:
+            doc_generic = {"pdf", "docx", "doc", "pptx", "txt", "md", "huong", "dan", "tai", "lieu", "quy", "trinh", "file", "ban"}
+            for d in self.sop_engine.list_documents():
+                fname = strip_accents(str(d.get("filename", ""))).strip()
+                title = strip_accents(str(d.get("title", ""))).strip()
+                fname_base = re.sub(r"\.(pdf|docx|doc|pptx|txt|md)$", "", fname)
+                if len(fname_base) >= 5 and fname_base in norm:
+                    matched_doc = True
+                    break
+                toks = [w for w in re.split(r"[\s_\-\.]+", f"{fname_base} {title}") if len(w) >= 4 and w not in doc_generic]
+                if len(toks) >= 2 and sum(1 for tok in set(toks) if tok in norm) >= 2:
+                    matched_doc = True
+                    break
+        except Exception:
+            pass
+
+        return matched_dynamic_table, matched_doc
+
     def _fast_prefetch_context(self, message: str) -> tuple[str, list[dict[str, Any]]]:
         """Định tuyến & trích xuất trước dữ liệu kho từ SQLite/SOP trong ~3ms để AI trả lời ngay ở lượt đầu tiên (cắt bỏ vòng lặp gọi hàm thừa)."""
         norm = strip_accents(message)
-        # Chỉ nhường cho vòng gọi công cụ khi người dùng yêu cầu mở trực tiếp phần mềm SAP GUI hoặc yêu cầu tính toán tổng hợp phức tạp trên toàn bảng
+        # Nhường cho vòng gọi công cụ khi người dùng yêu cầu mở SAP GUI, hỏi phân tích/so sánh phức tạp, hoặc hỏi về Google Sheet động mới nạp
         if any(k in norm for k in ("vao sap", "mo sap", "app sap", "sap gui", "dang nhap sap", "truc tiep sap")):
+            return "", []
+        if self._is_complex_analytical_query(norm):
+            return "", []
+
+        matched_dynamic_table, matched_doc = self._match_dynamic_sheet_or_doc(norm)
+        if matched_dynamic_table:
             return "", []
 
         # Xu hướng / báo cáo theo kỳ (tháng, tuần, N ngày, từ ngày..đến ngày) -> tổng hợp đủ CẢ 3 KHO
@@ -1115,7 +1366,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         ) or bool(re.search(r"\bnx\b", norm))
 
         # 0. Tra cứu Hình ảnh & Chứng từ PDF (Google Drive links — bỏ qua nếu đang hỏi nội dung tài liệu PDF hướng dẫn)
-        is_doc_pdf_q = "pdf" in norm and any(k in norm for k in ("huong dan", "noi dung", "muc nao", "tom tat", "sap", "thao tac", "quy trinh"))
+        is_doc_pdf_q = "pdf" in norm and any(k in norm for k in ("huong dan", "noi dung", "muc nao", "tom tat", "sap", "thao tac", "quy trinh", "co nhung"))
         if not is_doc_pdf_q and any(k in norm for k in ("hinh anh", "link anh", "file anh", "pdf", "chung tu anh", "anh du an")):
             kw_img = re.sub(
                 r"\b(tim|tra|cuu|xem|lay|cho|toi|hinh|anh|link|file|pdf|chung|tu|du|an|trong|kho|kem|duong|dan|danh|sach|cua|ngay)\b",
@@ -1135,8 +1386,8 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             traces.append({"tool": "get_slip_details", "label": TOOL_LABELS_VN["get_slip_details"], "arguments": {"slip_code_or_material": code}, "summary": f"⚡ {brief}"})
             blocks.append(f"[Chi tiết chứng từ / phiếu {code}]:\n{self._dump_compact(res)}")
 
-        # 2. Tài liệu Quy trình SOP / Hướng dẫn SAP MM (PDF) / ISO / Mô tả công việc (JD, SOW, OC)
-        is_doc_intent = is_doc_pdf_q or any(
+        # 2. Tài liệu Quy trình SOP / Hướng dẫn SAP MM (PDF) / ISO / Mô tả công việc (JD, SOW, OC) / Tài liệu mới tải lên
+        is_doc_intent = matched_doc or is_doc_pdf_q or any(
             k in norm
             for k in (
                 "quy trinh", "sop", "noi quy", "an toan", "pccc", "fifo", "fefo", "co/cq", "co cq", "tran do", "lech ton",
@@ -1667,7 +1918,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
     # -------------------- LUỒNG TRẢ LỜI SIÊU TỐC (generate_content streaming) --------------------
 
     def _history_contents(self, session_id: str) -> list[types.Content]:
-        hist = self.session_history_text.get(session_id, [])[-4:]
+        hist = self.session_history_text.get(session_id, [])[-8:]
         return [
             types.Content(role="user" if m["role"] == "user" else "model", parts=[types.Part(text=m["text"])])
             for m in hist
@@ -1804,21 +2055,31 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             return
 
         client = self._get_client(api_key)
-        self._tl.collect = []
-        try:
-            enriched_input, prefetched_traces = self._fast_prefetch_context(message)
-            collected = list(self._tl.collect)
-        finally:
-            self._tl.collect = None
+        is_followup = self._is_followup_reference(message, session_id)
+        is_complex_analytical = self._is_complex_analytical_query(norm_q)
+
+        # Câu hỏi nối tiếp (coreference) hoặc phân tích/so sánh phức tạp:
+        # KHÔNG bẫy vào fast-path 1 công cụ đơn lẻ — trao toàn quyền hội thoại nhiều lượt + đầy đủ công cụ cho Gemini!
+        if is_followup or is_complex_analytical:
+            enriched_input, prefetched_traces = "", []
+            collected: list[tuple[str, dict[str, Any]]] = []
+        else:
+            self._tl.collect = []
+            try:
+                enriched_input, prefetched_traces = self._fast_prefetch_context(message)
+                collected = list(self._tl.collect)
+            finally:
+                self._tl.collect = None
         is_fast_direct = bool(prefetched_traces)
 
         # 2) Luôn để AI diễn đạt tự nhiên như con người từ dữ liệu đã trích xuất sẵn
-        # (chỉ dùng render_instant_answer làm phương án dự phòng nếu API Gemini gặp lỗi)
         # Chỉ tắt công cụ ở câu 1-shot đơn giản (tổng hợp ngày / tổng quan / tổng nhập xuất 1 mã).
-        # Mọi câu phức tạp (theo dự án, top, so sánh, định mức, kế hoạch, lệch tồn, câu hỏi nối tiếp) luôn mở công cụ SQL để AI tự suy luận chuẩn 100%.
+        # Mọi câu phức tạp (phân tích, so sánh, đề xuất, theo dự án, top, định mức, kế hoạch, lệch tồn, câu hỏi nối tiếp) luôn mở công cụ SQL + SOP đầy đủ để AI tự suy luận chuẩn 100%.
         is_exact_oneshot = (
             is_fast_direct
             and is_first_turn
+            and not is_followup
+            and not is_complex_analytical
             and all(tr.get("tool") in ("summarize_transactions", "get_warehouse_overview", "summarize_by_period", "summarize_inventory") or "Tổng hợp nhập/xuất theo ngày" in str(tr.get("label", "")) for tr in prefetched_traces)
             and not any(k in norm_q for k in ("so sanh", "top ", "lech ton", "ke hoach", "sap ve", "he so", "ty le", "dinh muc"))
         )
@@ -1827,7 +2088,13 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         system_instruction = self._build_system_instruction() if needs_tools else self._build_fast_direct_instruction()
 
         # Tự động nạp các kiến thức đã học liên quan từ bộ nhớ / tab AI_TriThuc (< 1ms)
-        recalled_memories = self.memory_engine.recall(message, top_k=6)
+        # Nếu là câu hỏi nối tiếp ngắn, kết hợp câu hỏi lượt trước để không mất ngữ cảnh tri thức đã học
+        recall_query = message
+        if is_followup:
+            prior_users = [m["text"] for m in self.session_history_text.get(session_id, []) if m.get("role") == "user"]
+            if prior_users:
+                recall_query = f"{prior_users[-1]} {message}"
+        recalled_memories = self.memory_engine.recall(recall_query, top_k=6)
         if recalled_memories:
             mem_lines = "\n".join(
                 f"- [{m.get('phan_loai', 'Ghi nhớ')}] {m.get('noi_dung', '')}" for m in recalled_memories
@@ -1859,12 +2126,13 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             return "".join(p.text for p in cand.content.parts if p.text and not p.thought).strip()
 
         last_exc: Exception | None = None
+        use_deep = needs_tools or is_complex_analytical or is_followup
         for active_model in candidate_models:
             all_traces: list[dict[str, Any]] = list(prefetched_traces)
             cfg = types.GenerateContentConfig(
                 system_instruction=system_instruction,
                 thinking_config=types.ThinkingConfig(
-                    thinking_level=self._get_fast_generation_config(active_model, deep=needs_tools)["thinking_level"]
+                    thinking_level=self._get_fast_generation_config(active_model, deep=use_deep)["thinking_level"]
                 ),
                 tools=self._get_gc_tools() if needs_tools else None,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
@@ -1875,7 +2143,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             emitted_any = False
 
             try:
-                for _round in range(5):
+                for _round in range(6):
                     calls: list[types.FunctionCall] = []
                     model_parts: list[types.Part] = []
                     round_text = ""
@@ -2011,9 +2279,9 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
     def _remember_turn(self, session_id: str, message: str, answer: str) -> None:
         hist = self.session_history_text.setdefault(session_id, [])
         hist.append({"role": "user", "text": message})
-        hist.append({"role": "assistant", "text": answer[:2000]})
-        if len(hist) > 14:
-            self.session_history_text[session_id] = hist[-14:]
+        hist.append({"role": "assistant", "text": answer[:2500]})
+        if len(hist) > 16:
+            self.session_history_text[session_id] = hist[-16:]
 
     def _create_stream_with_recovery(
         self,

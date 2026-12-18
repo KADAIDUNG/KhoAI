@@ -19,6 +19,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initMiniMode();
   loadDashboard();
   initSpeechRecognition();
+  initChatFileDrop();
 });
 
 // ==================== TIỆN ÍCH GIAO DIỆN ====================
@@ -64,6 +65,76 @@ async function openFullWindow() {
 function scrollChatToBottom() {
   const c = document.getElementById("chatMessages");
   if (c) c.scrollTop = c.scrollHeight;
+}
+
+/** Hiển thị thông báo toast gọn nhẹ (kind: info | ok | err | warn) */
+function showToast(message, kind = "info", durationMs = 3600) {
+  const host = document.getElementById("toastContainer");
+  if (!host) return;
+  const toast = document.createElement("div");
+  toast.className = `toast-item toast-${kind}`;
+  const iconName = kind === "ok" ? "check" : kind === "err" ? "x" : "sparkles";
+  toast.innerHTML = `${icon(iconName)}<span>${escapeHtml(message)}</span>`;
+  host.appendChild(toast);
+  requestAnimationFrame(() => toast.classList.add("show"));
+  setTimeout(() => {
+    toast.classList.remove("show");
+    setTimeout(() => toast.remove(), 220);
+  }, durationMs);
+}
+
+/** Sao chép văn bản vào clipboard (hỗ trợ cả HTTP nội bộ) */
+async function copyTextToClipboard(text) {
+  const str = String(text || "");
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(str);
+      return true;
+    } catch (_) {}
+  }
+  const ta = document.createElement("textarea");
+  ta.value = str;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  ta.style.left = "-9999px";
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand("copy");
+  } catch (_) {}
+  ta.remove();
+  return ok;
+}
+
+function flashCopyButton(btn, ok) {
+  if (!btn) return;
+  if (!btn.dataset.origHtml) btn.dataset.origHtml = btn.innerHTML;
+  btn.classList.toggle("copied", !!ok);
+  btn.innerHTML = ok ? `${icon("check")}<span>Đã sao chép</span>` : `${icon("x")}<span>Lỗi</span>`;
+  clearTimeout(btn._copyTimer);
+  btn._copyTimer = setTimeout(() => {
+    btn.classList.remove("copied");
+    btn.innerHTML = btn.dataset.origHtml;
+  }, 1800);
+}
+
+async function copyAssistantMessage(btn) {
+  const content = btn.closest(".msg-content");
+  const bubble = content ? content.querySelector(".msg-bubble") : null;
+  if (!bubble) return;
+  const raw = bubble.dataset.rawMarkdown || bubble.innerText || "";
+  const ok = await copyTextToClipboard(raw.trim());
+  flashCopyButton(btn, ok);
+}
+
+async function copyCodeBlock(btn) {
+  const block = btn.closest(".code-block");
+  const codeEl = block ? block.querySelector("pre code") : null;
+  if (!codeEl) return;
+  const ok = await copyTextToClipboard(codeEl.textContent || "");
+  flashCopyButton(btn, ok);
 }
 
 // ==================== ĐIỀU HƯỚNG GIAO DIỆN ====================
@@ -202,8 +273,17 @@ async function reloadWarehouseData() {
 // ==================== CHAT AI ====================
 
 function autoResizeTextarea(el) {
+  if (!el) return;
+  const maxH = state.isMini ? 96 : 126; // ~4-5 dòng mượt mà
   el.style.height = "auto";
-  el.style.height = Math.min(el.scrollHeight, 200) + "px";
+  if (!el.value) {
+    el.style.height = "";
+    el.style.overflowY = "hidden";
+    return;
+  }
+  const nextH = Math.min(el.scrollHeight, maxH);
+  el.style.height = nextH + "px";
+  el.style.overflowY = el.scrollHeight > maxH ? "auto" : "hidden";
 }
 
 function handleInputKeydown(e) {
@@ -283,12 +363,32 @@ function renderFollowups(container, followups) {
   container.appendChild(fBar);
 }
 
+function renderMessageFooter(container, sec) {
+  if (!container) return;
+  const existing = container.querySelector(".msg-footer");
+  if (existing) existing.remove();
+  const footer = document.createElement("div");
+  footer.className = "msg-footer";
+
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "msg-action-btn copy-msg-btn";
+  copyBtn.title = "Sao chép toàn bộ nội dung phản hồi";
+  copyBtn.innerHTML = `${icon("copy")}<span>Sao chép</span>`;
+  copyBtn.onclick = () => copyAssistantMessage(copyBtn);
+  footer.appendChild(copyBtn);
+
+  if (sec) {
+    const meta = document.createElement("span");
+    meta.className = "msg-meta";
+    meta.innerHTML = `${icon("clock")}<span>${escapeHtml(String(sec))} giây</span>`;
+    footer.appendChild(meta);
+  }
+  container.appendChild(footer);
+}
+
 function renderElapsed(container, sec) {
-  if (!sec) return;
-  const meta = document.createElement("div");
-  meta.className = "msg-meta";
-  meta.innerHTML = `${icon("clock")}<span>${escapeHtml(String(sec))} giây</span>`;
-  container.appendChild(meta);
+  renderMessageFooter(container, sec);
 }
 
 async function sendPrompt(messageText) {
@@ -370,22 +470,30 @@ async function sendPrompt(messageText) {
 
         if (evt.type === "trace") {
           ensureTraceBox();
-          addTrace(traceBox, evt.trace || {});
+          const t = evt.trace || {};
+          addTrace(traceBox, t);
+          if (!content && loadingRow.isConnected) {
+            const lbl = loadingRow.querySelector(".thinking-shimmer");
+            if (lbl && t.label) lbl.textContent = `Đang phân tích: ${t.label}...`;
+          }
           scrollChatToBottom();
         } else if (evt.type === "delta") {
           ensureLiveRow();
           accumulated += evt.text || "";
+          bubble.dataset.rawMarkdown = accumulated;
           bubble.innerHTML = renderMarkdown(accumulated);
           scrollChatToBottom();
         } else if (evt.type === "replace") {
           ensureLiveRow();
           accumulated = evt.text || "";
+          bubble.dataset.rawMarkdown = accumulated;
           bubble.innerHTML = renderMarkdown(accumulated);
           scrollChatToBottom();
         } else if (evt.type === "done") {
           ensureLiveRow();
+          bubble.dataset.rawMarkdown = accumulated;
           bubble.classList.remove("streaming");
-          renderElapsed(content, evt.elapsed_sec);
+          renderMessageFooter(content, evt.elapsed_sec);
           renderFollowups(content, evt.suggested_followups || []);
           scrollChatToBottom();
         }
@@ -418,14 +526,14 @@ function appendUserMessage(text) {
   scrollChatToBottom();
 }
 
-function appendLoadingMessage() {
+function appendLoadingMessage(labelText = "Đang suy nghĩ & phân tích...") {
   const container = document.getElementById("chatMessages");
   const { row, content } = createAssistantRow();
   row.classList.add("loading");
   content.innerHTML = `
-    <div class="loading-line">
-      <div class="typing-dots"><span></span><span></span><span></span></div>
-      <span>Đang tra cứu dữ liệu kho...</span>
+    <div class="thinking-indicator">
+      <span class="thinking-orb" aria-hidden="true"></span>
+      <span class="thinking-shimmer">${escapeHtml(labelText)}</span>
     </div>`;
   container.appendChild(row);
   scrollChatToBottom();
@@ -444,13 +552,126 @@ function appendAssistantMessage(markdown, toolTraces, followups, elapsedSec) {
 
   const bubble = document.createElement("div");
   bubble.className = "msg-bubble markdown-body";
+  bubble.dataset.rawMarkdown = markdown || "";
   bubble.innerHTML = renderMarkdown(markdown);
   content.appendChild(bubble);
 
-  renderElapsed(content, elapsedSec);
+  renderMessageFooter(content, elapsedSec);
   container.appendChild(row);
   renderFollowups(content, followups);
   scrollChatToBottom();
+}
+
+// ==================== ĐÍNH KÈM / KÉO THẢ FILE NGAY KHUNG CHAT ====================
+
+const ALLOWED_ATTACH_EXTS = [".xlsx", ".csv", ".pdf", ".docx", ".pptx", ".md", ".txt", ".png", ".jpg", ".jpeg", ".webp"];
+
+function initChatFileDrop() {
+  const chatView = document.getElementById("view-chat");
+  const overlay = document.getElementById("chatDropOverlay");
+  if (!chatView || !overlay) return;
+  let dragDepth = 0;
+
+  const hasFiles = (e) => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes("Files");
+
+  chatView.addEventListener("dragenter", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    overlay.classList.add("active");
+  });
+
+  chatView.addEventListener("dragover", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+
+  chatView.addEventListener("dragleave", (e) => {
+    if (!hasFiles(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) overlay.classList.remove("active");
+  });
+
+  chatView.addEventListener("drop", (e) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    overlay.classList.remove("active");
+    const file = e.dataTransfer.files && e.dataTransfer.files[0];
+    if (file) uploadChatAttachment(file);
+  });
+}
+
+function handleChatFileAttach(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  uploadChatAttachment(file);
+}
+
+async function uploadChatAttachment(file) {
+  if (!file || state.isSending) return;
+  const lower = file.name.toLowerCase();
+  const isAllowed = ALLOWED_ATTACH_EXTS.some((ext) => lower.endsWith(ext));
+  if (!isAllowed) {
+    showToast(`Định dạng '${file.name}' chưa được hỗ trợ. Chọn PDF, Word, Excel, PowerPoint hoặc Ảnh.`, "warn", 4500);
+    return;
+  }
+
+  state.isSending = true;
+  const sendBtn = document.getElementById("sendBtn");
+  const attachBtn = document.getElementById("attachFileBtn");
+  if (sendBtn) sendBtn.disabled = true;
+  if (attachBtn) {
+    attachBtn.disabled = true;
+    attachBtn.classList.add("uploading");
+  }
+
+  const hero = document.getElementById("welcomeHero");
+  if (hero) hero.style.display = "none";
+  document.querySelectorAll("#chatMessages .followup-bar").forEach((el) => el.remove());
+
+  const sizeKb = Math.max(1, Math.round(file.size / 1024));
+  appendUserMessage(`📎 Đính kèm tài liệu: ${file.name} (${sizeKb.toLocaleString("vi-VN")} KB)`);
+  const loadingRow = appendLoadingMessage(`Đang đọc & nạp '${file.name}' vào Kho Tri Thức AI...`);
+
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("note", "");
+
+  try {
+    const res = await fetch("/api/learn/upload-file", { method: "POST", body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Không thể nạp file (HTTP ${res.status})`);
+
+    if (loadingRow.isConnected) loadingRow.remove();
+
+    const analysis = data.analysis || {};
+    const memId = analysis.memory && analysis.memory.id ? ` (\`${analysis.memory.id}\`)` : "";
+    const summaryText = analysis.summary ? `\n\n> **Tóm tắt AI tự học:** ${analysis.summary}` : "";
+    const replyMd = `✅ **${data.message || `Đã nạp thành công '${file.name}'`}**${memId}${summaryText}\n\nBạn có thể đặt câu hỏi ngay về nội dung tài liệu này!`;
+
+    const followups =
+      Array.isArray(analysis.suggested_questions) && analysis.suggested_questions.length
+        ? analysis.suggested_questions
+        : [`Tóm tắt nội dung chính trong tài liệu "${file.name}"`];
+
+    appendAssistantMessage(replyMd, [{ label: "Nạp & tự học tài liệu", summary: file.name }], followups);
+    showToast(`Đã nạp '${file.name}' vào Kho Tri Thức AI`, "ok");
+    loadDashboard();
+  } catch (err) {
+    if (loadingRow.isConnected) loadingRow.remove();
+    appendAssistantMessage(`⚠️ Không thể nạp file \`${file.name}\`: ${err.message}`, [], []);
+    showToast(`Lỗi nạp file: ${err.message}`, "err", 4500);
+  } finally {
+    state.isSending = false;
+    if (sendBtn) sendBtn.disabled = false;
+    if (attachBtn) {
+      attachBtn.disabled = false;
+      attachBtn.classList.remove("uploading");
+    }
+  }
 }
 
 async function resetConversation() {
@@ -503,8 +724,12 @@ function formatInline(text) {
     tokens.push(html);
     return token;
   };
-  // Mã nội dòng (giữ nguyên, không xử lý tiếp)
-  s = s.replace(/`([^`]+)`/g, (_m, code) => stash(`<code>${code}</code>`));
+  // Mã nội dòng (giữ nguyên, không xử lý tiếp) — gắn pill badge nổi bật cho SAP T-Code / mã ngắn
+  s = s.replace(/`([^`]+)`/g, (_m, code) => {
+    const isCodeBadge = /^[A-Z0-9][A-Z0-9_\/-]{1,15}$/.test(code) && /[A-Z0-9]/.test(code);
+    const cls = isCodeBadge ? "code-pill code-tcode" : "code-pill";
+    return stash(`<code class="${cls}">${code}</code>`);
+  });
   // Liên kết Markdown [Tên hiển thị](https://...)
   s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, lbl, url) =>
     stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${lbl} ↗</a>`)
@@ -540,6 +765,7 @@ function renderMarkdown(md) {
 
     // Khối mã ```
     if (trimmed.startsWith("```")) {
+      const langLabel = trimmed.slice(3).trim().split(/\s+/)[0] || "";
       i++;
       const codeLines = [];
       while (i < lines.length && !lines[i].trim().startsWith("```")) {
@@ -547,7 +773,14 @@ function renderMarkdown(md) {
         i++;
       }
       i++; // bỏ qua dòng đóng ```
-      html += `<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>`;
+      html +=
+        `<div class="code-block">` +
+        `<div class="code-block-header">` +
+        `<span class="code-lang">${escapeHtml(langLabel || "Mã")}</span>` +
+        `<button type="button" class="code-copy-btn" onclick="copyCodeBlock(this)" title="Sao chép đoạn mã">${icon("copy")}<span>Sao chép</span></button>` +
+        `</div>` +
+        `<pre><code>${escapeHtml(codeLines.join("\n"))}</code></pre>` +
+        `</div>`;
       continue;
     }
 
@@ -610,14 +843,14 @@ function renderMarkdown(md) {
       continue;
     }
 
-    // Blockquote
+    // Blockquote -> Callout card
     if (trimmed.startsWith(">")) {
       const qLines = [];
       while (i < lines.length && lines[i].trim().startsWith(">")) {
         qLines.push(lines[i].trim().replace(/^>\s?/, ""));
         i++;
       }
-      html += `<blockquote>${qLines.map(formatInline).join("<br/>")}</blockquote>`;
+      html += `<blockquote class="callout-card">${qLines.map((l) => decorateWarehouseStatus(formatInline(l))).join("<br/>")}</blockquote>`;
       continue;
     }
 

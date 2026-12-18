@@ -28,6 +28,7 @@ class SopKnowledgeEngine:
         self._idf: dict[str, float] = {}
         self._file_paths: dict[str, Path] = {}
         self._manifest: dict[str, tuple[float, int]] = {}
+        self._chunk_by_pos: dict[tuple[str, int], dict[str, Any]] = {}
 
     def _collect_doc_files(self) -> list[Path]:
         ensure_directories()
@@ -137,6 +138,11 @@ class SopKnowledgeEngine:
         self.docs_meta = docs_meta
         self._file_paths = file_paths
         self._manifest = manifest
+        self._chunk_by_pos = {
+            (ch["filename"], ch["chunk_idx"]): ch
+            for ch in chunks
+            if "chunk_idx" in ch
+        }
         return {
             "documents_count": len(docs_meta),
             "chunks_count": len(chunks),
@@ -215,7 +221,47 @@ class SopKnowledgeEngine:
         if buffer:
             flush()
 
-        return sections
+        # Gộp các đoạn ngắn liền kề (< 400 ký tự) trong cùng tài liệu để không bị cắt đứt giữa chừng quy trình nhiều bước
+        merged: list[dict[str, Any]] = []
+        for sec in sections:
+            if (
+                merged
+                and (len(merged[-1]["content"]) < 400 or len(sec["content"]) < 400)
+                and (len(merged[-1]["content"]) + len(sec["content"]) + 20) <= 1900
+            ):
+                prev = merged[-1]
+                new_heading = (
+                    prev["section_heading"]
+                    if prev["section_heading"] == sec["section_heading"]
+                    else f"{prev['section_heading']} | {sec['section_heading']}"
+                )
+                if len(new_heading) > 140:
+                    new_heading = prev["section_heading"]
+                combined_content = (
+                    f"{prev['content']}\n\n### {sec['section_heading']}\n{sec['content']}"
+                    if prev["section_heading"] != sec["section_heading"]
+                    else f"{prev['content']}\n\n{sec['content']}"
+                )
+                full_text = f"[{doc_title} - {new_heading}]\n{combined_content}"
+                tokens = tokenize_vn(full_text)
+                merged[-1] = {
+                    "filename": filename,
+                    "doc_title": doc_title,
+                    "section_heading": new_heading,
+                    "content": combined_content,
+                    "norm_text": strip_accents(full_text),
+                    "tokens": tokens,
+                    "token_counts": Counter(tokens),
+                }
+            else:
+                merged.append(sec)
+
+        total_sec = len(merged)
+        for idx, ch in enumerate(merged):
+            ch["chunk_idx"] = idx
+            ch["doc_chunk_count"] = total_sec
+
+        return merged
 
     def list_documents(self) -> list[dict[str, Any]]:
         if not self.docs_meta:
@@ -253,16 +299,83 @@ class SopKnowledgeEngine:
         self.reload()
         return {"filename": safe_name, "title": title.strip()}
 
+    @staticmethod
+    def _extract_code_signals(query: str) -> tuple[list[str], list[str]]:
+        """Trích xuất mã T-Code/viết hoa/mã SAP (MIGO, ME23N, VL06O, A07, R09...) và mã số MVT/PO prefix (643, 671, 4500...)."""
+        known_alpha_codes = {
+            "migo", "miro", "mmbe", "coois", "mvt", "sow", "iso", "sop", "bom", "wbs",
+            "sloc", "gr", "gi", "sto", "pr", "po", "jd",
+        }
+        alnum_codes: list[str] = []
+        num_codes: list[str] = []
+        seen_alnum: set[str] = set()
+        seen_num: set[str] = set()
+
+        for raw_tok in re.findall(r"[A-Za-z0-9][A-Za-z0-9_-]{1,12}", query):
+            low = raw_tok.lower()
+            has_letter = any(c.isalpha() for c in raw_tok)
+            has_digit = any(c.isdigit() for c in raw_tok)
+
+            # 1. Mã hỗn hợp chữ + số (VD: ME23N, VL06O, VL02N, MB23, ZMM07, A07, R09, Z93)
+            if has_letter and has_digit and len(raw_tok) <= 10:
+                if low not in seen_alnum:
+                    seen_alnum.add(low)
+                    alnum_codes.append(raw_tok)
+            # 2. Mã viết hoa toàn bộ >= 3 ký tự (VD: MIGO, SAP, MMBE) hoặc T-code đã biết viết thường
+            elif has_letter and not has_digit and (
+                (raw_tok.isupper() and 2 <= len(raw_tok) <= 8) or low in known_alpha_codes
+            ):
+                if low not in seen_alnum:
+                    seen_alnum.add(low)
+                    alnum_codes.append(raw_tok)
+            # 3. Mã số MVT (3 chữ số như 643, 671, 101, 261) hoặc PO prefix (4+ chữ số như 4500, 4700)
+            elif raw_tok.isdigit() and 3 <= len(raw_tok) <= 10:
+                if raw_tok not in seen_num:
+                    seen_num.add(raw_tok)
+                    num_codes.append(raw_tok)
+
+        return alnum_codes, num_codes
+
+    @staticmethod
+    def _is_doc_list_query(q_norm: str) -> bool:
+        """Nhận diện câu hỏi liệt kê các tài liệu / PDF / Word / SOP hiện có trong kho tri thức."""
+        if not q_norm:
+            return False
+        list_triggers = (
+            "tai lieu nao", "nhung tai lieu", "danh sach tai lieu", "tat ca tai lieu",
+            "bao nhieu tai lieu", "tai lieu hien co", "kho tai lieu", "co tai lieu",
+            "file nao", "nhung file", "danh sach file", "bao nhieu file",
+            "pdf nao", "nhung pdf", "danh sach pdf", "file pdf",
+            "word nao", "file word", "sop nao", "danh sach sop", "quy trinh nao",
+            "co nhung quy trinh", "huong dan nao", "co ban huong dan",
+            "list doc", "available doc", "what doc",
+        )
+        return any(trig in q_norm for trig in list_triggers)
+
+    def _build_docs_list_payload(self) -> list[dict[str, Any]]:
+        return [
+            {
+                "filename": d["filename"],
+                "title": d["title"],
+                "ext": d.get("ext", ""),
+                "sections_count": d.get("sections_count", 0),
+            }
+            for d in self.docs_meta
+        ]
+
     def search(self, query: str, top_k: int = 4) -> dict[str, Any]:
-        """Tìm kiếm BM25 + khớp cụm từ không dấu trên kho tài liệu SOP."""
+        """Tìm kiếm BM25 + khớp cụm từ không dấu + tăng điểm T-Code/MVT + ngữ cảnh mục liền kề trên kho tài liệu SOP."""
         if not self.chunks:
             self.reload()
 
         q_norm = strip_accents(query)
         q_tokens = tokenize_vn(query)
+        wants_doc_list = self._is_doc_list_query(q_norm)
+
         if not q_tokens:
-            return {
+            out: dict[str, Any] = {
                 "query": query,
+                "total_sop_docs": len(self.docs_meta),
                 "results": [
                     {
                         "filename": ch["filename"],
@@ -274,6 +387,13 @@ class SopKnowledgeEngine:
                     for ch in self.chunks[:top_k]
                 ],
             }
+            if wants_doc_list or not out["results"]:
+                out["total_docs_list"] = self._build_docs_list_payload()
+            return out
+
+        alnum_codes, num_codes = self._extract_code_signals(query)
+        alnum_patterns = [(c, re.compile(rf"(?<![A-Za-z0-9]){re.escape(c)}(?![A-Za-z0-9])", re.IGNORECASE)) for c in alnum_codes]
+        num_patterns = [(c, re.compile(rf"(?<![0-9]){re.escape(c)}(?![0-9])")) for c in num_codes]
 
         avg_len = sum(len(ch["tokens"]) for ch in self.chunks) / max(1, len(self.chunks))
         k1 = 1.5
@@ -295,32 +415,75 @@ class SopKnowledgeEngine:
                     score += 0.45
 
             # Thưởng điểm nếu khớp cụm từ liền nhau trong tiêu đề hoặc nội dung
+            heading_title_norm = strip_accents(ch["section_heading"] + " " + ch["doc_title"] + " " + ch["filename"])
             for i in range(len(q_tokens) - 1):
                 bigram = f"{q_tokens[i]} {q_tokens[i + 1]}"
                 if bigram in ch["norm_text"]:
                     score += 1.2
-                if bigram in strip_accents(ch["section_heading"] + " " + ch["doc_title"]):
+                if bigram in heading_title_norm:
                     score += 1.8
 
             if q_norm and len(q_norm) >= 4 and q_norm in ch["norm_text"]:
                 score += 2.5
 
+            # Tăng điểm mạnh cho khớp chính xác SAP T-Code / mã viết hoa / mã MVT / PO prefix
+            raw_head = f"{ch['doc_title']} {ch['section_heading']} {ch['filename']}"
+            raw_content = ch["content"]
+            for _code, pat in alnum_patterns:
+                if pat.search(raw_head):
+                    score += 6.0
+                hits = pat.findall(raw_content)
+                if hits:
+                    score += 4.5 + 0.5 * min(len(hits) - 1, 3)
+
+            for _ncode, pat in num_patterns:
+                if pat.search(raw_head):
+                    score += 4.5
+                hits = pat.findall(raw_content)
+                if hits:
+                    score += 3.5 + 0.4 * min(len(hits) - 1, 3)
+
             if score > 0:
                 scored.append((score, ch))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        top_results = [
-            {
-                "filename": ch["filename"],
+        selected_pairs = scored[: max(1, top_k)]
+        selected_keys = {(ch["filename"], ch.get("chunk_idx", -1)) for _, ch in selected_pairs}
+
+        top_results: list[dict[str, Any]] = []
+        for sc, ch in selected_pairs:
+            fname = ch["filename"]
+            cidx = ch.get("chunk_idx")
+            item: dict[str, Any] = {
+                "filename": fname,
                 "doc_title": ch["doc_title"],
                 "section_heading": ch["section_heading"],
                 "content": ch["content"],
                 "score": round(sc, 3),
             }
-            for sc, ch in scored[: max(1, top_k)]
-        ]
-        return {
+            # Đính kèm gợi ý mục liền kề (prev/next) cho tài liệu nhiều phần để AI không bị đứt mạch quy trình
+            if isinstance(cidx, int) and ch.get("doc_chunk_count", 1) > 1:
+                prev_ch = self._chunk_by_pos.get((fname, cidx - 1))
+                next_ch = self._chunk_by_pos.get((fname, cidx + 1))
+                neighbors: dict[str, str] = {}
+                if prev_ch:
+                    neighbors["prev_section"] = prev_ch["section_heading"]
+                if next_ch:
+                    neighbors["next_section"] = next_ch["section_heading"]
+                    # Nếu đoạn hiện tại ngắn (< 500 ký tự) và đoạn kế tiếp chưa nằm trong top_results, nối thêm phần mở đầu đoạn kế tiếp
+                    if len(ch["content"]) < 500 and (fname, cidx + 1) not in selected_keys:
+                        next_preview = next_ch["content"][:450].strip()
+                        if next_preview:
+                            item["next_section_preview"] = f"[{next_ch['section_heading']}]\n{next_preview}"
+                if neighbors:
+                    item["neighbor_headings"] = neighbors
+            top_results.append(item)
+
+        result_payload: dict[str, Any] = {
             "query": query,
             "total_sop_docs": len(self.docs_meta),
             "results": top_results,
         }
+        if wants_doc_list or not top_results:
+            result_payload["total_docs_list"] = self._build_docs_list_payload()
+        return result_payload

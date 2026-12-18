@@ -482,6 +482,7 @@ class WarehouseDataEngine:
         self._lan_manifest: dict[str, tuple[float, int]] = {}
         self._gsheets_manifest: dict[str, tuple[float, int]] = {}
         self._catalog_cache: list[dict[str, Any]] | None = None
+        self._compact_schema_cache: tuple[int, int, str] | None = None
 
     def get_lan_folders_config(self) -> list[dict[str, Any]]:
         ensure_directories()
@@ -2171,6 +2172,102 @@ class WarehouseDataEngine:
             return result
         finally:
             conn.close()
+
+    def get_compact_schema_prompt(self, max_sample_rows: int = 2) -> str:
+        """Tạo sơ đồ SQLite gọn cho LLM, làm nổi bật các bảng Google Sheets / Excel bổ sung mới kèm 1-2 dòng mẫu thật."""
+        catalog = self.get_catalog()
+        if not catalog:
+            return "- Chưa có bảng dữ liệu Excel/Google Sheets nào."
+
+        cache_key = (id(catalog), max_sample_rows)
+        if self._compact_schema_cache is not None and self._compact_schema_cache[:2] == cache_key:
+            return self._compact_schema_cache[2]
+
+        core_gs_prefixes = tuple(
+            f"gs_{sanitize_identifier(item.get('slug') or '', fallback='')}_"
+            for item in DEFAULT_GOOGLE_SHEETS
+            if item.get("slug")
+        )
+        core_lan_prefixes = ("lan_bc_", "lan_vp_")
+        core_exact = {"lan_nhan_su_phong_kho"}
+
+        def _is_core_table(tname: str) -> bool:
+            if tname in core_exact:
+                return True
+            if any(tname.startswith(p) for p in core_gs_prefixes):
+                return True
+            if any(tname.startswith(p) for p in core_lan_prefixes):
+                return True
+            return False
+
+        def _fmt_cols(cols: list[dict[str, Any]], max_full: int = 15, head: int = 10, tail: int = 5) -> str:
+            if len(cols) <= max_full:
+                return ", ".join(c["name"] for c in cols)
+            head_c = ", ".join(c["name"] for c in cols[:head])
+            tail_c = ", ".join(c["name"] for c in cols[-tail:])
+            return f"{head_c}, ... (+{len(cols) - head - tail} cột), {tail_c}"
+
+        dynamic_tables: list[dict[str, Any]] = []
+        core_tables: list[dict[str, Any]] = []
+        for t in catalog:
+            if _is_core_table(t["table_name"]):
+                core_tables.append(t)
+            else:
+                dynamic_tables.append(t)
+
+        lines: list[str] = []
+
+        if dynamic_tables:
+            lines.append("#### BẢNG DỮ LIỆU MỚI / GOOGLE SHEETS & EXCEL BỔ SUNG (ƯU TIÊN TRUY VẤN SQL TRỰC TIẾP):")
+            conn = self._connect(readonly=True)
+            try:
+                sample_limit = max(1, min(int(max_sample_rows), 3))
+                for t in dynamic_tables:
+                    tname = t["table_name"]
+                    cols_str = _fmt_cols(t["columns"], max_full=18, head=12, tail=5)
+                    src = t.get("source_file", "")
+                    sheet_lbl = t.get("sheet_name", "")
+                    label_desc = sheet_lbl if (not src or src in sheet_lbl) else f"{sheet_lbl} | {src}"
+                    lines.append(f'- `{tname}` ({label_desc}, {t["row_count"]} dòng): [{cols_str}]')
+
+                    # Lấy 1-2 dòng mẫu đại diện (tối đa 6 cột có dữ liệu mỗi dòng) để AI hiểu ngay cấu trúc bảng mới
+                    try:
+                        raw_samples = conn.execute(f'SELECT * FROM "{tname}" LIMIT ?', (sample_limit * 3,)).fetchall()
+                        sample_strs: list[str] = []
+                        for r in raw_samples:
+                            items: list[str] = []
+                            for k, v in dict(r).items():
+                                if k in ("_row_id", "_search_norm") or v in (None, ""):
+                                    continue
+                                v_str = re.sub(r"\s+", " ", str(v)).strip()
+                                if not v_str:
+                                    continue
+                                if len(v_str) > 45:
+                                    v_str = v_str[:42] + "..."
+                                items.append(f"{k}={v_str}")
+                                if len(items) >= 6:
+                                    break
+                            if items:
+                                sample_strs.append("{" + ", ".join(items) + "}")
+                            if len(sample_strs) >= sample_limit:
+                                break
+                        if sample_strs:
+                            lines.append(f'  ↳ Mẫu dữ liệu: {" | ".join(sample_strs)}')
+                    except Exception:
+                        pass
+            finally:
+                conn.close()
+
+        if core_tables:
+            if dynamic_tables:
+                lines.append("#### BẢNG HỆ THỐNG CỐT LÕI:")
+            for t in core_tables:
+                cols_str = _fmt_cols(t["columns"], max_full=15, head=10, tail=5)
+                lines.append(f'- `{t["table_name"]}` ({t["sheet_name"]}, {t["row_count"]} dòng): [{cols_str}]')
+
+        result_text = "\n".join(lines) if lines else "- Chưa có Sheet Excel nào."
+        self._compact_schema_cache = (cache_key[0], cache_key[1], result_text)
+        return result_text
     def list_excel_files(self) -> list[dict[str, Any]]:
         ensure_directories()
         catalog = self.get_catalog()
@@ -3417,26 +3514,102 @@ class WarehouseDataEngine:
                 "returned_rows": len(rows),
                 "rows": rows,
             }
-            # Tự chẩn đoán khi truy vấn trả về 0 dòng: đính kèm cấu trúc cột + 3 dòng thật (đầu & cuối bảng) để AI tự sửa ngay lập tức
+            # Tự chẩn đoán khi truy vấn trả về 0 dòng: đính kèm cấu trúc cột + dòng đầu/cuối + giá trị distinct mẫu để AI tự sửa ngay trong 1 lượt
             if not rows:
                 tbl_matches = re.findall(r'\b(?:FROM|JOIN)\s+["`\[]?([a-zA-Z_][a-zA-Z0-9_]*)["`\]]?', cleaned, flags=re.IGNORECASE)
+                # Trích xuất các tên cột xuất hiện trong mệnh đề WHERE để ưu tiên lấy mẫu distinct
+                where_part = ""
+                m_where = re.search(r"\bWHERE\b(.*)$", cleaned, flags=re.IGNORECASE | re.DOTALL)
+                if m_where:
+                    where_part = m_where.group(1)
+                where_idents = set(re.findall(r"\b([a-zA-Z_][a-zA-Z0-9_]*)\b", where_part.lower()))
+
+                key_col_hints = (
+                    "ngay", "thang", "date", "kho", "loai", "du_an", "project",
+                    "trang_thai", "tinh_trang", "nhom", "ho_ten", "ho_va_ten",
+                    "nhan_vien", "ten_vt", "ma_vt", "ncc", "supplier", "dvt",
+                    "vi_tri", "chuc_danh", "sheet", "ca", "batch", "sloc",
+                )
+
                 diag: list[dict[str, Any]] = []
                 for tn in list(dict.fromkeys(tbl_matches))[:2]:
                     try:
                         total_r = conn.execute(f'SELECT COUNT(*) FROM "{tn}"').fetchone()[0]
+                        tinfo = conn.execute(f'PRAGMA table_info("{tn}")').fetchall()
+                        col_metas = [
+                            {"name": r[1], "type": str(r[2] or "").upper()}
+                            for r in tinfo
+                            if r[1] not in ("_row_id", "_search_norm")
+                        ]
                         first_r = [
                             {k: v for k, v in dict(r).items() if k not in ("_row_id", "_search_norm") and v not in (None, "")}
                             for r in conn.execute(f'SELECT * FROM "{tn}" LIMIT 2').fetchall()
                         ]
-                        last_r = [
-                            {k: v for k, v in dict(r).items() if k not in ("_row_id", "_search_norm") and v not in (None, "")}
-                            for r in conn.execute(f'SELECT * FROM "{tn}" ORDER BY rowid DESC LIMIT 2').fetchall()
-                        ]
+                        try:
+                            last_r = [
+                                {k: v for k, v in dict(r).items() if k not in ("_row_id", "_search_norm") and v not in (None, "")}
+                                for r in conn.execute(f'SELECT * FROM "{tn}" ORDER BY rowid DESC LIMIT 2').fetchall()
+                            ]
+                        except sqlite3.OperationalError:
+                            # SQLite VIEW không có rowid -> lấy 2 dòng cuối bằng OFFSET
+                            offset_val = max(0, int(total_r) - 2)
+                            last_r = [
+                                {k: v for k, v in dict(r).items() if k not in ("_row_id", "_search_norm") and v not in (None, "")}
+                                for r in conn.execute(f'SELECT * FROM "{tn}" LIMIT 2 OFFSET ?', (offset_val,)).fetchall()
+                            ]
+
+                        # Chọn tối đa 6 cột text/date quan trọng (ưu tiên cột có mặt trong WHERE) để lấy tối đa 8 giá trị DISTINCT mẫu
+                        scored_cols: list[tuple[int, str]] = []
+                        for cm in col_metas:
+                            cname = cm["name"]
+                            ctype = cm["type"]
+                            clow = cname.lower()
+                            if ctype in ("INTEGER", "REAL", "NUMERIC", "FLOAT") and clow not in where_idents:
+                                continue
+                            prio = 0
+                            if clow in where_idents:
+                                prio += 100
+                            if any(h in clow for h in key_col_hints):
+                                prio += 30
+                            if ctype in ("TEXT", ""):
+                                prio += 10
+                            if prio > 0:
+                                scored_cols.append((prio, cname))
+                        scored_cols.sort(key=lambda x: x[0], reverse=True)
+
+                        distinct_samples: dict[str, list[str]] = {}
+                        for _prio, cname in scored_cols[:6]:
+                            try:
+                                is_date_col = any(k in cname.lower() for k in ("ngay", "date", "thang"))
+                                if is_date_col and total_r <= 25000:
+                                    d_rows = conn.execute(
+                                        f'SELECT DISTINCT CAST("{cname}" AS TEXT) AS v FROM "{tn}" '
+                                        f'WHERE "{cname}" IS NOT NULL AND TRIM(CAST("{cname}" AS TEXT)) != \'\' '
+                                        f'ORDER BY v DESC LIMIT 8'
+                                    ).fetchall()
+                                else:
+                                    d_rows = conn.execute(
+                                        f'SELECT DISTINCT CAST("{cname}" AS TEXT) AS v FROM "{tn}" '
+                                        f'WHERE "{cname}" IS NOT NULL AND TRIM(CAST("{cname}" AS TEXT)) != \'\' '
+                                        f'LIMIT 8'
+                                    ).fetchall()
+                                vals = []
+                                for dr in d_rows:
+                                    s_val = re.sub(r"\s+", " ", str(dr[0])).strip()
+                                    if s_val:
+                                        vals.append(s_val[:60] + ("..." if len(s_val) > 60 else ""))
+                                if vals:
+                                    distinct_samples[cname] = vals
+                            except Exception:
+                                continue
+
                         diag.append({
                             "table": tn,
                             "total_rows": total_r,
+                            "columns": [c["name"] for c in col_metas[:30]],
                             "first_rows": first_r,
                             "last_rows": last_r,
+                            "distinct_samples": distinct_samples,
                         })
                     except Exception:
                         pass
