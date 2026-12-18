@@ -931,7 +931,7 @@ class WarehouseDataEngine:
                 for fp, f_mode in target_entries:
                     try:
                         if fp.suffix.lower() == ".xlsx":
-                            s_list = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "VAN TAY", "NHAP CONG"})
+                            s_list = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "NHAP CONG"})
                         else:
                             s_list = self._read_csv(fp)
                         preloaded_files.append((fp, f_mode, s_list))
@@ -1010,6 +1010,7 @@ class WarehouseDataEngine:
                         (fpath_str, mt, sz),
                     )
 
+                self.ensure_semantic_views(conn)
                 conn.commit()
                 self._catalog_cache = None
                 self._lan_manifest = current_manifest
@@ -1095,7 +1096,7 @@ class WarehouseDataEngine:
                 }
                 now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 file_tag = self._short_lan_file_tag(fp) + "_od"
-                sheets_data = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "VAN TAY", "NHAP CONG"})
+                sheets_data = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "NHAP CONG"})
                 loaded: list[str] = []
                 for sname, rows in sheets_data:
                     meta = self._ingest_sheet_into_cursor(
@@ -1618,6 +1619,69 @@ class WarehouseDataEngine:
                     """
                 )
                 created.append("v_tang_ca")
+
+            # 6. VIEW v_cham_cong_van_tay (vân tay đi làm của CẢ khối Văn Phòng & Công Nhân PHÒNG KHO từ tab VAN TAY)
+            vt_tables = sorted([t for t in tables if t.startswith("lan_bc_") and t.endswith("_van_tay")])
+            if vt_tables:
+                has_hr = "lan_nhan_su_phong_kho" in tables
+                vt_parts: list[str] = []
+                for vt_tbl in vt_tables:
+                    vt_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{vt_tbl}")').fetchall()}
+                    date_col = "ngay_2" if "ngay_2" in vt_cols else ("ngay" if "ngay" in vt_cols else "NULL")
+                    ma_col = "ma_nv" if "ma_nv" in vt_cols else "NULL"
+                    nv_col = "nhan_vien" if "nhan_vien" in vt_cols else "NULL"
+                    ca_col = "ca" if "ca" in vt_cols else "NULL"
+                    ci_col = "check_in_som_nhat" if "check_in_som_nhat" in vt_cols else "NULL"
+                    co_col = "check_out_tre_nhat" if "check_out_tre_nhat" in vt_cols else "NULL"
+                    dc_col = "da_checkout" if "da_checkout" in vt_cols else "NULL"
+                    sl_col = "so_luot" if "so_luot" in vt_cols else "NULL"
+                    cl_col = "cac_luot_quet" if "cac_luot_quet" in vt_cols else "NULL"
+                    if has_hr:
+                        vt_parts.append(
+                            f"""
+                            SELECT substr(CAST(vt.{date_col} AS TEXT), 1, 10) AS ngay,
+                                {_cid(f'vt.{ma_col}')} AS ma_nv,
+                                COALESCE(ns.ho_ten, vt.{nv_col}) AS ho_ten,
+                                COALESCE(ns.nhom_lao_dong, '') AS nhom_lao_dong,
+                                COALESCE(ns.chuc_danh, '') AS chuc_danh,
+                                COALESCE(ns.vi_tri_cong_viec, '') AS vi_tri_cong_viec,
+                                vt.{ca_col} AS ca,
+                                vt.{ci_col} AS check_in,
+                                vt.{co_col} AS check_out,
+                                vt.{dc_col} AS da_checkout,
+                                vt.{sl_col} AS so_luot,
+                                vt.{cl_col} AS cac_luot_quet,
+                                '{vt_tbl}' AS nguon_bang
+                            FROM "{vt_tbl}" vt
+                            LEFT JOIN "lan_nhan_su_phong_kho" ns
+                              ON {_cid(f'vt.{ma_col}')} = {_cid('ns.ma_nv')}
+                            WHERE vt.{ma_col} IS NOT NULL
+                            """
+                        )
+                    else:
+                        vt_parts.append(
+                            f"""
+                            SELECT substr(CAST(vt.{date_col} AS TEXT), 1, 10) AS ngay,
+                                {_cid(f'vt.{ma_col}')} AS ma_nv,
+                                vt.{nv_col} AS ho_ten,
+                                '' AS nhom_lao_dong,
+                                '' AS chuc_danh,
+                                '' AS vi_tri_cong_viec,
+                                vt.{ca_col} AS ca,
+                                vt.{ci_col} AS check_in,
+                                vt.{co_col} AS check_out,
+                                vt.{dc_col} AS da_checkout,
+                                vt.{sl_col} AS so_luot,
+                                vt.{cl_col} AS cac_luot_quet,
+                                '{vt_tbl}' AS nguon_bang
+                            FROM "{vt_tbl}" vt
+                            WHERE vt.{ma_col} IS NOT NULL
+                            """
+                        )
+                if vt_parts:
+                    conn.execute("DROP VIEW IF EXISTS v_cham_cong_van_tay")
+                    conn.execute("CREATE VIEW v_cham_cong_van_tay AS " + " UNION ALL ".join(vt_parts))
+                    created.append("v_cham_cong_van_tay")
 
             if own_conn:
                 conn.commit()

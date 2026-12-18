@@ -716,7 +716,11 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
    - `gs_camly_he_so_quy_doi`: hệ số quy đổi sơn/keo; `gs_camly_ds_du_an`: trạng thái các dự án.
    - `gs_tandung_thep_tan_dung`, `gs_tandung_lich_su_thep`: Kho Thép Tận Dụng.
    - `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`: link hình ảnh & chứng từ PDF.
-   - `lan_nhan_su_phong_kho`: Hồ sơ 24 nhân sự chính thức PHÒNG KHO. Dữ liệu **đi làm / chấm công / ngày công** luôn lấy từ tab **`BC CONG NHAN`** (`lan_bc_t12_bc_cong_nhan`, `lan_bc_t11_bc_cong_nhan`) hoặc **`gs_tangca_bang_cong`** — TUYỆT ĐỐI KHÔNG lấy từ `NHAP CONG`.
+   - `lan_nhan_su_phong_kho`: Hồ sơ 24 nhân sự chính thức PHÒNG KHO (có cột `nhom_lao_dong`: `'Văn Phòng'` vs `'Công nhân'`).
+   - **QUY TẮC CHẤM CÔNG / TĂNG CA / NGHỈ PHÉP PHÒNG KHO (BẮT BUỘC)**:
+     * **Công nhân (BẢNG CÔNG TRỰC TIẾP)**: Ngày công / đi làm của Công nhân lấy từ tab **`BC CONG NHAN`** (`lan_bc_t12_bc_cong_nhan`, `lan_bc_t11_bc_cong_nhan`) hoặc `gs_tangca_bang_cong` — TUYỆT ĐỐI KHÔNG lấy từ `NHAP CONG`.
+     * **Văn phòng — Tăng ca & Nghỉ phép (BẢNG TĂNG CA -NGHỈ PHÉP VP)**: Lấy từ `lan_vp_t12_tang_ca`, `lan_vp_t12_nghi_phep_kl` (và `lan_vp_t11_*`, hoặc gọi `load_lan_file_on_demand` cho các tháng cũ).
+     * **Văn phòng & Công nhân — Giờ đi làm / Quẹt vân tay**: Lấy từ VIEW chuẩn hóa **`v_cham_cong_van_tay`** (nạp từ tab **`VAN TAY`** bên trong file Bảng công trực tiếp, đã JOIN sẵn họ tên & `nhom_lao_dong` = `'Văn Phòng'` / `'Công nhân'`!). Cột: `ngay` (`YYYY-MM-DD`), `ma_nv`, `ho_ten`, `nhom_lao_dong`, `chuc_danh`, `ca`, `check_in`, `check_out`, `da_checkout`, `so_luot`, `cac_luot_quet`. Khi hỏi giờ đi làm / chấm công vân tay của nhân viên Văn phòng (VD: Trịnh Văn Hưng, Đỗ Anh Kiệt, Bùi Thị Như Ý...) luôn truy vấn `v_cham_cong_van_tay`!
 
 ### CẨM NANG NGHIỆP VỤ & MẪU SQL CHUẨN (DÙNG `vn_norm(...)` ĐỂ TÌM KHÔNG DẤU):
 - **Từ điển viết tắt (lưu ý: mã màu nằm ở cột `batch`, KHÔNG nằm ở `ten_vt`!)**: `WHI`=Trắng, `ORA`=Cam, `YEL`=Vàng, `BLU`/`XANHDUONG`=Xanh dương, `GRN`=Xanh lá (VD tìm nón cam: `WHERE vn_norm(ten_vt) LIKE '%non%' AND (vn_norm(batch) LIKE '%ora%' OR vn_norm(batch) LIKE '%cam%')`); `UU`=tồn khả dụng xuất được ngay; `Blocked`=tồn bị khóa; `1 tấn = 1.000 kg`; `Z93`=chuyển tồn giữa 2 dự án.

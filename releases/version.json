@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.4.4",
+  "version": "1.4.5",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Tu dong chep file Excel/CSV tai len app vao thu muc chung LAN (04-KHO\\KhoAI\\DATA_BO_SUNG) de moi may tu dong doc; link Google Sheet tu day len tab AI_NguonData."
+  "notes": "Bo sung View v_cham_cong_van_tay doc tab VAN TAY (loc rieng 24 nhan su PHONG KHO ca Van Phong & Cong Nhan); phan tach ro 2 thu muc Bang cong truc tiep (Cong nhan) va Bang tang ca - Nghi phep VP (Van phong); luu tri thuc MEM-CC-002 len AI_TriThuc."
 }
