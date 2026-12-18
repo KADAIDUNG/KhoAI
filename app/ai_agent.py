@@ -475,6 +475,8 @@ class WarehouseAIAgent:
         self.session_history_text: dict[str, list[dict[str, str]]] = {}
         # Bộ nhớ đệm câu trả lời theo (câu hỏi chuẩn hóa, phiên bản dữ liệu) — câu lặp lại trả về tức thì
         self._answer_cache: dict[tuple[str, str], tuple[str, list[dict[str, Any]], float]] = {}
+        # Circuit breaker bỏ qua tạm thời model vừa chạm hạn mức 429/RESOURCE_EXHAUSTED để không tốn 5-7s chờ mỗi câu hỏi
+        self._model_cooldown_until: dict[str, float] = {}
         self._gc_tools_cache: list[types.Tool] | None = None
         self._tl = threading.local()
 
@@ -491,11 +493,15 @@ class WarehouseAIAgent:
         return self._cached_client
 
     @staticmethod
-    def _get_fast_generation_config(model: str, deep: bool = False) -> dict[str, Any]:
-        """Điều chỉnh độ sâu suy luận thông minh: 'medium' (chuẩn Gemini Pro) cho truy vấn phân tích phức tạp, 'low'/'minimal' cho tra cứu tức thì."""
+    def _get_fast_generation_config(model: str, deep: bool = False, oneshot: bool = False) -> dict[str, Any]:
+        """Điều chỉnh độ sâu suy luận tối ưu tốc độ: 'medium' chỉ dành cho phân tích phức tạp/Skill, 'low' cho tra cứu công cụ, 'minimal' cho oneshot siêu tốc trên hydrogen/flash."""
         if "3.5-flash-lite" in model or "3.1-flash-lite" in model or "3.6-flash" in model:
             return {"thinking_level": "low" if deep else "minimal"}
-        return {"thinking_level": "medium" if deep else "low"}
+        if oneshot and ("hydrogen" in model or "flash" in model):
+            return {"thinking_level": "minimal"}
+        if deep:
+            return {"thinking_level": "medium"}
+        return {"thinking_level": "low"}
 
     def _get_gc_tools(self) -> list[types.Tool]:
         if self._gc_tools_cache is None:
@@ -718,6 +724,7 @@ class WarehouseAIAgent:
             "GIỌNG ĐIỆU TỰ NHIÊN NHƯ ĐỒNG NGHIỆP:\n"
             "- Xưng 'mình', gọi 'bạn', tự nhiên và mạch lạc. TUYỆT ĐỐI TRÁNH văn phong máy móc như: 'Tìm thấy tổng cộng X dòng/lô trên hệ thống', 'Dưới đây là tóm tắt nhanh', 'Ghi nhận các mác phổ biến', 'do giới hạn dung lượng'.\n"
             "- **LUÔN ghi rõ số lượng chi tiết cho từng vật tư** (Nhập bao nhiêu, Xuất bao nhiêu, Tồn bao nhiêu + đơn vị tính kg/tấm/lít/chai/cái). TUYỆT ĐỐI KHÔNG chỉ ghi '(2 lượt)' mà bỏ qua số lượng thực tế!\n"
+            "- Khi trả về link hình ảnh hoặc chứng từ PDF từ Google Drive, luôn định dạng thành liên kết Markdown bấm được dạng `[🖼️ Xem ảnh / Tên tài liệu](https://drive.google.com/...)`.\n"
             "- Không tự gợi ý 'kiểm tra trực tiếp trên SAP' trừ khi người dùng chủ động hỏi mở SAP."
         )
 
@@ -1298,7 +1305,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 "hom qua", "hom nay", "thang truoc", "thang nay", "tuan truoc", "tuan nay", "nam ngoai",
                 "o dau", "ke nao", "du an nao", "ai", "bao nhieu", "ra sao", "nhu the nao", "con bao nhieu",
             )
-            if any(c in norm for c in short_ref_cues):
+            if any(re.search(rf"(?<![a-z0-9]){re.escape(c)}(?![a-z0-9])", norm) for c in short_ref_cues):
                 return True
         return False
 
@@ -2421,14 +2428,15 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 }
             )
 
-        # 1) Bộ nhớ đệm: câu hỏi độc lập (đầu phiên) giống hệt đã hỏi trước đó trên cùng phiên bản dữ liệu → trả ngay
+        # 1) Phân luồng thông minh & Bộ nhớ đệm cho câu hỏi độc lập (kể cả từ lượt 2 trở đi)
         active_skill, effective_message = self._resolve_active_skill(message, skill_slug=skill_slug)
         norm_q = re.sub(r"\s+", " ", strip_accents(effective_message)).strip(" ?.!")
         has_ws_ctx = bool(workspace_context and workspace_context.get("available"))
         is_ws_query = has_ws_ctx and self._is_workspace_context_query(norm_q)
+        is_followup = self._is_followup_reference(effective_message, session_id)
+        is_complex_analytical = self._is_complex_analytical_query(norm_q)
         cache_key = (f"{model}|{norm_q}", self._data_version())
-        is_first_turn = not self.session_history_text.get(session_id)
-        cached = self._answer_cache.get(cache_key) if (is_first_turn and not is_ws_query and not active_skill) else None
+        cached = self._answer_cache.get(cache_key) if (not is_followup and not is_ws_query and not active_skill) else None
         if cached and (time.time() - cached[2]) < 1800:
             for tr in cached[1]:
                 yield {"type": "trace", "trace": tr}
@@ -2445,8 +2453,6 @@ Ngày hệ thống hiện tại: **{today_str}**.
             return
 
         client = self._get_client(api_key)
-        is_followup = self._is_followup_reference(effective_message, session_id)
-        is_complex_analytical = self._is_complex_analytical_query(norm_q)
 
         # Câu hỏi nối tiếp (coreference), phân tích/so sánh phức tạp, kích hoạt Skill Plugin, hoặc hỏi trực tiếp về phiên làm việc đang mở (Excel/Sheet/SAP/PDF):
         # KHÔNG bẫy vào fast-path 1 công cụ đơn lẻ — trao toàn quyền hội thoại nhiều lượt + đầy đủ công cụ cho Gemini!
@@ -2462,36 +2468,32 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 self._tl.collect = None
         is_fast_direct = bool(prefetched_traces)
 
-        # 2) Luôn để AI diễn đạt tự nhiên như con người từ dữ liệu đã trích xuất sẵn
-        # Chỉ tắt công cụ ở câu 1-shot đơn giản (tổng hợp ngày / tổng quan / tổng nhập xuất 1 mã).
-        # Mọi câu phức tạp (phân tích, so sánh, đề xuất, theo dự án, top, định mức, kế hoạch, lệch tồn, câu hỏi nối tiếp, skill plugin, phiên làm việc đang mở) luôn mở công cụ SQL + SOP đầy đủ để AI tự suy luận chuẩn 100%.
+        # 2) Tối ưu tốc độ Turbo: mọi câu hỏi độc lập đã trích xuất đủ dữ liệu qua fast-path (bất kể lượt 1 hay lượt N)
+        # đều dùng oneshot gọn nhẹ (~900 ký tự prompt, không gửi 20 schema tool, thinking thấp) để trả lời trong 1.5–2.5s!
+        # Câu hỏi nối tiếp, phân tích phức tạp, bảng động mới nạp, Skill Plugin hoặc hỏi màn hình đang mở luôn mở đầy đủ công cụ.
         is_exact_oneshot = (
             is_fast_direct
-            and is_first_turn
             and not is_followup
             and not is_complex_analytical
             and not is_ws_query
             and not active_skill
-            and all(tr.get("tool") in ("summarize_transactions", "get_warehouse_overview", "summarize_by_period", "summarize_inventory") or "Tổng hợp nhập/xuất theo ngày" in str(tr.get("label", "")) for tr in prefetched_traces)
-            and not any(k in norm_q for k in ("so sanh", "top ", "lech ton", "ke hoach", "sap ve", "he so", "ty le", "dinh muc"))
         )
         needs_tools = not is_exact_oneshot
         user_text = enriched_input if is_fast_direct else effective_message
-        if has_ws_ctx:
-            ws_block = self._format_workspace_context_block(workspace_context, compact=not is_ws_query)
+        if is_ws_query:
+            ws_block = self._format_workspace_context_block(workspace_context, compact=False)
             if ws_block:
                 user_text = f"{ws_block}\n\n{user_text}"
-            if is_ws_query:
-                ws_label = str(workspace_context.get("display_label") or workspace_context.get("window_title") or "Phiên làm việc")[:80]
-                prefetched_traces.insert(
-                    0,
-                    {
-                        "tool": "workspace_context",
-                        "label": "🖥️ Đọc ngữ cảnh phiên làm việc đang mở",
-                        "arguments": {"app_type": workspace_context.get("app_type", ""), "display_label": ws_label},
-                        "summary": f"⚡ {ws_label}",
-                    },
-                )
+            ws_label = str(workspace_context.get("display_label") or workspace_context.get("window_title") or "Phiên làm việc")[:80]
+            prefetched_traces.insert(
+                0,
+                {
+                    "tool": "workspace_context",
+                    "label": "🖥️ Đọc ngữ cảnh phiên làm việc đang mở",
+                    "arguments": {"app_type": workspace_context.get("app_type", ""), "display_label": ws_label},
+                    "summary": f"⚡ {ws_label}",
+                },
+            )
         system_instruction = self._build_system_instruction() if needs_tools else self._build_fast_direct_instruction()
         if active_skill:
             sk_name = str(active_skill.get("name") or active_skill.get("slug") or "Skill")
@@ -2534,9 +2536,13 @@ Ngày hệ thống hiện tại: **{today_str}**.
             )
 
         candidate_models = [model]
-        for fb_m in ("gemini-4-hydrogen", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"):
+        for fb_m in ("gemini-4-hydrogen", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"):
             if fb_m not in candidate_models:
                 candidate_models.append(fb_m)
+        now_ts = time.time()
+        ready_models = [m for m in candidate_models if self._model_cooldown_until.get(m, 0.0) <= now_ts]
+        cooled_models = [m for m in candidate_models if self._model_cooldown_until.get(m, 0.0) > now_ts]
+        candidate_models = ready_models + cooled_models
 
         for tr in auto_learn_traces:
             yield {"type": "trace", "trace": tr}
@@ -2551,18 +2557,18 @@ Ngày hệ thống hiện tại: **{today_str}**.
             return "".join(p.text for p in cand.content.parts if p.text and not p.thought).strip()
 
         last_exc: Exception | None = None
-        use_deep = needs_tools or is_complex_analytical or is_followup or is_ws_query or bool(active_skill)
+        use_deep = bool(is_complex_analytical or active_skill)
         for active_model in candidate_models:
             all_traces: list[dict[str, Any]] = list(prefetched_traces)
             cfg = types.GenerateContentConfig(
                 system_instruction=system_instruction,
                 thinking_config=types.ThinkingConfig(
-                    thinking_level=self._get_fast_generation_config(active_model, deep=use_deep)["thinking_level"]
+                    thinking_level=self._get_fast_generation_config(active_model, deep=use_deep, oneshot=is_exact_oneshot)["thinking_level"]
                 ),
                 tools=self._get_gc_tools() if needs_tools else None,
                 automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
             )
-            contents: list[types.Content] = self._history_contents(session_id)
+            contents: list[types.Content] = [] if is_exact_oneshot else self._history_contents(session_id)
             contents.append(types.Content(role="user", parts=[types.Part(text=user_text)]))
             accumulated_text = ""
             emitted_any = False
@@ -2643,7 +2649,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
                         continue
 
                 self._remember_turn(session_id, message, accumulated_text)
-                if is_first_turn and not is_ws_query and not active_skill:
+                if not is_followup and not is_ws_query and not active_skill:
                     if len(self._answer_cache) > 300:
                         self._answer_cache.clear()
                     self._answer_cache[cache_key] = (accumulated_text, all_traces, time.time())
@@ -2659,8 +2665,15 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 return
             except Exception as exc:
                 last_exc = exc
-                # Thử phục hồi nhanh bằng non-stream nếu đã có đủ dữ liệu công cụ
-                if all_traces or len(accumulated_text.strip()) < 30:
+                err_low = str(exc).lower()
+                err_u = err_low.upper()
+                is_rate_limited = any(tok in err_low for tok in ("429", "resource_exhausted", "quota"))
+                if is_rate_limited:
+                    cooldown = 900.0 if any(d in err_low for d in ("perday", "per_day", "daily", "requests per day")) else 120.0
+                    self._model_cooldown_until[active_model] = time.time() + cooldown
+                is_quota_or_missing = is_rate_limited or any(tok in err_u for tok in ("404", "NOT_FOUND", "INVALID_ARGUMENT"))
+                # Thử phục hồi nhanh bằng non-stream nếu lỗi stream tạm thời (bỏ qua nếu 429/quota để chuyển model dự phòng ngay lập tức!)
+                if not is_quota_or_missing and (all_traces or len(accumulated_text.strip()) < 30):
                     try:
                         final_cfg = types.GenerateContentConfig(
                             system_instruction=system_instruction,

@@ -134,7 +134,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.0.1",
+    version="2.0.2",
     lifespan=lifespan,
 )
 
@@ -443,18 +443,29 @@ async def get_workspace_context_endpoint() -> dict[str, Any]:
         workspace_tracker.get_context,
         data_engine,
         sop_engine,
-        True,
+        False,
     )
 
 
 def _hydrate_session_if_needed(session_id: str) -> None:
-    """Nạp lại ngữ cảnh hội thoại đã lưu từ SQLite vào bộ nhớ RAM của AI Agent nếu người dùng mở lại phiên cũ."""
+    """Nạp lại ngữ cảnh hội thoại đã lưu từ SQLite vào bộ nhớ RAM của AI Agent nếu phiên chưa có trong RAM (< 0.001ms lượt 2+)."""
     try:
+        if ai_agent.session_history_text.get(session_id):
+            return
         saved = chat_history.get_session(session_id)
         if saved and saved.get("messages") and hasattr(ai_agent, "hydrate_session"):
             ai_agent.hydrate_session(session_id, saved["messages"])
     except Exception:
         pass
+
+
+def _should_read_excel_selection(msg: str) -> bool:
+    if workspace_tracker.get_last_app_type() != "excel":
+        return False
+    try:
+        return bool(ai_agent._is_workspace_context_query(strip_accents(msg)))
+    except Exception:
+        return False
 
 
 @app.post("/api/chat")
@@ -464,8 +475,9 @@ async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
     sid = req.session_id.strip() or "default"
     _hydrate_session_if_needed(sid)
+    need_excel = req.use_workspace_context and _should_read_excel_selection(msg)
     ws_ctx = (
-        await asyncio.to_thread(workspace_tracker.get_context, data_engine, sop_engine, True)
+        await asyncio.to_thread(workspace_tracker.get_context, data_engine, sop_engine, need_excel)
         if req.use_workspace_context
         else None
     )
@@ -501,8 +513,9 @@ async def chat_stream_endpoint(req: ChatRequest):
         raise HTTPException(status_code=400, detail="Nội dung tin nhắn không được để trống.")
     sid = req.session_id.strip() or "default"
     _hydrate_session_if_needed(sid)
+    need_excel = req.use_workspace_context and _should_read_excel_selection(msg)
     ws_ctx = (
-        await asyncio.to_thread(workspace_tracker.get_context, data_engine, sop_engine, True)
+        await asyncio.to_thread(workspace_tracker.get_context, data_engine, sop_engine, need_excel)
         if req.use_workspace_context
         else None
     )

@@ -10,6 +10,8 @@ import datetime as dt
 import logging
 import re
 import shutil
+import threading
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -304,9 +306,19 @@ class SkillRegistry:
         self,
         local_dir: Path | None = None,
         lan_dir: Path | None = None,
+        cache_ttl_sec: float = 60.0,
     ) -> None:
         self.local_dir = Path(local_dir) if local_dir else (DATA_DIR / "skills")
         self.lan_dir = Path(lan_dir) if lan_dir else DEFAULT_LAN_SKILLS_DIR
+        self._lock = threading.RLock()
+        self._cached_skills: list[dict[str, Any]] | None = None
+        self._cache_ts: float = 0.0
+        self._cache_ttl: float = max(1.0, float(cache_ttl_sec))
+
+    def invalidate_cache(self) -> None:
+        with self._lock:
+            self._cached_skills = None
+            self._cache_ts = 0.0
 
     def ensure_builtin_skills(self) -> list[str]:
         """Tạo 6 Skill Kho chuyên sâu trong `data/skills/` nếu chưa tồn tại."""
@@ -317,6 +329,8 @@ class SkillRegistry:
             if not path.exists():
                 path.write_text(BUILTIN_SKILLS[slug].strip() + "\n", encoding="utf-8")
                 created.append(slug)
+        if created:
+            self.invalidate_cache()
         return created
 
     def _scan_dir(self, directory: Path, origin: str) -> dict[str, tuple[float, dict[str, Any]]]:
@@ -345,8 +359,17 @@ class SkillRegistry:
             pass
         return found
 
-    def list_skills(self) -> list[dict[str, Any]]:
-        """Liệt kê toàn bộ Skill từ Local + LAN (dedup theo slug, LAN mới hơn thắng)."""
+    def list_skills(self, force_refresh: bool = False) -> list[dict[str, Any]]:
+        """Liệt kê toàn bộ Skill từ Local + LAN (dedup theo slug, LAN mới hơn thắng) với bộ đệm TTL 60s."""
+        now = time.monotonic()
+        with self._lock:
+            if (
+                not force_refresh
+                and self._cached_skills is not None
+                and (now - self._cache_ts) < self._cache_ttl
+            ):
+                return list(self._cached_skills)
+
         merged: dict[str, tuple[float, dict[str, Any]]] = self._scan_dir(self.local_dir, "local")
         lan_skills = self._scan_dir(self.lan_dir, "lan")
         for slug, (lan_mtime, lan_skill) in lan_skills.items():
@@ -356,7 +379,10 @@ class SkillRegistry:
         order_map = {s: i for i, s in enumerate(BUILTIN_SKILL_ORDER)}
         items = [v[1] for v in merged.values()]
         items.sort(key=lambda s: (0 if s["slug"] in order_map else 1, order_map.get(s["slug"], 999), s["slug"]))
-        return items
+        with self._lock:
+            self._cached_skills = items
+            self._cache_ts = time.monotonic()
+        return list(items)
 
     def get_skill(self, slug_or_slash: str) -> dict[str, Any] | None:
         """Tìm Skill theo slug (vd 'bao-cao-kho-tuan') hoặc slash (vd '/baocao' hoặc 'baocao')."""
@@ -392,6 +418,8 @@ class SkillRegistry:
                 deleted = True
         except OSError:
             pass
+        if deleted:
+            self.invalidate_cache()
         return deleted
 
     def install_from_github(self, url: str, custom_name: str = "") -> dict[str, Any]:
@@ -466,6 +494,7 @@ class SkillRegistry:
         except OSError as exc:
             logger.info("Không thể đồng bộ skill '%s' lên LAN (bỏ qua an toàn): %s", slug, exc)
 
+        self.invalidate_cache()
         parsed = parse_skill_markdown(final_md, slug=slug, source_default=url.strip())
         parsed["resolved_url"] = resolved_url
         parsed["lan_synced"] = lan_synced

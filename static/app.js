@@ -14,6 +14,7 @@ const state = {
   workspaceContextEnabled: true,
   workspaceContext: null,
   wsPollTimer: null,
+  lastWsRefreshAt: 0,
   chatSessions: [],
   historySearchTimer: null,
   historyQuery: "",
@@ -127,18 +128,20 @@ function initWorkspaceContext() {
 
   if (state.wsPollTimer) clearInterval(state.wsPollTimer);
   state.wsPollTimer = setInterval(() => {
-    if (state.workspaceContextEnabled && document.visibilityState === "visible") {
+    if (state.workspaceContextEnabled && !state.isSending && document.visibilityState === "visible") {
       refreshWorkspaceContext(false);
     }
-  }, 4000);
+  }, 10000);
 
-  window.addEventListener("focus", () => {
-    if (state.workspaceContextEnabled) refreshWorkspaceContext(false);
-  });
+  const onFocusRefresh = () => {
+    if (!state.workspaceContextEnabled || state.isSending) return;
+    if (Date.now() - (state.lastWsRefreshAt || 0) < 2000) return;
+    refreshWorkspaceContext(false);
+  };
+
+  window.addEventListener("focus", onFocusRefresh);
   document.addEventListener("visibilitychange", () => {
-    if (state.workspaceContextEnabled && document.visibilityState === "visible") {
-      refreshWorkspaceContext(false);
-    }
+    if (document.visibilityState === "visible") onFocusRefresh();
   });
 }
 
@@ -158,6 +161,7 @@ async function refreshWorkspaceContext(manual = false) {
     renderWorkspaceContextBar();
     return;
   }
+  state.lastWsRefreshAt = Date.now();
   const refBtn = document.getElementById("wsContextRefreshBtn");
   if (manual && refBtn) refBtn.classList.add("spinning");
   try {

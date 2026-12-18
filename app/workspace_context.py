@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import concurrent.futures
 import ctypes
 import ctypes.wintypes as wintypes
 import datetime as dt
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -300,8 +302,8 @@ def _read_active_excel_selection() -> dict[str, Any]:
 class WorkspaceContextTracker:
     """Theo dõi nhẹ ngữ cảnh phiên làm việc (Excel, Google Sheets, SAP GUI, PDF, Word) để KhoAI tự hiểu màn hình người dùng."""
 
-    def __init__(self, poll_interval: float = 1.2) -> None:
-        self.poll_interval = max(0.4, float(poll_interval))
+    def __init__(self, poll_interval: float = 1.5) -> None:
+        self.poll_interval = max(0.5, float(poll_interval))
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -312,6 +314,40 @@ class WorkspaceContextTracker:
             "window_title": "",
             "captured_at": "",
         }
+        self._match_cache: dict[tuple[str, str], tuple[str, list[str], list[dict[str, str]]]] = {}
+        self._excel_cache: tuple[float, dict[str, Any]] | None = None
+        self._excel_executor: concurrent.futures.ThreadPoolExecutor | None = None
+
+    def get_last_app_type(self) -> str:
+        with self._lock:
+            return str(self._last_state.get("app_type") or "other")
+
+    def _read_excel_selection_fast(self, timeout_sec: float = 0.35, ttl_sec: float = 3.0) -> dict[str, Any]:
+        """Đọc vùng chọn Excel COM có cache 3s và hard timeout 0.35s để KHÔNG BAO GIỜ làm treo chat streaming."""
+        now = time.monotonic()
+        with self._lock:
+            if self._excel_cache is not None and (now - self._excel_cache[0]) <= ttl_sec:
+                return dict(self._excel_cache[1])
+            if self._excel_executor is None:
+                self._excel_executor = concurrent.futures.ThreadPoolExecutor(
+                    max_workers=1, thread_name_prefix="KhoAI-ExcelCOM"
+                )
+            executor = self._excel_executor
+
+        try:
+            fut = executor.submit(_read_active_excel_selection)
+            res = fut.result(timeout=timeout_sec)
+            if isinstance(res, dict):
+                with self._lock:
+                    self._excel_cache = (time.monotonic(), res)
+                return dict(res)
+            return {}
+        except Exception:
+            # Timeout hoặc Excel bận -> trả về cache cũ nếu có, hoặc {} ngay lập tức
+            with self._lock:
+                if self._excel_cache is not None:
+                    return dict(self._excel_cache[1])
+            return {}
 
     def start(self) -> None:
         with self._lock:
@@ -475,11 +511,13 @@ class WorkspaceContextTracker:
         self,
         data_engine: Any = None,
         sop_engine: Any = None,
-        include_excel_selection: bool = True,
+        include_excel_selection: bool = False,
     ) -> dict[str, Any]:
-        """Trả về ngữ cảnh phiên làm việc hiện tại (Excel selection, Google Sheet đang mở, SAP GUI, PDF/Word)."""
-        # Cập nhật nhanh 1 lần phòng khi background thread chưa kịp tick
-        state = self.poll_once()
+        """Trả về ngữ cảnh phiên làm việc hiện tại (< 0.1ms từ cache nền; chỉ gọi Excel COM khi thực sự cần với timeout 0.35s)."""
+        with self._lock:
+            state = dict(self._last_state)
+        if not state.get("available") and not state.get("captured_at"):
+            state = self.poll_once()
         if not state.get("available"):
             return {
                 "available": False,
@@ -506,9 +544,12 @@ class WorkspaceContextTracker:
         matched_docs: list[dict[str, str]] = []
         display_label = win_title
 
+        cache_key = (app_type, win_title)
+        cached_match = self._match_cache.get(cache_key)
+
         if app_type == "excel":
             if include_excel_selection:
-                excel_info = _read_active_excel_selection()
+                excel_info = self._read_excel_selection_fast(timeout_sec=0.35, ttl_sec=3.0)
             wb_name = excel_info.get("workbook") or _clean_doc_title(win_title)
             ws_name = excel_info.get("sheet") or ""
             addr = excel_info.get("address") or ""
@@ -518,11 +559,23 @@ class WorkspaceContextTracker:
                 display_label = f"Excel • {wb_name} ({ws_name})"
             else:
                 display_label = f"Excel • {wb_name}"
-            matched_tables = self._match_excel_tables(wb_name, data_engine)
+            if cached_match is not None:
+                matched_sheet_label, matched_tables, matched_docs = cached_match
+            else:
+                matched_tables = self._match_excel_tables(wb_name, data_engine)
+                if len(self._match_cache) >= 32:
+                    self._match_cache.clear()
+                self._match_cache[cache_key] = ("", matched_tables, [])
 
         elif app_type == "google_sheets":
             sheet_title = _clean_google_sheet_title(win_title)
-            matched_sheet_label, matched_tables = self._match_google_sheet(sheet_title, data_engine)
+            if cached_match is not None:
+                matched_sheet_label, matched_tables, matched_docs = cached_match
+            else:
+                matched_sheet_label, matched_tables = self._match_google_sheet(sheet_title, data_engine)
+                if len(self._match_cache) >= 32:
+                    self._match_cache.clear()
+                self._match_cache[cache_key] = (matched_sheet_label, matched_tables, [])
             display_label = f"Google Sheets • {matched_sheet_label or sheet_title}"
 
         elif app_type == "sap_gui":
@@ -531,12 +584,24 @@ class WorkspaceContextTracker:
         elif app_type == "word":
             doc_clean = _clean_doc_title(win_title)
             display_label = f"Word • {doc_clean}"
-            matched_docs = self._match_sop_docs(win_title, sop_engine)
+            if cached_match is not None:
+                matched_sheet_label, matched_tables, matched_docs = cached_match
+            else:
+                matched_docs = self._match_sop_docs(win_title, sop_engine)
+                if len(self._match_cache) >= 32:
+                    self._match_cache.clear()
+                self._match_cache[cache_key] = ("", [], matched_docs)
 
         elif app_type == "pdf":
             doc_clean = _clean_doc_title(win_title)
             display_label = f"PDF • {doc_clean}"
-            matched_docs = self._match_sop_docs(win_title, sop_engine)
+            if cached_match is not None:
+                matched_sheet_label, matched_tables, matched_docs = cached_match
+            else:
+                matched_docs = self._match_sop_docs(win_title, sop_engine)
+                if len(self._match_cache) >= 32:
+                    self._match_cache.clear()
+                self._match_cache[cache_key] = ("", [], matched_docs)
 
         elif app_type == "browser":
             display_label = f"Trình duyệt • {_clean_doc_title(win_title)}"

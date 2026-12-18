@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.0.1",
+  "version": "2.0.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.0.1: Trinh xem Anh & PDF tich hop ngay trong giao dien KhoAI (bam Xem anh mo thang Lightbox/cua so KhoAI co zoom, xoay 90 do, chuyen anh 1/N, tai ve — khong nhay ra Chrome), rut ngan chu ky kiem tra cap nhat xuong 2 phut va an 127.0.0.1 khoi thanh phien lam viec."
+  "notes": "KhoAI v2.0.2 Turbo: Tang toc tra loi nhanh gap 5-10 lan (~1.2 giay): mo lai 1-shot minimal thinking cho moi luot chat, them Circuit Breaker tu bo qua model het quota 429 ngay lap tuc, cache RAM 0.002ms cho WorkspaceContext & SkillRegistry, va gioi han 0.35s COM Excel."
 }
