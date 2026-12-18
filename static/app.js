@@ -16,7 +16,9 @@ const state = {
 const MASCOT_SRC = "/static/mascot_logo.png";
 
 document.addEventListener("DOMContentLoaded", () => {
+  initTheme();
   initMiniMode();
+  updateWelcomeHeroGreeting();
   loadDashboard();
   initSpeechRecognition();
   initChatFileDrop();
@@ -26,6 +28,42 @@ document.addEventListener("DOMContentLoaded", () => {
 
 function icon(name, cls = "") {
   return `<svg class="i ${cls}"><use href="#i-${name}"/></svg>`;
+}
+
+// ==================== CHỦ ĐỀ SÁNG / TỐI (LIGHT / DARK) ====================
+
+function applyTheme(theme) {
+  const mode = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", mode);
+  try {
+    localStorage.setItem("khoai_theme", mode);
+  } catch (_) {}
+  const title = mode === "dark" ? "Chuyển sang chế độ Sáng" : "Chuyển sang chế độ Tối";
+  document.querySelectorAll(".theme-toggle-btn").forEach((btn) => {
+    btn.title = title;
+    btn.setAttribute("aria-label", title);
+  });
+}
+
+function initTheme() {
+  let saved = "light";
+  try {
+    saved = localStorage.getItem("khoai_theme") || document.documentElement.getAttribute("data-theme") || "light";
+  } catch (_) {}
+  applyTheme(saved);
+}
+
+function toggleTheme() {
+  const cur = document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+  applyTheme(cur === "dark" ? "light" : "dark");
+}
+
+function updateWelcomeHeroGreeting() {
+  const el = document.getElementById("heroGreeting");
+  if (!el) return;
+  const h = new Date().getHours();
+  const part = h < 12 ? "Chào buổi sáng" : h < 18 ? "Chào buổi chiều" : "Chào buổi tối";
+  el.textContent = `${part} — Hôm nay tôi giúp gì cho Phòng Kho?`;
 }
 
 /** Hiển thị thông báo trạng thái. kind: info | ok | err | warn */
@@ -212,6 +250,18 @@ async function loadDashboard() {
     document.getElementById("kpiSopCount").textContent = sum.sop_documents_count || 0;
     document.getElementById("lastSyncText").textContent = `Đồng bộ: ${sum.synced_at || "--"}`;
 
+    // Cập nhật pill badges sống trên Welcome Hero
+    const sheetsBadge = document.querySelector("#heroSheetsBadge span");
+    if (sheetsBadge) {
+      const sheetCount = sum.total_sheets ?? state.catalog.length;
+      const srcCount = state.files.length;
+      sheetsBadge.textContent = `${fmt(sheetCount)} bảng · ${fmt(srcCount)} nguồn dữ liệu`;
+    }
+    const docsBadge = document.querySelector("#heroDocsBadge span");
+    if (docsBadge) {
+      docsBadge.textContent = `${fmt(sum.sop_documents_count || state.sops.length)} tài liệu PDF / Word`;
+    }
+
     // Trạng thái AI
     const ai = data.ai_status || {};
     const badge = document.getElementById("aiModeBadge");
@@ -230,6 +280,8 @@ async function loadDashboard() {
     if (ai.model) {
       document.getElementById("quickModelSelect").value = ai.model;
       document.getElementById("settingsModelSelect").value = ai.model;
+      const heroModelSpan = document.querySelector("#heroModelBadge span");
+      if (heroModelSpan) heroModelSpan.textContent = modelDisplayName(ai.model);
     }
     document.getElementById("currentKeyStatus").textContent = ai.has_api_key
       ? `Đã lưu (${ai.masked_api_key})`
@@ -686,7 +738,10 @@ async function resetConversation() {
   const container = document.getElementById("chatMessages");
   Array.from(container.querySelectorAll(".msg-row")).forEach((el) => el.remove());
   const hero = document.getElementById("welcomeHero");
-  if (hero) hero.style.display = "";
+  if (hero) {
+    hero.style.display = "";
+    updateWelcomeHeroGreeting();
+  }
   switchView("chat");
   const input = document.getElementById("chatInput");
   if (input) input.focus();
@@ -1567,6 +1622,8 @@ async function handleQuickModelChange(newModel) {
   document.getElementById("settingsModelSelect").value = newModel;
   const badgeText = document.querySelector("#aiModeBadge.status-ok .status-text");
   if (badgeText) badgeText.textContent = `Đang hoạt động · ${modelDisplayName(newModel)}`;
+  const heroModelSpan = document.querySelector("#heroModelBadge span");
+  if (heroModelSpan) heroModelSpan.textContent = modelDisplayName(newModel);
 }
 
 async function saveAiSettings() {
@@ -1616,8 +1673,8 @@ function renderLearnAnalysisResult(analysis) {
     : "";
   box.style.display = "block";
   box.innerHTML = `
-    <div style="font-weight:700; color:#312e81; margin-bottom:4px;">🧠 AI đã tự hiểu nguồn dữ liệu mới ${memId ? `<code>${escapeHtml(memId)}</code>` : ""}:</div>
-    <div style="color:#1e293b; font-size:13.5px; line-height:1.5;">${escapeHtml(analysis.summary || "")}</div>
+    <div class="learn-result-title">🧠 AI đã tự hiểu nguồn dữ liệu mới ${memId ? `<code>${escapeHtml(memId)}</code>` : ""}:</div>
+    <div class="learn-result-summary">${escapeHtml(analysis.summary || "")}</div>
     ${qsHtml}
   `;
 }

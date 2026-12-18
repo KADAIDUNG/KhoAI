@@ -6,10 +6,19 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KhoAI — Trợ Lý AI Bộ Phận Kho</title>
   <link rel="icon" href="/static/mascot_logo.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218b" />
 </head>
 <body>
   <script>
+    // Áp dụng sớm chủ đề Sáng / Tối để tránh nhấp nháy
+    (function () {
+      try {
+        var saved = localStorage.getItem("khoai_theme");
+        if (saved === "dark" || saved === "light") {
+          document.documentElement.setAttribute("data-theme", saved);
+        }
+      } catch (_) {}
+    })();
     // Chế độ cửa sổ nhỏ (bong bóng desktop): /?mini=1
     if (new URLSearchParams(location.search).get("mini") === "1") {
       document.body.classList.add("mini");
@@ -59,6 +68,8 @@
       <symbol id="i-scan" viewBox="0 0 24 24"><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2M7 12h10"/></symbol>
       <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></symbol>
       <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></symbol>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
     </defs>
   </svg>
 
@@ -144,6 +155,10 @@
         <span class="mini-name">KhoAI</span>
         <span id="miniStatusDot" class="mini-dot" title="Trạng thái AI"></span>
         <div class="mini-actions">
+          <button id="miniThemeToggleBtn" class="icon-btn theme-toggle-btn" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển chế độ Sáng / Tối">
+            <svg class="i icon-moon"><use href="#i-moon"/></svg>
+            <svg class="i icon-sun"><use href="#i-sun"/></svg>
+          </button>
           <button class="icon-btn" onclick="resetConversation()" title="Cuộc trò chuyện mới" aria-label="Cuộc trò chuyện mới">
             <svg class="i"><use href="#i-plus"/></svg>
           </button>
@@ -174,6 +189,10 @@
               <option value="gemini-3.1-flash-lite">Gemini 3.1 Flash-Lite</option>
             </select>
           </div>
+          <button id="themeToggleBtn" class="icon-btn theme-toggle-btn" onclick="toggleTheme()" title="Chuyển chế độ Sáng / Tối" aria-label="Chuyển chế độ Sáng / Tối">
+            <svg class="i icon-moon"><use href="#i-moon"/></svg>
+            <svg class="i icon-sun"><use href="#i-sun"/></svg>
+          </button>
           <button class="btn btn-ghost" onclick="reloadWarehouseData()" title="Đọc lại dữ liệu Excel &amp; SOP">
             <svg class="i"><use href="#i-refresh"/></svg><span class="hide-sm">Làm mới</span>
           </button>
@@ -191,8 +210,47 @@
         </div>
         <div id="chatMessages" class="chat-messages">
           <div id="welcomeHero" class="welcome-hero">
-            <img src="/static/mascot_logo.png" alt="" class="hero-mascot" onerror="this.style.display='none'" />
-            <h3>Xin chào! Hôm nay kho cần tra cứu gì?</h3>
+            <div class="hero-mascot-wrap">
+              <div class="hero-mascot-glow" aria-hidden="true"></div>
+              <img src="/static/mascot_logo.png" alt="KhoAI" class="hero-mascot" onerror="this.style.display='none'" />
+            </div>
+            <h3 id="heroGreeting">Xin chào — Hôm nay tôi giúp gì cho Phòng Kho?</h3>
+            <p class="hero-sub">Tra cứu dữ liệu tức thì, phân tích tồn kho chuyên sâu và hướng dẫn quy trình SAP MM chuẩn xác.</p>
+            <div id="heroBadges" class="hero-badges">
+              <span class="hero-pill" id="heroSheetsBadge"><svg class="i"><use href="#i-database"/></svg><span>Đang nạp nguồn dữ liệu...</span></span>
+              <span class="hero-pill" id="heroDocsBadge"><svg class="i"><use href="#i-book"/></svg><span>Đang nạp tài liệu SOP...</span></span>
+              <span class="hero-pill hero-pill-accent" id="heroModelBadge"><svg class="i"><use href="#i-sparkles"/></svg><span>Gemini AI</span></span>
+            </div>
+            <div class="prompt-cards">
+              <button type="button" class="prompt-card" onclick="sendPrompt('Phân tích nhanh tình hình tồn kho hiện tại và các vật tư cần lưu ý nhập xuất gần đây')">
+                <span class="p-icon p-icon-indigo"><svg class="i"><use href="#i-package"/></svg></span>
+                <span class="p-text">
+                  <strong>Tồn kho &amp; Nhập/Xuất</strong>
+                  <span>Tổng hợp tồn kho, cảnh báo vật tư cần chú ý</span>
+                </span>
+              </button>
+              <button type="button" class="prompt-card" onclick="sendPrompt('Tổng hợp công nợ vỏ khí hiện tại theo nhà cung cấp và cảnh báo tồn lâu')">
+                <span class="p-icon p-icon-cyan"><svg class="i"><use href="#i-droplet"/></svg></span>
+                <span class="p-text">
+                  <strong>Công nợ Vỏ khí</strong>
+                  <span>Đối chiếu vỏ chai khí, tồn lâu theo NCC</span>
+                </span>
+              </button>
+              <button type="button" class="prompt-card" onclick="sendPrompt('Thống kê giờ tăng ca và chấm công vân tay của nhân sự kho gần đây')">
+                <span class="p-icon p-icon-emerald"><svg class="i"><use href="#i-users"/></svg></span>
+                <span class="p-text">
+                  <strong>Vân tay &amp; Tăng ca</strong>
+                  <span>Tra cứu chấm công, tổng giờ tăng ca nhân sự</span>
+                </span>
+              </button>
+              <button type="button" class="prompt-card" onclick="sendPrompt('Hướng dẫn các bước thao tác SAP MM (MIGO, ME23N, VL06O) khi nhập xuất hàng kho')">
+                <span class="p-icon p-icon-amber"><svg class="i"><use href="#i-book"/></svg></span>
+                <span class="p-text">
+                  <strong>Hướng dẫn SAP MM PDF</strong>
+                  <span>Quy trình MIGO, ME23N, VL06O &amp; MVT chuẩn</span>
+                </span>
+              </button>
+            </div>
           </div>
         </div>
 
@@ -251,7 +309,7 @@
       <section id="view-sources" class="view-panel">
         <div class="panel-container stack">
           <!-- KHUNG NẠP DATA MỚI CHO AI TỰ HỌC & TỰ HIỂU -->
-          <div class="card" style="border: 1.5px solid #6366f1;">
+          <div class="card learn-card">
             <div class="card-header-flex">
               <h3><span class="h-icon"><svg class="i"><use href="#i-sparkles"/></svg></span>🧠 Nạp Data mới cho AI Tự Học &amp; Tự Hiểu</h3>
               <button class="btn btn-outline btn-sm" onclick="syncMemoriesNow()">
@@ -285,7 +343,7 @@
               </div>
             </div>
             <div id="learnStatusMsg" class="status-feedback" style="margin-top:10px;"></div>
-            <div id="learnResultBox" style="display:none; margin-top:10px; padding:12px 14px; border-radius:10px; background:#eef2ff; border:1px solid #c7d2fe;"></div>
+            <div id="learnResultBox" class="learn-result-box" style="display:none;"></div>
           </div>
 
           <!-- BẢNG TRÍ NHỚ AI ĐÃ TỰ HỌC (AI_TriThuc) -->
@@ -560,6 +618,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261218"></script>
+  <script src="/static/app.js?v=20261218b"></script>
 </body>
 </html>

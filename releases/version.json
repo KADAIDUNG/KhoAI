@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.5.1",
+  "version": "1.5.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Fix dong bo 2 chieu AI_TriThuc (gui flat JSON keys khop Apps Script doPost va chan ban ghi trong noi_dung) tren nen tang KhoAI v1.5.0."
+  "notes": "Nang cap giao dien KhoAI v1.5.2 chuan Claude/ChatGPT/Gemini 2026: che do Sang/Toi (Dark/Light Mode), man hinh chao moi voi 4 the goi y nhanh + chi so nguon du lieu, bo cuc chat 820px sang trong, khung nhap noi tich hop dinh kem file va toi uu cua so Mini 420px."
 }
