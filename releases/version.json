@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.4.6",
+  "version": "1.4.7",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Doc da dinh dang toan phong: PDF (ke ca PDF scan OCR bang Gemini Vision), Word (.docx), PowerPoint (.pptx), TXT/MD va Anh chung tu (.png/.jpg); tu dong dong bo moi tai lieu trong thu muc chung LAN DATA_BO_SUNG va HO SO ISO."
+  "notes": "Fix 7 loi sau kiem thu 2 trieu cau hoi: fast-path tuc thi cho tai lieu PDF SAP MM/ISO/JD/SOW/OC, fast-path cham cong van tay v_cham_cong_van_tay (sua loi ten co chu Anh nhu Do Anh Kiet), sua tieu de PDF (bo Trang 1), sua OT 'nhieu nhat', sua ngay dau cham '17.12' va loc SQL injection."
 }

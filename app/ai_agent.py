@@ -1003,7 +1003,8 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
     )
 
     def _clean_keyword(self, norm: str) -> str:
-        s = re.sub(r"[^\w\s\-./]", " ", norm)
+        s = re.sub(r"(--|/\*|\*/|;|\b(?:drop|delete|insert|update|select|alter|truncate|table|from|where|union|exec|v_\w+|gs_\w+|lan_\w+)\b)", " ", norm)
+        s = re.sub(r"[^\w\s\-./]", " ", s)
         s = self._KW_STOPWORDS_RE.sub(" ", s)
         return re.sub(r"\s+", " ", s).strip()
 
@@ -1113,8 +1114,9 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             for k in ("xuat kho", "nhap kho", "nhap xuat", "xuat nhap", "da xuat", "da nhap", "giao dich", "lich su", "mb51", "z93", "cap phat", "chuyen du an", "phieu xuat", "phieu nhap")
         ) or bool(re.search(r"\bnx\b", norm))
 
-        # 0. Tra cứu Hình ảnh & Chứng từ PDF (Google Drive links)
-        if any(k in norm for k in ("hinh anh", "link anh", "file anh", "pdf", "chung tu anh", "anh du an")):
+        # 0. Tra cứu Hình ảnh & Chứng từ PDF (Google Drive links — bỏ qua nếu đang hỏi nội dung tài liệu PDF hướng dẫn)
+        is_doc_pdf_q = "pdf" in norm and any(k in norm for k in ("huong dan", "noi dung", "muc nao", "tom tat", "sap", "thao tac", "quy trinh"))
+        if not is_doc_pdf_q and any(k in norm for k in ("hinh anh", "link anh", "file anh", "pdf", "chung tu anh", "anh du an")):
             kw_img = re.sub(
                 r"\b(tim|tra|cuu|xem|lay|cho|toi|hinh|anh|link|file|pdf|chung|tu|du|an|trong|kho|kem|duong|dan|danh|sach|cua|ngay)\b",
                 " ",
@@ -1133,11 +1135,21 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             traces.append({"tool": "get_slip_details", "label": TOOL_LABELS_VN["get_slip_details"], "arguments": {"slip_code_or_material": code}, "summary": f"⚡ {brief}"})
             blocks.append(f"[Chi tiết chứng từ / phiếu {code}]:\n{self._dump_compact(res)}")
 
-        # 2. Quy trình vận hành SOP / An toàn / Kiểm kê / FIFO / FEFO / CO CQ
-        if any(k in norm for k in ("quy trinh", "sop", "noi quy", "an toan", "pccc", "fifo", "fefo", "co/cq", "co cq", "tran do", "lech ton")):
-            res, brief = self._execute_tool("search_sop_documents", {"query": message, "top_k": 3})
+        # 2. Tài liệu Quy trình SOP / Hướng dẫn SAP MM (PDF) / ISO / Mô tả công việc (JD, SOW, OC)
+        is_doc_intent = is_doc_pdf_q or any(
+            k in norm
+            for k in (
+                "quy trinh", "sop", "noi quy", "an toan", "pccc", "fifo", "fefo", "co/cq", "co cq", "tran do", "lech ton",
+                "huong dan", "thao tac", "tai lieu", "mo ta cong viec", "chuc nang nhiem vu", "so do to chuc",
+                "migo", "me23n", "vl06o", "vl02n", "mb23", "mb25", "mb52", "mmbe", "tcode", "t-code",
+                "inbound delivery", "outbound delivery", "reservation", "transfer posting", "movement type",
+                "goods issue", "goods receipt", "po dau", "ref doc", "action a0", "xuat ban noi bo", "sap mm",
+            )
+        ) or bool(re.search(r"\b(jd|sow|mvt|oc)\b", norm))
+        if is_doc_intent:
+            res, brief = self._execute_tool("search_sop_documents", {"query": message, "top_k": 4})
             traces.append({"tool": "search_sop_documents", "label": TOOL_LABELS_VN["search_sop_documents"], "arguments": {"query": message}, "summary": f"⚡ {brief}"})
-            blocks.append(f"[Tài liệu Quy trình SOP khớp nhất]:\n{self._dump_compact(res)}")
+            blocks.append(f"[Tài liệu Quy trình / Hướng dẫn PDF & Word khớp nhất]:\n{self._dump_compact(res)}")
 
         # 2b. Tra cứu Công nợ Vỏ Khí (Argon, CO2, Gas lớn, Oxy lỏng, Nitơ, Ferroline...) -> trích xuất tức thì < 3ms
         if any(k in norm for k in ("cong no", "vo khi", "no vo", "ferroline")) and any(
@@ -1195,7 +1207,7 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
             # Trích tên nhân viên nếu người dùng hỏi tăng ca của 1 cá nhân cụ thể
             norm_ot_clean = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\b", " ", norm)
             norm_ot_clean = re.sub(
-                r"\b(tang ca|lam them gio|overtime|ot|di|ly do|noi dung|ngay|hom nay|hom qua|thang\s*\d{1,2}|t\d{1,2}|thang nay|thang truoc|nam|20\d{2}|co|nhung|ai|la|gi|nao|hom|khi|may|tong|tat ca|va|bao nhieu|gio|cua|cho|minh|toi|xem|hoi|kiem tra|tra cuu|lich su|danh sach|cac|nguoi|phong kho|kho)\b",
+                r"\b(tang ca|lam them gio|overtime|ot|di|ly do|noi dung|ngay|hom nay|hom qua|thang\s*\d{1,2}|t\d{1,2}|thang nay|thang truoc|nam|20\d{2}|co|nhung|ai|la|gi|nao|hom|khi|may|tong|tat ca|va|bao nhieu|nhieu|nhat|it|cao|thap|top|xep hang|thong ke|trong|gio|cua|cho|minh|toi|xem|hoi|kiem tra|tra cuu|lich su|danh sach|cac|nguoi|phong kho|kho)\b",
                 " ",
                 norm_ot_clean,
             )
@@ -1209,9 +1221,68 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
                 traces.append({"tool": "query_overtime", "label": TOOL_LABELS_VN["query_overtime"], "arguments": ot_args, "summary": f"⚡ {brief_ot}"})
                 blocks.append(f"[Dữ liệu Lịch sử Tăng ca (liệt kê ĐẦY ĐỦ từng người, khung giờ, số giờ & nội dung/lý do tăng ca)]:\n{self._dump_compact(res_ot, max_list=40)}")
 
+        # 3a. Chấm công Vân tay / Giờ đi làm của Văn Phòng & Công Nhân PHÒNG KHO (View v_cham_cong_van_tay)
+        if any(k in norm for k in ("van tay", "quet the", "check in", "check out", "checkin", "checkout", "di lam", "di tre", "ve som", "cham cong")):
+            where_vt = ["1=1"]
+            m_dmy_vt = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
+            if m_dmy_vt:
+                dd_v, mm_v = int(m_dmy_vt.group(1)), int(m_dmy_vt.group(2))
+                yy_v = (2000 + int(m_dmy_vt.group(3)) if int(m_dmy_vt.group(3)) < 100 else int(m_dmy_vt.group(3))) if m_dmy_vt.group(3) else dt.date.today().year
+                if 1 <= mm_v <= 12 and 1 <= dd_v <= 31:
+                    where_vt.append(f"ngay = '{yy_v:04d}-{mm_v:02d}-{dd_v:02d}'")
+            elif "hom qua" in norm:
+                where_vt.append(f"ngay = '{(dt.date.today() - dt.timedelta(days=1)).isoformat()}'")
+            elif "hom nay" in norm:
+                where_vt.append(f"ngay = '{dt.date.today().isoformat()}'")
+            else:
+                m_mo_vt = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", norm)
+                if m_mo_vt and 1 <= int(m_mo_vt.group(1)) <= 12:
+                    mm_v = int(m_mo_vt.group(1))
+                    yy_v = (2000 + int(m_mo_vt.group(2)) if int(m_mo_vt.group(2)) < 100 else int(m_mo_vt.group(2))) if m_mo_vt.group(2) else dt.date.today().year
+                    where_vt.append(f"ngay LIKE '{yy_v:04d}-{mm_v:02d}%'")
+            if "van phong" in norm:
+                where_vt.append("vn_norm(nhom_lao_dong) LIKE '%van phong%'")
+            elif "cong nhan" in norm:
+                where_vt.append("vn_norm(nhom_lao_dong) LIKE '%cong nhan%'")
+
+            # Khớp tên nhân sự PHÒNG KHO nếu có nhắc đến trong câu hỏi
+            norm_vt_clean = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\b", " ", norm)
+            norm_vt_clean = re.sub(
+                r"\b(van tay|quet|the|check in|check out|checkin|checkout|di lam|di tre|ve som|cham cong|khoi|van phong|cong nhan|phong kho|anh|chi|em|ong|ba|ngay|hom qua|hom nay|thang\s*\d{1,2}|t\d{1,2}|nam|20\d{2}|luc|may|gio|ai|la|co|khong|hay|cua|cho|toi|minh|xem|hoi|tra cuu|kiem tra|trong)\b",
+                " ",
+                norm_vt_clean,
+            )
+            vt_name_kw = re.sub(r"\s+", " ", norm_vt_clean).strip()
+            if 2 <= len(vt_name_kw) <= 35 and len(vt_name_kw.split()) <= 5:
+                for nm_tok in vt_name_kw.split():
+                    if len(nm_tok) >= 1:
+                        safe_tok = nm_tok.replace("'", "''")
+                        where_vt.append(f"vn_norm(ho_ten) LIKE '%{safe_tok}%'")
+
+            vt_sql = (
+                "SELECT ngay, ma_nv, ho_ten, nhom_lao_dong, chuc_danh, ca, check_in, check_out, so_luot, cac_luot_quet "
+                f"FROM v_cham_cong_van_tay WHERE {' AND '.join(where_vt)} ORDER BY ngay DESC, ho_ten LIMIT 40"
+            )
+            vt_res = self.data_engine.execute_readonly_sql(vt_sql)
+            # Nếu hỏi hôm qua/hôm nay mà chưa có dữ liệu máy quẹt ngày đó, lấy 15 dòng gần nhất để báo rõ ngày cập nhật mới nhất
+            if vt_res.get("returned_rows", 0) == 0 and len(where_vt) > 1:
+                fallback_w = [w for w in where_vt if not w.startswith("ngay =")]
+                vt_res = self.data_engine.execute_readonly_sql(
+                    "SELECT ngay, ma_nv, ho_ten, nhom_lao_dong, chuc_danh, ca, check_in, check_out, so_luot, cac_luot_quet "
+                    f"FROM v_cham_cong_van_tay WHERE {' AND '.join(fallback_w)} ORDER BY ngay DESC, ho_ten LIMIT 15"
+                )
+            if vt_res.get("returned_rows", 0) > 0:
+                traces.append({
+                    "tool": "execute_readonly_sql",
+                    "label": "🖐️ Tra cứu Chấm công Vân tay (v_cham_cong_van_tay)",
+                    "arguments": {"view": "v_cham_cong_van_tay", "staff": vt_name_kw},
+                    "summary": f"⚡ Vân tay PHÒNG KHO: {vt_res.get('returned_rows', 0)} lượt ngày",
+                })
+                blocks.append(f"[Dữ liệu Chấm công Vân tay PHÒNG KHO (từ tab VAN TAY — v_cham_cong_van_tay)]:\n{self._dump_compact(vt_res.get('rows', []), max_list=35)}")
+
         # 3b. Hồ sơ nhân sự Phòng Kho
-        is_timesheet_calc = any(k in norm for k in ("tang ca", "cham cong", "bang cong", "nghi phep", "ca dem", "ngoai troi", "van tay", "handkey")) or bool(re.search(r"\bot\b", norm))
-        if not is_timesheet_calc and any(
+        is_timesheet_calc = any(k in norm for k in ("tang ca", "cham cong", "bang cong", "nghi phep", "ca dem", "ngoai troi", "van tay", "handkey", "di lam", "quet the")) or bool(re.search(r"\bot\b", norm))
+        if not is_timesheet_calc and not is_doc_intent and any(
             k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach", "so dien thoai", "sdt", "dien thoai", "lien he")
         ):
             status_f = "Đang làm việc" if ("dang lam" in norm or "hien tai" in norm or "hien co" in norm) else ""
@@ -1320,15 +1391,15 @@ Hệ thống đọc trực tiếp từ **7 file Google Sheets gốc** (Kho Thép
         elif "hom nay" in norm:
             iso_date_hint = dt.date.today().isoformat()
 
-        if is_tx_intent and not slip_match:
-            norm_no_dmy = re.sub(r"\b\d{1,2}[/-]\d{1,2}(?:[/-]20\d{2})?\b", " ", norm)
+        if is_tx_intent and not slip_match and not is_doc_intent:
+            norm_no_dmy = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\b", " ", norm)
             kw_clean = mat_code_match.group(1) if mat_code_match else self._clean_keyword(norm_no_dmy)
             if iso_date_hint:
                 # Tổng hợp CHÍNH XÁC toàn bộ nhập/xuất trong ngày trên cả 3 kho (không bị cắt dòng ở 1 kho)
                 res_day = self.data_engine.summarize_by_date(iso_date_hint, keyword=kw_clean)
                 n_k = len(res_day.get("theo_kho") or [])
                 traces.append({
-                    "tool": "query_slips",
+                    "tool": "summarize_by_date",
                     "label": "Tổng hợp nhập/xuất theo ngày",
                     "arguments": {"date": iso_date_hint, "keyword": kw_clean},
                     "summary": f"⚡ Ngày {iso_date_hint}: {res_day.get('tong_so_dong', 0)} dòng trên {n_k} kho",

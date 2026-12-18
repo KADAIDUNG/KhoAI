@@ -149,6 +149,10 @@ class SopKnowledgeEngine:
     def _extract_title(self, text: str, fallback: str) -> str:
         for line in text.splitlines():
             s = line.strip()
+            if not s:
+                continue
+            if re.match(r"^#{1,3}\s*(Trang|Slide)\s+\d+\s*$", s, flags=re.IGNORECASE):
+                continue
             if s.startswith("#"):
                 return s.lstrip("#").strip()
             if len(s) >= 5:
