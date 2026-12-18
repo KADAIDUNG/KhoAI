@@ -266,8 +266,8 @@
                 <div id="learnDropzone" class="dropzone" onclick="document.getElementById('learnFileInput').click()" style="min-height:132px;">
                   <div class="dropzone-icon"><svg class="i"><use href="#i-upload"/></svg></div>
                   <div><strong>Thả hoặc chọn file cho AI tự học</strong></div>
-                  <div class="muted-text">Hỗ trợ .xlsx, .csv (bảng dữ liệu) và .docx, .md, .txt (quy trình)</div>
-                  <input type="file" id="learnFileInput" accept=".xlsx,.csv,.docx,.md,.txt" hidden onchange="handleLearnFileSelected(event)" />
+                  <div class="muted-text">Hỗ trợ Excel (.xlsx, .csv), PDF (cả bản scan), Word (.docx), PowerPoint (.pptx), TXT/MD và Ảnh chụp chứng từ (.png, .jpg)</div>
+                  <input type="file" id="learnFileInput" accept=".xlsx,.csv,.pdf,.docx,.pptx,.md,.txt,.png,.jpg,.jpeg,.webp" hidden onchange="handleLearnFileSelected(event)" />
                 </div>
               </div>
             </div>
@@ -477,7 +477,7 @@
               <h3><span class="h-icon"><svg class="i"><use href="#i-book"/></svg></span>Tài liệu quy trình</h3>
               <label class="btn btn-outline btn-sm">
                 <svg class="i"><use href="#i-upload"/></svg> Tải file
-                <input type="file" accept=".docx,.md,.txt" hidden onchange="uploadSopFile(event)" />
+                <input type="file" accept=".pdf,.docx,.pptx,.md,.txt,.png,.jpg,.jpeg,.webp" hidden onchange="uploadSopFile(event)" />
               </label>
             </div>
             <div id="sopListContainer" class="sop-list"></div>

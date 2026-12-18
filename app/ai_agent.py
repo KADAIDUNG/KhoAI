@@ -26,7 +26,7 @@ TOOL_LABELS_VN = {
     "query_slips": "🧾 Thống kê & lọc danh sách phiếu kho",
     "get_slip_details": "🔍 Chi tiết dòng vật tư trong phiếu",
     "search_staff": "👷 Tra cứu nhân sự & lịch phân ca",
-    "search_sop_documents": "📖 Tra cứu tài liệu Quy trình (SOP)",
+    "search_sop_documents": "📖 Tra cứu tài liệu PDF/Word/SOP & Chứng từ",
     "fuzzy_search_all_sheets": "🗂️ Tìm kiếm xuyên suốt mọi Sheet dữ liệu",
     "execute_readonly_sql": "🧮 Truy vấn phân tích SQL chính xác",
     "get_sap_connection_and_tcodes": "🔷 Kiểm tra cấu hình & danh sách T-Code SAP",
@@ -202,7 +202,7 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "search_sop_documents",
-        "description": "Tìm kiếm trong kho tài liệu Quy trình vận hành chuẩn (SOP) và Nội quy kho: quy trình nhập kho & QC, xử lý hàng thiếu CO/CQ/hư hỏng, quy trình xuất kho FIFO/FEFO, hạn mức duyệt phiếu, kiểm kê & xử lý lệch tồn, an toàn kho hóa chất, PCCC, vận hành xe nâng, xử lý tràn đổ hóa chất.",
+        "description": "Tìm kiếm trong toàn bộ kho tài liệu đã nạp & thư mục chung LAN (PDF, PDF scan/Ảnh OCR, Word .docx, PowerPoint .pptx, TXT/MD): quy trình vận hành chuẩn SOP, nội quy kho, biên bản giao nhận, CO/CQ, công văn, hướng dẫn, an toàn hóa chất, PCCC, vận hành xe nâng.",
         "parameters": {
             "type": "object",
             "properties": {

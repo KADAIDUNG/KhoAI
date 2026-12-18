@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.4.5",
+  "version": "1.4.6",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Bo sung View v_cham_cong_van_tay doc tab VAN TAY (loc rieng 24 nhan su PHONG KHO ca Van Phong & Cong Nhan); phan tach ro 2 thu muc Bang cong truc tiep (Cong nhan) va Bang tang ca - Nghi phep VP (Van phong); luu tri thuc MEM-CC-002 len AI_TriThuc."
+  "notes": "Doc da dinh dang toan phong: PDF (ke ca PDF scan OCR bang Gemini Vision), Word (.docx), PowerPoint (.pptx), TXT/MD va Anh chung tu (.png/.jpg); tu dong dong bo moi tai lieu trong thu muc chung LAN DATA_BO_SUNG va HO SO ISO."
 }

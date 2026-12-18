@@ -11,54 +11,113 @@ from typing import Any
 from docx import Document
 
 from app.config import SOP_DIR, ensure_directories
+from app.doc_reader import SUPPORTED_DOC_EXTS, extract_document_text
 from app.lan_publisher import SHARED_ISO_DIR
 from app.text_utils import strip_accents, tokenize_vn
 
+SHARED_EXTRA_DOCS_DIR = Path(r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\DATA_BO_SUNG")
+
 
 class SopKnowledgeEngine:
-    """Bộ quản lý và tìm kiếm ngữ nghĩa/từ khóa tiếng Việt cho tài liệu quy trình kho (SOP)."""
+    """Bộ quản lý và tìm kiếm ngữ nghĩa/từ khóa tiếng Việt cho mọi tài liệu kho (PDF, Word, PowerPoint, TXT/MD, Ảnh OCR)."""
 
     def __init__(self, sop_dir: Path = SOP_DIR) -> None:
         self.sop_dir = sop_dir
         self.chunks: list[dict[str, Any]] = []
         self.docs_meta: list[dict[str, Any]] = []
         self._idf: dict[str, float] = {}
+        self._file_paths: dict[str, Path] = {}
+        self._manifest: dict[str, tuple[float, int]] = {}
 
-    def reload(self) -> dict[str, Any]:
+    def _collect_doc_files(self) -> list[Path]:
         ensure_directories()
-        files = sorted(
-            list(self.sop_dir.glob("*.md"))
-            + list(self.sop_dir.glob("*.txt"))
-            + list(self.sop_dir.glob("*.docx")),
-            key=lambda p: p.name.lower(),
-        )
-        # Tự động đọc thêm tài liệu quy trình (.docx/.md/.txt) từ thư mục mạng LAN 04-KHO\HỒ SƠ ISO (Zero-Lock)
+        candidates: list[Path] = []
+        # 1. Thư mục tài liệu cục bộ (data/sops)
+        for p in sorted(self.sop_dir.iterdir(), key=lambda x: x.name.lower()):
+            if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:
+                candidates.append(p)
+        # 2. Thư mục dùng chung LAN: 04-KHO\KhoAI\DATA_BO_SUNG (mọi loại PDF/Word/PPTX/TXT/Ảnh cả phòng thả vào)
         try:
-            if SHARED_ISO_DIR.exists():
-                for ext in ("*.md", "*.txt", "*.docx"):
-                    files.extend(sorted(SHARED_ISO_DIR.rglob(ext), key=lambda p: p.name.lower()))
+            if SHARED_EXTRA_DOCS_DIR.exists():
+                for p in sorted(SHARED_EXTRA_DOCS_DIR.rglob("*"), key=lambda x: x.name.lower()):
+                    if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:
+                        candidates.append(p)
         except Exception:
             pass
-        files = [f for f in files if f.is_file() and not f.name.startswith("~$")]
+        # 3. Thư mục mạng LAN: 04-KHO\HỒ SƠ ISO (Zero-Lock)
+        try:
+            if SHARED_ISO_DIR.exists():
+                for p in sorted(SHARED_ISO_DIR.rglob("*"), key=lambda x: x.name.lower()):
+                    if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:
+                        candidates.append(p)
+        except Exception:
+            pass
+
+        # Khử trùng theo tên file (ưu tiên bản mới nhất nếu trùng tên giữa local và LAN)
+        dedup: dict[str, Path] = {}
+        for p in candidates:
+            key = p.name.lower()
+            if key not in dedup:
+                dedup[key] = p
+            else:
+                try:
+                    if p.stat().st_mtime > dedup[key].stat().st_mtime:
+                        dedup[key] = p
+                except Exception:
+                    pass
+        return sorted(dedup.values(), key=lambda x: x.name.lower())
+
+    def reload_if_changed(self) -> dict[str, Any]:
+        """Kiểm tra nhanh xem có file PDF/Word/PPTX/Ảnh mới trong DATA_BO_SUNG hoặc SOP không; chỉ nạp lại khi có thay đổi."""
+        files = self._collect_doc_files()
+        new_manifest: dict[str, tuple[float, int]] = {}
+        for f in files:
+            try:
+                st = f.stat()
+                new_manifest[str(f)] = (round(st.st_mtime, 2), st.st_size)
+            except Exception:
+                continue
+        if new_manifest == self._manifest and self.docs_meta:
+            return {"changed": False, "documents_count": len(self.docs_meta)}
+        res = self.reload()
+        res["changed"] = True
+        return res
+
+    def reload(self) -> dict[str, Any]:
+        files = self._collect_doc_files()
 
         chunks: list[dict[str, Any]] = []
         docs_meta: list[dict[str, Any]] = []
+        file_paths: dict[str, Path] = {}
+        manifest: dict[str, tuple[float, int]] = {}
 
         for f in files:
-            text = self._read_doc_text(f)
+            extracted = extract_document_text(f, allow_ocr=True)
+            text = extracted.get("text", "")
+            method = extracted.get("method", "")
             if not text.strip():
                 continue
             title = self._extract_title(text, fallback=f.stem)
             sections = self._split_sections(text, doc_title=title, filename=f.name)
             chunks.extend(sections)
-            stat = f.stat()
+            file_paths[f.name] = f
+            try:
+                stat = f.stat()
+                manifest[str(f)] = (round(stat.st_mtime, 2), stat.st_size)
+                size_kb = round(stat.st_size / 1024, 1)
+                mod_str = dt.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            except Exception:
+                size_kb = 0.0
+                mod_str = ""
             docs_meta.append(
                 {
                     "filename": f.name,
+                    "ext": f.suffix.lower(),
+                    "reader": method,
                     "title": title,
                     "sections_count": len(sections),
-                    "size_kb": round(stat.st_size / 1024, 1),
-                    "modified_at": dt.datetime.fromtimestamp(stat.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                    "size_kb": size_kb,
+                    "modified_at": mod_str,
                 }
             )
 
@@ -76,6 +135,8 @@ class SopKnowledgeEngine:
         }
         self.chunks = chunks
         self.docs_meta = docs_meta
+        self._file_paths = file_paths
+        self._manifest = manifest
         return {
             "documents_count": len(docs_meta),
             "chunks_count": len(chunks),
@@ -83,25 +144,7 @@ class SopKnowledgeEngine:
         }
 
     def _read_doc_text(self, path: Path) -> str:
-        ext = path.suffix.lower()
-        raw = path.read_bytes()
-        if ext == ".docx":
-            doc = Document(io.BytesIO(raw))
-            lines = [p.text for p in doc.paragraphs if p.text.strip()]
-            # Đọc cả bảng biểu trong file Word nếu có
-            for table in doc.tables:
-                for row in table.rows:
-                    cells = [c.text.strip() for c in row.cells if c.text.strip()]
-                    if cells:
-                        lines.append(" | ".join(cells))
-            return "\n".join(lines)
-
-        for enc in ("utf-8-sig", "utf-8", "cp1258", "latin-1"):
-            try:
-                return raw.decode(enc)
-            except UnicodeDecodeError:
-                continue
-        return ""
+        return extract_document_text(path, allow_ocr=True).get("text", "")
 
     def _extract_title(self, text: str, fallback: str) -> str:
         for line in text.splitlines():
@@ -122,20 +165,39 @@ class SopKnowledgeEngine:
             content = "\n".join(buffer).strip()
             if not content:
                 return
-            full_text = f"[{doc_title} - {current_heading}]\n{content}"
-            norm = strip_accents(full_text)
-            tokens = tokenize_vn(full_text)
-            sections.append(
-                {
-                    "filename": filename,
-                    "doc_title": doc_title,
-                    "section_heading": current_heading,
-                    "content": content,
-                    "norm_text": norm,
-                    "tokens": tokens,
-                    "token_counts": Counter(tokens),
-                }
-            )
+            # Nếu một đoạn quá dài (> 1800 ký tự, VD: PDF/Word không có heading), chia nhỏ để BM25 tìm trúng từng phần
+            parts: list[str] = []
+            if len(content) <= 1800:
+                parts = [content]
+            else:
+                cur_part: list[str] = []
+                cur_len = 0
+                for ln in content.splitlines():
+                    if cur_len + len(ln) > 1500 and cur_part:
+                        parts.append("\n".join(cur_part).strip())
+                        cur_part = [ln]
+                        cur_len = len(ln)
+                    else:
+                        cur_part.append(ln)
+                        cur_len += len(ln) + 1
+                if cur_part:
+                    parts.append("\n".join(cur_part).strip())
+            for p_idx, part in enumerate(parts, start=1):
+                heading = current_heading if len(parts) == 1 else f"{current_heading} (Phần {p_idx})"
+                full_text = f"[{doc_title} - {heading}]\n{part}"
+                norm = strip_accents(full_text)
+                tokens = tokenize_vn(full_text)
+                sections.append(
+                    {
+                        "filename": filename,
+                        "doc_title": doc_title,
+                        "section_heading": heading,
+                        "content": part,
+                        "norm_text": norm,
+                        "tokens": tokens,
+                        "token_counts": Counter(tokens),
+                    }
+                )
 
         for line in lines:
             heading_match = re.match(r"^(#{1,3})\s+(.+)$", line.strip())
@@ -158,7 +220,7 @@ class SopKnowledgeEngine:
 
     def get_document_content(self, filename: str) -> dict[str, Any]:
         safe_name = Path(filename).name
-        target = self.sop_dir / safe_name
+        target = self._file_paths.get(safe_name) or (self.sop_dir / safe_name)
         if not target.exists():
             raise FileNotFoundError(f"Không tìm thấy tài liệu '{safe_name}'.")
         text = self._read_doc_text(target)

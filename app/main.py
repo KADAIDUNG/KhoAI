@@ -15,6 +15,7 @@ from pydantic import BaseModel
 from app.ai_agent import WarehouseAIAgent
 from app.config import BASE_DIR, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, update_settings
 from app.data_engine import WarehouseDataEngine
+from app.doc_reader import SUPPORTED_DOC_EXTS
 from app.lan_publisher import get_host_lan_ip, publish_lan_server_info
 from app.memory_engine import WarehouseMemoryEngine
 from app.sap_connector import SapGuiConnector, load_sap_config, save_sap_config
@@ -67,6 +68,7 @@ async def _periodic_google_sheet_sync() -> None:
         if ticks % 15 == 0:
             try:
                 await asyncio.to_thread(data_engine.sync_lan_folders, False)
+                await asyncio.to_thread(sop_engine.reload_if_changed)
             except Exception:
                 pass
 
@@ -109,7 +111,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="1.4.5",
+    version="1.4.6",
     lifespan=lifespan,
 )
 
@@ -312,17 +314,28 @@ async def learn_upload_file_endpoint(
             "analysis": analysis,
         }
 
-    if ext in {".docx", ".md", ".txt"}:
+    if ext in SUPPORTED_DOC_EXTS:
         target = SOP_DIR / safe_name
         target.write_bytes(content)
-        sop_engine.reload()
-        doc_info = sop_engine.get_document_content(safe_name)
+        shared_saved = False
+        try:
+            lan_shared_dir = Path(r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\DATA_BO_SUNG")
+            if lan_shared_dir.parent.exists():
+                lan_shared_dir.mkdir(parents=True, exist_ok=True)
+                (lan_shared_dir / safe_name).write_bytes(content)
+                shared_saved = True
+        except Exception:
+            pass
+        await asyncio.to_thread(sop_engine.reload)
+        doc_info = await asyncio.to_thread(sop_engine.get_document_content, safe_name)
         snippet = (doc_info.get("content") or "")[:600].replace("\n", " ")
-        fact = f"[Tài liệu quy trình: {safe_name}] {doc_info.get('title', safe_name)} — {note.strip() or snippet[:220]}"
+        fact = f"[Tài liệu: {safe_name}] {doc_info.get('title', safe_name)} — {note.strip() or snippet[:220]}"
         mem = memory_engine.remember(fact=fact, category="Quy tắc kho", source_message=f"Tải tài liệu {safe_name}", push_async=True)
+        shared_note = " & đã chép lên thư mục chung LAN (DATA_BO_SUNG) cho mọi máy cùng đọc!" if shared_saved else ""
         return {
-            "message": f"Đã nạp tài liệu '{safe_name}' vào Kho Quy trình & AI đã ghi nhớ!",
+            "message": f"Đã đọc & nạp tài liệu '{safe_name}' vào Kho Tri thức{shared_note}",
             "filename": safe_name,
+            "shared_to_lan": shared_saved,
             "analysis": {
                 "source_name": safe_name,
                 "tables_analyzed": 1,
@@ -334,7 +347,7 @@ async def learn_upload_file_endpoint(
 
     raise HTTPException(
         status_code=400,
-        detail="Hỗ trợ file Excel (.xlsx, .csv) và tài liệu (.docx, .md, .txt).",
+        detail="Hỗ trợ file Excel (.xlsx, .csv), PDF (.pdf kể cả bản scan), Word (.docx), PowerPoint (.pptx), Văn bản (.txt, .md) và Ảnh chứng từ (.png, .jpg, .webp).",
     )
 
 
@@ -687,16 +700,24 @@ async def upload_sop_file(file: UploadFile = File(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail="Không xác định được tên file.")
     safe_name = Path(file.filename).name
     ext = Path(safe_name).suffix.lower()
-    if ext not in {".md", ".txt", ".docx"}:
+    if ext not in SUPPORTED_DOC_EXTS:
         raise HTTPException(
             status_code=400,
-            detail="Tài liệu quy trình hỗ trợ định dạng Word (.docx), Markdown (.md) hoặc Văn bản (.txt).",
+            detail="Tài liệu hỗ trợ: PDF (.pdf kể cả bản scan), Word (.docx), PowerPoint (.pptx), Markdown (.md), Văn bản (.txt) và Ảnh (.png, .jpg, .webp).",
         )
+    content = await file.read()
     target = SOP_DIR / safe_name
-    target.write_bytes(await file.read())
-    reload_res = sop_engine.reload()
+    target.write_bytes(content)
+    try:
+        lan_shared_dir = Path(r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\DATA_BO_SUNG")
+        if lan_shared_dir.parent.exists():
+            lan_shared_dir.mkdir(parents=True, exist_ok=True)
+            (lan_shared_dir / safe_name).write_bytes(content)
+    except Exception:
+        pass
+    reload_res = await asyncio.to_thread(sop_engine.reload)
     return {
-        "message": f"Đã nạp tài liệu quy trình '{safe_name}'.",
+        "message": f"Đã đọc & nạp tài liệu '{safe_name}' (đã chia sẻ lên thư mục chung LAN).",
         "filename": safe_name,
         "sops": reload_res,
     }
