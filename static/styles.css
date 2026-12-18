@@ -1044,6 +1044,27 @@ svg.i {
 .markdown-body strong { font-weight: 600; color: var(--text); }
 .markdown-body a { color: var(--accent); text-decoration: none; font-weight: 500; border-bottom: 1px solid rgba(37, 99, 235, 0.3); }
 .markdown-body a:hover { border-bottom-color: var(--accent); }
+.markdown-body a.media-inline-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid var(--callout-border);
+  border-bottom-color: var(--callout-border);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  transition: background 0.14s, border-color 0.14s, transform 0.12s;
+}
+.markdown-body a.media-inline-link:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+  transform: translateY(-0.5px);
+}
 .markdown-body hr { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
 .markdown-body code {
   background: var(--code-inline-bg);
@@ -2069,3 +2090,189 @@ body.mini .msg-footer { margin-top: 6px; gap: 8px; }
 body.mini .update-banner { padding: 6px 10px 0; }
 body.mini .update-banner-inner { padding: 5px 8px 5px 11px; font-size: 12px; gap: 6px; }
 body.mini .update-apply-btn { padding: 4px 9px; font-size: 11.5px; }
+
+/* ==================== BUILT-IN KHOAI MEDIA VIEWER (v2.0.1) ==================== */
+.media-viewer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 250;
+  background: rgba(9, 13, 24, 0.86);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  animation: fadeIn 0.16s ease-out;
+}
+.media-viewer-shell {
+  width: min(1140px, 100%);
+  height: min(86vh, 840px);
+  background: #0f172a;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 16px;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.6);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  color: #f1f5f9;
+}
+.media-viewer-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  background: rgba(15, 23, 42, 0.96);
+  border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+  flex-shrink: 0;
+}
+.media-viewer-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+.media-viewer-logo {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  flex-shrink: 0;
+}
+.media-viewer-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #f8fafc;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.media-viewer-counter {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-family: var(--mono);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.22);
+  color: #c7d2fe;
+  border: 1px solid rgba(129, 140, 248, 0.35);
+  flex-shrink: 0;
+}
+.media-viewer-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+.mv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(30, 41, 59, 0.8);
+  color: #e2e8f0;
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+.mv-btn svg.i { width: 14.5px; height: 14.5px; }
+.mv-btn:hover { background: rgba(51, 65, 85, 0.95); border-color: rgba(148, 163, 184, 0.4); color: #ffffff; }
+.mv-zoom-pct { font-family: var(--mono); font-size: 11.5px; min-width: 48px; }
+.mv-btn-accent {
+  background: linear-gradient(135deg, #4f46e5 0%, #2563eb 100%);
+  border-color: rgba(129, 140, 248, 0.5);
+  color: #ffffff;
+}
+.mv-btn-accent:hover { filter: brightness(1.08); }
+.mv-btn-close:hover { background: rgba(220, 38, 38, 0.85); border-color: #ef4444; color: #ffffff; }
+
+.media-viewer-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  background: radial-gradient(circle at center, #1e293b 0%, #0b1120 100%);
+  user-select: none;
+}
+.mv-img {
+  max-width: 94%;
+  max-height: 94%;
+  object-fit: contain;
+  border-radius: 6px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  transition: transform 0.12s ease-out;
+  cursor: default;
+}
+.mv-img.is-zoomed { cursor: grab; }
+.mv-img.is-dragging { cursor: grabbing; transition: none; }
+.mv-frame {
+  width: 100%;
+  height: 100%;
+  border: none;
+  background: #ffffff;
+}
+.mv-loading, .mv-error {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 18px;
+  border-radius: 12px;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #cbd5e1;
+  font-size: 13px;
+  text-align: center;
+  max-width: 85%;
+}
+.mv-nav-btn {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  width: 38px;
+  height: 54px;
+  border-radius: 12px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.72);
+  color: #f8fafc;
+  font-size: 28px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  backdrop-filter: blur(4px);
+  transition: background 0.14s, transform 0.12s;
+}
+.mv-nav-btn:hover { background: rgba(79, 70, 229, 0.85); }
+.mv-prev { left: 12px; }
+.mv-next { right: 12px; }
+
+/* Mini 420px & Compact Media Viewer */
+body.mini .media-viewer-backdrop { padding: 6px; }
+body.mini .media-viewer-shell { height: 96vh; border-radius: 12px; }
+body.mini .media-viewer-toolbar { padding: 8px 8px; flex-wrap: wrap; gap: 6px; }
+body.mini .media-viewer-info { width: 100%; }
+body.mini .media-viewer-controls { width: 100%; justify-content: flex-end; gap: 4px; }
+body.mini .mv-btn { height: 28px; min-width: 28px; padding: 0 6px; }
+body.mini .mv-btn-lbl { display: none; }
+body.mini .mv-nav-btn { width: 32px; height: 44px; font-size: 22px; }
+body.mini .mv-prev { left: 6px; }
+body.mini .mv-next { right: 6px; }
+
+/* Standalone KhoAI Viewer Mode (/?viewer=...) */
+body.viewer-only .app-shell { display: none !important; }
+body.viewer-only .media-viewer-backdrop { padding: 0; background: #0b1120; }
+body.viewer-only .media-viewer-shell { width: 100vw; height: 100dvh; border-radius: 0; border: none; }

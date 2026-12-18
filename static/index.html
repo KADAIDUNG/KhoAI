@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>KhoAI — Trợ Lý AI Bộ Phận Kho</title>
   <link rel="icon" href="/static/mascot_logo.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218f" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261218g" />
 </head>
 <body>
   <script>
@@ -19,11 +19,17 @@
         }
       } catch (_) {}
     })();
-    // Chế độ cửa sổ nhỏ (bong bóng desktop): /?mini=1
-    if (new URLSearchParams(location.search).get("mini") === "1") {
-      document.body.classList.add("mini");
-      document.title = "KhoAI Mini";
-    }
+    // Chế độ cửa sổ nhỏ (bong bóng desktop): /?mini=1 hoặc KhoAI Media Viewer: /?viewer=...
+    (function () {
+      var sp = new URLSearchParams(location.search);
+      if (sp.get("viewer")) {
+        document.body.classList.add("viewer-only");
+        document.title = "KhoAI Viewer";
+      } else if (sp.get("mini") === "1") {
+        document.body.classList.add("mini");
+        document.title = "KhoAI Mini";
+      }
+    })();
   </script>
 
   <!-- Bộ biểu tượng SVG (Lucide-style) -->
@@ -72,6 +78,9 @@
       <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
       <symbol id="i-history" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></symbol>
       <symbol id="i-zap" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></symbol>
+      <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/></symbol>
+      <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3M8 11h6"/></symbol>
+      <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
     </defs>
   </svg>
 
@@ -711,7 +720,46 @@
     </div>
   </div>
 
+  <!-- MODAL XEM ẢNH & PDF TÍCH HỢP TRONG KHOAI -->
+  <div id="mediaViewerModal" class="media-viewer-backdrop" style="display:none;" role="dialog" aria-modal="true" aria-labelledby="mediaViewerTitle" onclick="if(event.target===this)closeMediaViewer()">
+    <div class="media-viewer-shell">
+      <div class="media-viewer-toolbar">
+        <div class="media-viewer-info">
+          <img src="/static/mascot_logo.png" alt="KhoAI" class="media-viewer-logo" onerror="this.style.display='none'" />
+          <span id="mediaViewerTitle" class="media-viewer-title">Xem tài liệu</span>
+          <span id="mediaViewerCounter" class="media-viewer-counter" style="display:none;">1 / 1</span>
+        </div>
+        <div class="media-viewer-controls">
+          <button type="button" id="mediaZoomOutBtn" class="mv-btn" onclick="zoomMediaViewer(-0.25)" title="Thu nhỏ (-)" aria-label="Thu nhỏ"><svg class="i"><use href="#i-zoom-out"/></svg></button>
+          <button type="button" id="mediaZoomResetBtn" class="mv-btn mv-zoom-pct" onclick="resetMediaViewerTransform()" title="Đặt lại 100%">100%</button>
+          <button type="button" id="mediaZoomInBtn" class="mv-btn" onclick="zoomMediaViewer(0.25)" title="Phóng to (+)" aria-label="Phóng to"><svg class="i"><use href="#i-zoom-in"/></svg></button>
+          <button type="button" id="mediaRotateBtn" class="mv-btn" onclick="rotateMediaViewer()" title="Xoay 90°" aria-label="Xoay 90 độ"><svg class="i"><use href="#i-rotate"/></svg></button>
+          <button type="button" id="mediaPopoutBtn" class="mv-btn mv-btn-accent" onclick="popoutMediaViewer()" title="Mở cửa sổ lớn KhoAI Viewer">
+            <svg class="i"><use href="#i-expand"/></svg><span class="mv-btn-lbl">Cửa sổ lớn</span>
+          </button>
+          <a id="mediaDownloadBtn" class="mv-btn" href="#" download title="Tải ảnh / tài liệu về máy" aria-label="Tải về">
+            <svg class="i"><use href="#i-download"/></svg><span class="mv-btn-lbl">Tải</span>
+          </a>
+          <button type="button" id="mediaCloseBtn" class="mv-btn mv-btn-close" onclick="closeMediaViewer()" title="Đóng (Esc)" aria-label="Đóng">
+            <svg class="i"><use href="#i-x"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div id="mediaViewerStage" class="media-viewer-stage">
+        <button type="button" id="mediaPrevBtn" class="mv-nav-btn mv-prev" onclick="stepMediaViewer(-1)" title="Ảnh trước (←)" aria-label="Ảnh trước" style="display:none;">‹</button>
+        <div id="mediaLoadingState" class="mv-loading" style="display:none;">
+          <span class="thinking-orb"></span><span>Đang tải ảnh / tài liệu...</span>
+        </div>
+        <div id="mediaErrorState" class="mv-error" style="display:none;"></div>
+        <img id="mediaViewerImg" class="mv-img" alt="Xem trước ảnh KhoAI" draggable="false" style="display:none;" />
+        <iframe id="mediaViewerFrame" class="mv-frame" title="Xem trước PDF / Tài liệu KhoAI" style="display:none;"></iframe>
+        <button type="button" id="mediaNextBtn" class="mv-nav-btn mv-next" onclick="stepMediaViewer(1)" title="Ảnh tiếp (→)" aria-label="Ảnh tiếp" style="display:none;">›</button>
+      </div>
+    </div>
+  </div>
+
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261218f"></script>
+  <script src="/static/app.js?v=20261218g"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.0.0",
+  "version": "2.0.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.0.0 Pro: He sinh thai Skill Plugin cai truc tiep tu GitHub (kem 6 Skill kho chuyen nghiep: /baocao, /email, /abc, /sap, /chamcong, /excel dong bo chung qua LAN SKILLS), xuat bao cao Excel (.xlsx) dep 1 cham, ve bieu do SVG tuong tac offline trong khung chat va Ban tin kho dau ngay."
+  "notes": "KhoAI v2.0.1: Trinh xem Anh & PDF tich hop ngay trong giao dien KhoAI (bam Xem anh mo thang Lightbox/cua so KhoAI co zoom, xoay 90 do, chuyen anh 1/N, tai ve — khong nhay ra Chrome), rut ngan chu ky kiem tra cap nhat xuong 2 phut va an 127.0.0.1 khoi thanh phien lam viec."
 }

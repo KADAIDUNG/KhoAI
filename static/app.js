@@ -20,14 +20,32 @@ const state = {
   updateInfo: null,
   updateDismissedVersion: "",
   updateCheckTimer: null,
+  lastUpdateCheckAt: 0,
   skills: [],
   activeSkillSlug: null,
+  isViewerOnly: false,
+  mediaViewer: {
+    open: false,
+    gallery: [],
+    index: 0,
+    scale: 1,
+    rotate: 0,
+    tx: 0,
+    ty: 0,
+    dragging: false,
+    dragStartX: 0,
+    dragStartY: 0,
+  },
 };
 
 const MASCOT_SRC = "/static/mascot_logo.png";
 
 document.addEventListener("DOMContentLoaded", () => {
   initTheme();
+  initMediaViewer();
+  if (initStandaloneViewerMode()) {
+    return;
+  }
   initMiniMode();
   updateWelcomeHeroGreeting();
   loadDashboard();
@@ -360,10 +378,17 @@ function toggleMiniHistoryDrawer(forceOpen) {
 function initUpdateChecker() {
   checkSystemUpdate(false);
   if (state.updateCheckTimer) clearInterval(state.updateCheckTimer);
-  state.updateCheckTimer = setInterval(() => checkSystemUpdate(false), 15 * 60 * 1000);
+  // Kiểm tra tự động mỗi 2 phút + khi quay lại cửa sổ (throttle 60 giây)
+  state.updateCheckTimer = setInterval(() => checkSystemUpdate(false), 2 * 60 * 1000);
+  window.addEventListener("focus", () => {
+    if (Date.now() - (state.lastUpdateCheckAt || 0) >= 60 * 1000) {
+      checkSystemUpdate(false);
+    }
+  });
 }
 
 async function checkSystemUpdate(manual = false) {
+  state.lastUpdateCheckAt = Date.now();
   const btn = document.getElementById("checkUpdateBtn");
   if (manual && btn) btn.classList.add("spinning");
   try {
@@ -1431,13 +1456,25 @@ function formatInline(text) {
     return stash(`<code class="${cls}">${code}</code>`);
   });
   // Liên kết Markdown [Tên hiển thị](https://...)
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, lbl, url) =>
-    stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${lbl} ↗</a>`)
-  );
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_m, lbl, url) => {
+    const rawUrl = url.replace(/&amp;/g, "&");
+    if (isMediaViewerUrl(rawUrl, lbl)) {
+      return stash(
+        `<a href="${url}" class="media-inline-link" data-media-link="1" rel="noopener noreferrer">🖼️ ${lbl}</a>`
+      );
+    }
+    return stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">${lbl} ↗</a>`);
+  });
   // URL trần https://...
-  s = s.replace(/(https?:\/\/[^\s<]+)/g, (url) =>
-    stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">Mở liên kết ↗</a>`)
-  );
+  s = s.replace(/(https?:\/\/[^\s<]+)/g, (url) => {
+    const rawUrl = url.replace(/&amp;/g, "&");
+    if (isMediaViewerUrl(rawUrl, "")) {
+      return stash(
+        `<a href="${url}" class="media-inline-link" data-media-link="1" rel="noopener noreferrer">🖼️ Xem ảnh / tài liệu</a>`
+      );
+    }
+    return stash(`<a href="${url}" target="_blank" rel="noopener noreferrer">Mở liên kết ↗</a>`);
+  });
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/(^|[^*\w])\*([^*\s][^*]*)\*(?!\w)/g, "$1<em>$2</em>");
   tokens.forEach((html, idx) => {
@@ -1801,6 +1838,354 @@ function renderDonutSvg(labels, ds, unit) {
       </svg>
       <div class="donut-legend">${legendItems.join("")}</div>
     </div>`;
+}
+
+// ==================== TRÌNH XEM ẢNH & PDF TÍCH HỢP TRONG KHOAI (v2.0.1) ====================
+
+function stripViAccents(str) {
+  return String(str || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .toLowerCase();
+}
+
+function extractGoogleDriveId(url) {
+  const s = String(url || "");
+  let m = s.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{10,})/i);
+  if (m) return m[1];
+  m = s.match(/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([a-zA-Z0-9_-]{10,})/i);
+  if (m) return m[1];
+  m = s.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]{10,})/i);
+  if (m) return m[1];
+  return "";
+}
+
+function isMediaViewerUrl(url, linkText = "") {
+  const u = String(url || "").trim();
+  if (!/^https?:\/\//i.test(u)) return false;
+  const lower = u.toLowerCase();
+  if (/\.(png|jpe?g|webp|gif|bmp|svg|pdf)(\?|#|$)/i.test(lower)) return true;
+  if (
+    /(?:^https?:\/\/)(?:i\.)?(?:postimg\.cc|imgur\.com|ibb\.co)|googleusercontent\.com|cloudinary\.com|drive\.google\.com\/(?:file\/d\/|open\?|uc\?)/i.test(
+      lower
+    )
+  ) {
+    return true;
+  }
+  const normTxt = stripViAccents(linkText);
+  if (
+    normTxt &&
+    /(xem anh|hinh anh|\banh\b|photo|image|xem pdf|chung tu|mo file \/ anh)/.test(normTxt)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function deriveLinkTitle(anchorEl, url) {
+  const tr = anchorEl ? anchorEl.closest("tr") : null;
+  if (tr) {
+    const cells = Array.from(tr.querySelectorAll("td"))
+      .filter((td) => !td.contains(anchorEl))
+      .map((td) => (td.textContent || "").trim())
+      .filter(Boolean)
+      .slice(0, 2);
+    if (cells.length) return cells.join(" · ");
+  }
+  const txt = anchorEl ? (anchorEl.textContent || "").replace(/[🖼️↗]/g, "").trim() : "";
+  if (txt && !/^xem ảnh|^mở liên kết|^mở file/i.test(txt)) return txt;
+  try {
+    const pathname = new URL(url).pathname.split("/").filter(Boolean).pop();
+    if (pathname) return decodeURIComponent(pathname);
+  } catch (_) {}
+  return txt || "Ảnh / Tài liệu KhoAI";
+}
+
+function initStandaloneViewerMode() {
+  const sp = new URLSearchParams(location.search);
+  const viewerUrl = sp.get("viewer");
+  if (!viewerUrl) return false;
+  state.isViewerOnly = true;
+  document.body.classList.add("viewer-only");
+  const title = sp.get("title") || "KhoAI Viewer";
+  document.title = `KhoAI Viewer — ${title}`;
+  openMediaViewer([{ url: viewerUrl, title }], 0);
+  return true;
+}
+
+function initMediaViewer() {
+  const handleContainerClick = (e) => {
+    const a = e.target && e.target.closest ? e.target.closest("a[href]") : null;
+    if (!a) return;
+    const url = a.getAttribute("href") || "";
+    const txt = a.textContent || "";
+    if (!isMediaViewerUrl(url, txt)) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const scope = a.closest(".msg-bubble") || a.closest("#explorerTableWrap") || document;
+    const allMediaLinks = Array.from(scope.querySelectorAll("a[href]")).filter((el) =>
+      isMediaViewerUrl(el.getAttribute("href") || "", el.textContent || "")
+    );
+    const gallery = allMediaLinks.map((el) => ({
+      url: el.getAttribute("href") || "",
+      title: deriveLinkTitle(el, el.getAttribute("href") || ""),
+    }));
+    const idx = Math.max(0, allMediaLinks.indexOf(a));
+    openMediaViewer(gallery.length ? gallery : [{ url, title: deriveLinkTitle(a, url) }], idx);
+  };
+
+  const chatBox = document.getElementById("chatMessages");
+  if (chatBox) chatBox.addEventListener("click", handleContainerClick);
+  const explorerBox = document.getElementById("explorerTableWrap");
+  if (explorerBox) explorerBox.addEventListener("click", handleContainerClick);
+
+  // Phím tắt Esc / Left / Right / + / - trong Media Viewer
+  document.addEventListener("keydown", (e) => {
+    if (!state.mediaViewer.open) return;
+    if (e.key === "Escape" && !state.isViewerOnly) {
+      e.preventDefault();
+      closeMediaViewer();
+    } else if (e.key === "ArrowLeft") {
+      stepMediaViewer(-1);
+    } else if (e.key === "ArrowRight") {
+      stepMediaViewer(1);
+    } else if (e.key === "+" || e.key === "=") {
+      zoomMediaViewer(0.25);
+    } else if (e.key === "-") {
+      zoomMediaViewer(-0.25);
+    } else if (e.key === "0") {
+      resetMediaViewerTransform();
+    }
+  });
+
+  // Mouse wheel zoom + kéo ảnh (pan) khi phóng to
+  const stage = document.getElementById("mediaViewerStage");
+  if (stage) {
+    stage.addEventListener(
+      "wheel",
+      (e) => {
+        if (!state.mediaViewer.open) return;
+        const img = document.getElementById("mediaViewerImg");
+        if (!img || img.style.display === "none") return;
+        e.preventDefault();
+        zoomMediaViewer(e.deltaY < 0 ? 0.2 : -0.2);
+      },
+      { passive: false }
+    );
+
+    stage.addEventListener("mousedown", (e) => {
+      const img = document.getElementById("mediaViewerImg");
+      if (!img || img.style.display === "none" || state.mediaViewer.scale <= 1) return;
+      if (e.button !== 0) return;
+      e.preventDefault();
+      state.mediaViewer.dragging = true;
+      state.mediaViewer.dragStartX = e.clientX - state.mediaViewer.tx;
+      state.mediaViewer.dragStartY = e.clientY - state.mediaViewer.ty;
+      img.classList.add("is-dragging");
+    });
+
+    window.addEventListener("mousemove", (e) => {
+      if (!state.mediaViewer.dragging) return;
+      state.mediaViewer.tx = e.clientX - state.mediaViewer.dragStartX;
+      state.mediaViewer.ty = e.clientY - state.mediaViewer.dragStartY;
+      applyMediaViewerTransform();
+    });
+
+    window.addEventListener("mouseup", () => {
+      if (!state.mediaViewer.dragging) return;
+      state.mediaViewer.dragging = false;
+      const img = document.getElementById("mediaViewerImg");
+      if (img) img.classList.remove("is-dragging");
+    });
+  }
+}
+
+function openMediaViewer(gallery, startIndex = 0) {
+  const modal = document.getElementById("mediaViewerModal");
+  if (!modal || !gallery || !gallery.length) return;
+  state.mediaViewer.gallery = gallery;
+  state.mediaViewer.index = Math.max(0, Math.min(startIndex, gallery.length - 1));
+  state.mediaViewer.open = true;
+  modal.style.display = "flex";
+  renderCurrentMediaItem();
+}
+
+function closeMediaViewer() {
+  if (state.isViewerOnly) {
+    window.close();
+    return;
+  }
+  const modal = document.getElementById("mediaViewerModal");
+  const img = document.getElementById("mediaViewerImg");
+  const frame = document.getElementById("mediaViewerFrame");
+  state.mediaViewer.open = false;
+  if (modal) modal.style.display = "none";
+  if (img) {
+    img.src = "";
+    img.style.display = "none";
+  }
+  if (frame) {
+    frame.src = "about:blank";
+    frame.style.display = "none";
+  }
+}
+
+function stepMediaViewer(delta) {
+  const total = state.mediaViewer.gallery.length;
+  if (total <= 1) return;
+  state.mediaViewer.index = (state.mediaViewer.index + delta + total) % total;
+  renderCurrentMediaItem();
+}
+
+function resetMediaViewerTransform() {
+  state.mediaViewer.scale = 1;
+  state.mediaViewer.rotate = 0;
+  state.mediaViewer.tx = 0;
+  state.mediaViewer.ty = 0;
+  applyMediaViewerTransform();
+}
+
+function zoomMediaViewer(delta) {
+  const next = Math.max(0.4, Math.min(5, +(state.mediaViewer.scale + delta).toFixed(2)));
+  state.mediaViewer.scale = next;
+  if (next <= 1) {
+    state.mediaViewer.tx = 0;
+    state.mediaViewer.ty = 0;
+  }
+  applyMediaViewerTransform();
+}
+
+function rotateMediaViewer() {
+  state.mediaViewer.rotate = (state.mediaViewer.rotate + 90) % 360;
+  applyMediaViewerTransform();
+}
+
+function applyMediaViewerTransform() {
+  const img = document.getElementById("mediaViewerImg");
+  const pctBtn = document.getElementById("mediaZoomResetBtn");
+  const { scale, rotate, tx, ty } = state.mediaViewer;
+  if (img) {
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale}) rotate(${rotate}deg)`;
+    img.classList.toggle("is-zoomed", scale > 1);
+  }
+  if (pctBtn) {
+    pctBtn.textContent = `${Math.round(scale * 100)}%`;
+  }
+}
+
+function popoutMediaViewer() {
+  const item = state.mediaViewer.gallery[state.mediaViewer.index];
+  if (!item) return;
+  const viewerUrl = `/?viewer=${encodeURIComponent(item.url)}&title=${encodeURIComponent(item.title || "KhoAI Viewer")}`;
+  window.open(
+    viewerUrl,
+    "KhoAI_Media_Viewer",
+    "width=1040,height=760,menubar=no,toolbar=no,location=no,status=no,resizable=yes"
+  );
+}
+
+function renderCurrentMediaItem() {
+  const item = state.mediaViewer.gallery[state.mediaViewer.index];
+  if (!item) return;
+  const total = state.mediaViewer.gallery.length;
+  const titleEl = document.getElementById("mediaViewerTitle");
+  const counterEl = document.getElementById("mediaViewerCounter");
+  const prevBtn = document.getElementById("mediaPrevBtn");
+  const nextBtn = document.getElementById("mediaNextBtn");
+  const dlBtn = document.getElementById("mediaDownloadBtn");
+  const popBtn = document.getElementById("mediaPopoutBtn");
+  const loadingEl = document.getElementById("mediaLoadingState");
+  const errEl = document.getElementById("mediaErrorState");
+  const img = document.getElementById("mediaViewerImg");
+  const frame = document.getElementById("mediaViewerFrame");
+
+  resetMediaViewerTransform();
+
+  if (titleEl) {
+    titleEl.textContent = item.title || "Xem tài liệu";
+    titleEl.title = `${item.title || ""}\n${item.url}`;
+  }
+  if (counterEl) {
+    counterEl.style.display = total > 1 ? "" : "none";
+    counterEl.textContent = `${state.mediaViewer.index + 1} / ${total}`;
+  }
+  if (prevBtn) prevBtn.style.display = total > 1 ? "inline-flex" : "none";
+  if (nextBtn) nextBtn.style.display = total > 1 ? "inline-flex" : "none";
+  if (popBtn) popBtn.style.display = state.isViewerOnly ? "none" : "inline-flex";
+
+  const proxyUrl = `/api/media/proxy?url=${encodeURIComponent(item.url)}`;
+  if (dlBtn) {
+    dlBtn.href = `${proxyUrl}&download=1`;
+  }
+
+  if (loadingEl) loadingEl.style.display = "inline-flex";
+  if (errEl) errEl.style.display = "none";
+  if (img) {
+    img.style.display = "none";
+    img.onload = null;
+    img.onerror = null;
+  }
+  if (frame) {
+    frame.style.display = "none";
+    frame.src = "about:blank";
+  }
+
+  const lower = item.url.toLowerCase();
+  const driveId = extractGoogleDriveId(item.url);
+  const isPdf = /\.pdf(\?|#|$)/i.test(lower);
+
+  const showIframe = (iframeSrc) => {
+    if (loadingEl) loadingEl.style.display = "none";
+    if (img) img.style.display = "none";
+    if (frame) {
+      frame.src = iframeSrc;
+      frame.style.display = "block";
+    }
+  };
+
+  if (isPdf) {
+    showIframe(proxyUrl);
+    return;
+  }
+
+  if (!img) return;
+  let triedProxy = false;
+
+  img.onload = () => {
+    if (loadingEl) loadingEl.style.display = "none";
+    if (errEl) errEl.style.display = "none";
+    img.style.display = "block";
+  };
+
+  img.onerror = () => {
+    if (!triedProxy) {
+      triedProxy = true;
+      img.src = proxyUrl;
+      return;
+    }
+    if (driveId) {
+      showIframe(`https://drive.google.com/file/d/${encodeURIComponent(driveId)}/preview`);
+      return;
+    }
+    if (loadingEl) loadingEl.style.display = "none";
+    img.style.display = "none";
+    if (errEl) {
+      errEl.style.display = "flex";
+      errEl.innerHTML = `<span>Không tải được ảnh trực tiếp. Bạn có thể bấm <strong>Tải</strong> hoặc mở trong cửa sổ lớn.</span>`;
+    }
+  };
+
+  // Google Drive: thử proxy ảnh trước (tự fallback iframe /preview nếu là PDF); ảnh trực tiếp (postimg.cc...) tải thẳng trước
+  if (driveId) {
+    triedProxy = true;
+    img.src = proxyUrl;
+  } else {
+    img.src = item.url;
+  }
 }
 
 // ==================== GIỌNG NÓI TIẾNG VIỆT (WEB SPEECH API) ====================

@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import ipaddress
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -12,6 +14,7 @@ import threading
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -131,7 +134,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.0.0",
+    version="2.0.1",
     lifespan=lifespan,
 )
 
@@ -806,6 +809,165 @@ def _compute_daily_briefing_sync() -> dict[str, Any]:
 @app.get("/api/briefing/daily")
 async def daily_briefing_endpoint() -> dict[str, Any]:
     return await asyncio.to_thread(_compute_daily_briefing_sync)
+
+
+_MAX_MEDIA_PROXY_BYTES = 25 * 1024 * 1024  # 25 MB
+
+
+def _is_forbidden_ip(ip_str: str) -> bool:
+    try:
+        ip_obj = ipaddress.ip_address(ip_str.strip("[]"))
+    except ValueError:
+        return False
+    return (
+        ip_obj.is_private
+        or ip_obj.is_loopback
+        or ip_obj.is_link_local
+        or ip_obj.is_multicast
+        or ip_obj.is_reserved
+        or ip_obj.is_unspecified
+    )
+
+
+def _validate_public_media_url(raw_url: str, resolve_dns: bool = True) -> str:
+    """Chặn tuyệt đối SSRF: chỉ cho phép http/https tới máy chủ công khai, chặn localhost & mọi dải IP nội bộ/LAN."""
+    url = str(raw_url or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="Thiếu tham số url.")
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ giao thức http/https.")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise HTTPException(status_code=400, detail="URL không có tên miền hợp lệ.")
+    if host in {"localhost", "0.0.0.0"} or host.endswith((".localhost", ".local", ".internal")):
+        raise HTTPException(status_code=403, detail="Từ chối truy cập địa chỉ nội bộ (SSRF protection).")
+    if _is_forbidden_ip(host):
+        raise HTTPException(status_code=403, detail="Từ chối truy cập địa chỉ IP nội bộ/LAN (SSRF protection).")
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, None)
+            for info in infos:
+                addr = info[4][0]
+                if _is_forbidden_ip(addr):
+                    raise HTTPException(status_code=403, detail="Tên miền trỏ về IP nội bộ/LAN bị chặn (SSRF protection).")
+        except HTTPException:
+            raise
+        except socket.gaierror:
+            pass
+    return url
+
+
+def _extract_gdrive_file_id(url: str) -> str | None:
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    if "drive.google.com" not in host:
+        return None
+    m = re.search(r"/file/d/([A-Za-z0-9_-]{10,})", parsed.path)
+    if m:
+        return m.group(1)
+    qs = parse_qs(parsed.query)
+    if qs.get("id") and re.fullmatch(r"[A-Za-z0-9_-]{10,}", qs["id"][0]):
+        return qs["id"][0]
+    return None
+
+
+def _fetch_media_bytes_sync(url: str) -> tuple[bytes, str, str]:
+    """Tải nội dung ảnh/PDF công khai (hỗ trợ Google Drive, postimg.cc, hotlink-free, tối đa 25MB)."""
+    _validate_public_media_url(url, resolve_dns=True)
+    gdrive_id = _extract_gdrive_file_id(url)
+    candidates: list[str] = (
+        [
+            f"https://lh3.googleusercontent.com/d/{gdrive_id}",
+            f"https://drive.google.com/uc?export=download&id={gdrive_id}",
+        ]
+        if gdrive_id
+        else [url]
+    )
+
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+        "Accept": "image/avif,image/webp,image/apng,image/*,application/pdf,*/*;q=0.8",
+    }
+
+    last_err = "Không tải được tệp media."
+    with httpx.Client(follow_redirects=True, timeout=20.0, headers=headers) as client:
+        for cand in candidates:
+            _validate_public_media_url(cand, resolve_dns=True)
+            try:
+                with client.stream("GET", cand) as resp:
+                    _validate_public_media_url(str(resp.url), resolve_dns=True)
+                    if resp.status_code != 200:
+                        last_err = f"HTTP {resp.status_code}"
+                        continue
+                    ctype = (resp.headers.get("content-type") or "").split(";")[0].strip().lower()
+                    buf = bytearray()
+                    for chunk in resp.iter_bytes(65536):
+                        buf.extend(chunk)
+                        if len(buf) > _MAX_MEDIA_PROXY_BYTES:
+                            raise HTTPException(status_code=413, detail="Tệp vượt quá giới hạn 25 MB.")
+                    raw = bytes(buf)
+
+                    # Nếu là trang gallery postimg.cc (HTML) -> trích xuất link ảnh gốc og:image (i.postimg.cc)
+                    if "text/html" in ctype and (urlparse(cand).hostname or "").lower() in {"postimg.cc", "www.postimg.cc"}:
+                        html_txt = raw.decode("utf-8", errors="ignore")
+                        m_og = re.search(r'<meta[^>]+property=["\']og:image["\'][^>]+content=["\']([^"\']+)["\']', html_txt, flags=re.IGNORECASE)
+                        if not m_og:
+                            m_og = re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+property=["\']og:image["\']', html_txt, flags=re.IGNORECASE)
+                        if m_og:
+                            direct_img = m_og.group(1).strip()
+                            _validate_public_media_url(direct_img, resolve_dns=True)
+                            with client.stream("GET", direct_img) as resp2:
+                                _validate_public_media_url(str(resp2.url), resolve_dns=True)
+                                if resp2.status_code == 200:
+                                    ctype2 = (resp2.headers.get("content-type") or "image/jpeg").split(";")[0].strip().lower()
+                                    buf2 = bytearray()
+                                    for ch2 in resp2.iter_bytes(65536):
+                                        buf2.extend(ch2)
+                                        if len(buf2) > _MAX_MEDIA_PROXY_BYTES:
+                                            raise HTTPException(status_code=413, detail="Tệp vượt quá giới hạn 25 MB.")
+                                    fname2 = Path(urlparse(direct_img).path).name or "image.jpg"
+                                    return bytes(buf2), ctype2 or "image/jpeg", fname2
+
+                    # Nếu Google Drive trả về HTML cảnh báo/preview ở link đầu tiên -> thử link dự phòng
+                    if gdrive_id and "text/html" in ctype and cand != candidates[-1]:
+                        continue
+
+                    if not ctype or ctype == "application/octet-stream":
+                        path_low = urlparse(str(resp.url)).path.lower()
+                        if path_low.endswith(".pdf"):
+                            ctype = "application/pdf"
+                        elif path_low.endswith(".png"):
+                            ctype = "image/png"
+                        elif path_low.endswith(".webp"):
+                            ctype = "image/webp"
+                        else:
+                            ctype = "image/jpeg"
+
+                    fname = Path(urlparse(str(resp.url)).path).name or (f"gdrive_{gdrive_id}.jpg" if gdrive_id else "media_file")
+                    if "." not in fname:
+                        ext_map = {"image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "application/pdf": ".pdf"}
+                        fname += ext_map.get(ctype, ".jpg")
+                    return raw, ctype, fname
+            except HTTPException:
+                raise
+            except Exception as exc:
+                last_err = str(exc)
+
+    raise HTTPException(status_code=502, detail=f"Không thể tải media từ liên kết nguồn ({last_err}).")
+
+
+@app.get("/api/media/proxy")
+async def media_proxy_endpoint(
+    url: str = Query(...),
+    download: bool = Query(default=False),
+) -> Response:
+    data, content_type, fname = await asyncio.to_thread(_fetch_media_bytes_sync, url)
+    safe_fn = re.sub(r"[^A-Za-z0-9._-]+", "_", fname).strip("_")[:80] or "media_file.jpg"
+    resp_headers = {"Cache-Control": "public, max-age=3600"}
+    if download:
+        resp_headers["Content-Disposition"] = f'attachment; filename="{safe_fn}"'
+    return Response(content=data, media_type=content_type, headers=resp_headers)
 
 
 @app.post("/api/chat/reset")
