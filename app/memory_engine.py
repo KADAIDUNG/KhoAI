@@ -94,7 +94,10 @@ class WarehouseMemoryEngine:
             return
         try:
             raw = json.loads(self.memory_path.read_text(encoding="utf-8"))
-            self._records = raw if isinstance(raw, list) else []
+            self._records = [
+                r for r in raw
+                if isinstance(r, dict) and str(r.get("noi_dung") or "").strip()
+            ] if isinstance(raw, list) else []
         except Exception:
             self._records = []
 
@@ -283,17 +286,27 @@ class WarehouseMemoryEngine:
             rec = next((r for r in self._records if r.get("id") == mem_id), None)
             if rec is None:
                 return {"ok": False, "reason": "Không tìm thấy bản ghi."}
+            clean_content = str(rec.get("noi_dung") or "").strip()
+            if not clean_content:
+                return {"ok": False, "reason": "Bỏ qua bản ghi trống nội dung."}
             payload = {
                 "action": "upsert_memory",
                 "sheet": MEMORY_SHEET_TAB,
+                "id": rec["id"],
+                "thoi_gian": rec.get("thoi_gian", ""),
+                "phan_loai": rec.get("phan_loai", "Ghi chú kho"),
+                "tu_khoa": rec.get("tu_khoa", ""),
+                "noi_dung": clean_content,
+                "nguon": rec.get("nguon", "Hội thoại KhoAI"),
+                "trang_thai": rec.get("trang_thai", "Đang áp dụng"),
                 "record": {
                     "ID": rec["id"],
-                    "Thoi_Gian": rec["thoi_gian"],
-                    "Phan_Loai": rec["phan_loai"],
-                    "Tu_Khoa": rec["tu_khoa"],
-                    "Noi_Dung_Ghi_Nho": rec["noi_dung"],
-                    "Nguon_Hoi_Thoai": rec["nguon"],
-                    "Trang_Thai": rec["trang_thai"],
+                    "Thoi_Gian": rec.get("thoi_gian", ""),
+                    "Phan_Loai": rec.get("phan_loai", "Ghi chú kho"),
+                    "Tu_Khoa": rec.get("tu_khoa", ""),
+                    "Noi_Dung_Ghi_Nho": clean_content,
+                    "Nguon_Hoi_Thoai": rec.get("nguon", "Hội thoại KhoAI"),
+                    "Trang_Thai": rec.get("trang_thai", "Đang áp dụng"),
                 },
             }
 
@@ -331,7 +344,11 @@ class WarehouseMemoryEngine:
     def push_pending_to_sheet(self) -> dict[str, Any]:
         """Đẩy toàn bộ các ghi nhớ cục bộ chưa đồng bộ lên tab AI_TriThuc của Google Sheet."""
         with self._lock:
-            pending_ids = [r["id"] for r in self._records if not r.get("synced_to_sheet")]
+            pending_ids = [
+                r["id"]
+                for r in self._records
+                if not r.get("synced_to_sheet") and str(r.get("noi_dung") or "").strip()
+            ]
         ok_cnt = 0
         errors: list[str] = []
         for mid in pending_ids:

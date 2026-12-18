@@ -1,5 +1,5 @@
 ﻿{
-  "version": "1.5.0",
+  "version": "1.5.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Nang cap KhoAI v1.5.0 thong minh chuan Claude/GPT/Gemini: tri nho hoi thoai da luot, phan tich chuyen sau da buoc, tu hieu Google Sheet moi + SQL tu sua loi, RAG PDF/Word nang cao, giao dien chat Markdown/bang dep + sao chep + dinh kem file truc tiep trong chat."
+  "notes": "Fix dong bo 2 chieu AI_TriThuc (gui flat JSON keys khop Apps Script doPost va chan ban ghi trong noi_dung) tren nen tang KhoAI v1.5.0."
 }
