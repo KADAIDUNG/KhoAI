@@ -31,4 +31,4 @@ USER user
 ENV PORT=7860
 EXPOSE 7860
 
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}"]
+CMD ["sh", "-c", "while true; do uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-7860}; sleep 1; done"]

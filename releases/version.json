@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.1.1",
+  "version": "2.1.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.1.1: Sua loi vong lap cap nhat (dong goi dong bo KhoAI.exe v2.1.1 trong KhoAI_Portable.zip), bo sung link tai App Android (.APK) va tuong thich Cloud Render 24/7."
+  "notes": "KhoAI v2.1.2: Ho tro cap nhat 1 cham ngay tren ban Mobile/Cloud (Render/Android APK tu tai code moi tu GitHub, xoa cache PWA va tu lam moi trong 3 giay) + dong bo KhoAI.exe v2.1.2."
 }

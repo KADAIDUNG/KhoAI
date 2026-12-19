@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime as dt
+import io
 import ipaddress
 import json
 import os
@@ -9,8 +10,10 @@ import re
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -157,7 +160,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.1.1",
+    version="2.1.2",
     lifespan=lifespan,
 )
 
@@ -752,9 +755,80 @@ async def check_system_update_endpoint() -> dict[str, Any]:
     return await asyncio.to_thread(_check_latest_version_sync)
 
 
+_GITHUB_TARBALL_URL = "https://codeload.github.com/KADAIDUNG/KhoAI/tar.gz/refs/heads/main"
+
+
+def _apply_cloud_hot_update_sync() -> dict[str, Any]:
+    """Tải trực tiếp bản mới nhất từ GitHub (app/ & static/) cho bản Cloud/Render Linux Docker và khởi động lại uvicorn trong ~1.5s."""
+    hook_url = os.environ.get("RENDER_DEPLOY_HOOK_URL", "").strip()
+    if hook_url:
+        def _fire_hook() -> None:
+            try:
+                httpx.post(hook_url, timeout=8.0)
+            except Exception:
+                pass
+        threading.Thread(target=_fire_hook, daemon=True).start()
+
+    resp = httpx.get(_GITHUB_TARBALL_URL, timeout=30.0, follow_redirects=True)
+    if resp.status_code != 200 or not resp.content:
+        raise RuntimeError(f"Không tải được mã nguồn mới từ GitHub (HTTP {resp.status_code}).")
+
+    base_resolved = BASE_DIR.resolve()
+    allowed_prefixes = ("app/", "static/")
+    allowed_exact = {"data/google_sheets.json"}
+    updated_files = 0
+
+    with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            parts = member.name.split("/", 1)
+            if len(parts) < 2:
+                continue
+            rel_path = parts[1].lstrip("/")
+            if not (rel_path.startswith(allowed_prefixes) or rel_path in allowed_exact):
+                continue
+            # Chống path-traversal / zip-slip tuyệt đối
+            target_path = (base_resolved / rel_path).resolve()
+            if base_resolved not in target_path.parents:
+                continue
+            src_f = tf.extractfile(member)
+            if src_f is None:
+                continue
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            target_path.write_bytes(src_f.read())
+            updated_files += 1
+
+    if updated_files == 0:
+        raise RuntimeError("Không tìm thấy tệp cập nhật hợp lệ trong gói tải về từ GitHub.")
+
+    def _delayed_exit() -> None:
+        time.sleep(0.8)
+        os._exit(0)
+
+    threading.Thread(target=_delayed_exit, daemon=True).start()
+    return {
+        "ok": True,
+        "is_cloud": True,
+        "restarting": True,
+        "reload_after_ms": 3500,
+        "updated_files": updated_files,
+        "message": "Đã cập nhật bản Cloud/Mobile mới nhất từ GitHub! Trang sẽ tự làm mới sau 3 giây...",
+    }
+
+
 @app.post("/api/system/apply-update")
 async def apply_system_update_endpoint() -> dict[str, Any]:
     if not getattr(sys, "frozen", False):
+        if sys.platform != "win32":
+            try:
+                return await asyncio.to_thread(_apply_cloud_hot_update_sync)
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "is_cloud": True,
+                    "message": f"Cập nhật Cloud thất bại: {exc}",
+                }
         return {
             "ok": False,
             "is_frozen": False,

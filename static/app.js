@@ -445,8 +445,50 @@ async function applySystemUpdate() {
     const res = await fetch("/api/system/apply-update", { method: "POST" });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.detail || `Lỗi cập nhật (HTTP ${res.status})`);
+
+    if (data.ok === false) {
+      showToast(data.message || "Không thể tự động cập nhật ở chế độ hiện tại.", "warn", 5000);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = "Cập nhật ngay";
+      }
+      return;
+    }
+
     showToast(data.message || "Đang khởi động trình cập nhật KhoAI...", "ok", 6000);
-    if (!data.restarting && btn) {
+
+    if (data.restarting || data.reload_after_ms) {
+      // Xóa cache PWA / Service Worker để đảm bảo nạp đúng bản mới trên Mobile & APK
+      try {
+        if ("caches" in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.map((k) => caches.delete(k)));
+        }
+        if (navigator.serviceWorker && navigator.serviceWorker.getRegistrations) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          regs.forEach((r) => {
+            try {
+              r.update();
+            } catch (_) {}
+          });
+        }
+      } catch (_) {}
+
+      const initialDelay = Number(data.reload_after_ms) || 3500;
+      setTimeout(async () => {
+        for (let attempt = 0; attempt < 8; attempt++) {
+          try {
+            const hRes = await fetch(`/api/health?_t=${Date.now()}`, { cache: "no-store" });
+            if (hRes.ok) {
+              window.location.reload();
+              return;
+            }
+          } catch (_) {}
+          await new Promise((r) => setTimeout(r, 1200));
+        }
+        window.location.reload();
+      }, initialDelay);
+    } else if (btn) {
       btn.disabled = false;
       btn.textContent = "Cập nhật ngay";
     }
