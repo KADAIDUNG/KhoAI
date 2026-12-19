@@ -1,0 +1,41 @@
+{
+  "enabled": true,
+  "drive_folder_id": "1_bCTYGesPqtE10zDbNAgW3E00-V-HS-s",
+  "drive_folder_url": "https://drive.google.com/drive/folders/1_bCTYGesPqtE10zDbNAgW3E00-V-HS-s",
+  "drive_folder_name": "KhoAI",
+  "local_drive_path": "",
+  "rclone_remote": "gdrive",
+  "interval_minutes": 10,
+  "folders": [
+    {
+      "name": "HỒ SƠ NHÂN SỰ PHÒNG KHO",
+      "lan_path": "Z:\\04-KHO\\HỒ SƠ NHÂN SỰ PHÒNG KHO",
+      "fallback_path": "\\\\172.18.100.60\\working ddcvt\\04-KHO\\HỒ SƠ NHÂN SỰ PHÒNG KHO",
+      "enabled": true
+    },
+    {
+      "name": "DATA_BO_SUNG",
+      "lan_path": "Z:\\04-KHO\\KhoAI\\DATA_BO_SUNG",
+      "fallback_path": "\\\\172.18.100.60\\working ddcvt\\04-KHO\\KhoAI\\DATA_BO_SUNG",
+      "enabled": true
+    },
+    {
+      "name": "HỒ SƠ ISO",
+      "lan_path": "Z:\\04-KHO\\HỒ SƠ ISO",
+      "fallback_path": "\\\\172.18.100.60\\working ddcvt\\04-KHO\\HỒ SƠ ISO",
+      "enabled": true
+    },
+    {
+      "name": "02-Report",
+      "lan_path": "Z:\\04-KHO\\02-Report",
+      "fallback_path": "\\\\172.18.100.60\\working ddcvt\\04-KHO\\02-Report",
+      "enabled": true
+    },
+    {
+      "name": "CHỨNG TỪ NX DDCVT",
+      "lan_path": "Z:\\04-KHO\\CHỨNG TỪ NX DDCVT",
+      "fallback_path": "\\\\172.18.100.60\\working ddcvt\\04-KHO\\CHỨNG TỪ NX DDCVT",
+      "enabled": true
+    }
+  ]
+}

@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.0.3",
+  "version": "2.1.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.0.3: Tach rieng mang Thep to hop (10002808) va Thep to hop thu hoi (15000022 I/H, 15000037 U/C, 15000023 L/V) qua cot chuan hoa mang_thep trong v_giao_dich & v_ton_kho (bat tron ca dong trong cot A) + dong bo tri thuc MEM-THEP-TOHOP-001 len AI_TriThuc."
+  "notes": "KhoAI v2.1.0 Mobile & Cloud: App Mobile PWA cai truc tiep len iPhone/Android, Khoa ma PIN bao mat truy cap tu xa, dong bo guong 1 chieu Z:\\04-KHO -> Google Drive KhoAI (5 thu muc) va san sang deploy Cloud 24/7 (Render/Railway Docker)."
 }

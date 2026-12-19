@@ -10,7 +10,7 @@ from typing import Any
 
 from docx import Document
 
-from app.config import SOP_DIR, ensure_directories
+from app.config import DATA_DIR, SOP_DIR, ensure_directories
 from app.doc_reader import SUPPORTED_DOC_EXTS, extract_document_text
 from app.lan_publisher import SHARED_ISO_DIR
 from app.text_utils import strip_accents, tokenize_vn
@@ -37,18 +37,20 @@ class SopKnowledgeEngine:
         for p in sorted(self.sop_dir.iterdir(), key=lambda x: x.name.lower()):
             if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:
                 candidates.append(p)
-        # 2. Thư mục dùng chung LAN: 04-KHO\KhoAI\DATA_BO_SUNG (mọi loại PDF/Word/PPTX/TXT/Ảnh cả phòng thả vào)
+        # 2. Thư mục dùng chung LAN: 04-KHO\KhoAI\DATA_BO_SUNG (hoặc bản gương Google Drive data/drive_cache/DATA_BO_SUNG khi chạy Cloud)
         try:
-            if SHARED_EXTRA_DOCS_DIR.exists():
-                for p in sorted(SHARED_EXTRA_DOCS_DIR.rglob("*"), key=lambda x: x.name.lower()):
+            extra_dir = SHARED_EXTRA_DOCS_DIR if SHARED_EXTRA_DOCS_DIR.exists() else (DATA_DIR / "drive_cache" / "DATA_BO_SUNG")
+            if extra_dir.exists():
+                for p in sorted(extra_dir.rglob("*"), key=lambda x: x.name.lower()):
                     if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:
                         candidates.append(p)
         except Exception:
             pass
-        # 3. Thư mục mạng LAN: 04-KHO\HỒ SƠ ISO (Zero-Lock)
+        # 3. Thư mục mạng LAN: 04-KHO\HỒ SƠ ISO (hoặc bản gương Google Drive data/drive_cache/HỒ SƠ ISO khi chạy Cloud)
         try:
-            if SHARED_ISO_DIR.exists():
-                for p in sorted(SHARED_ISO_DIR.rglob("*"), key=lambda x: x.name.lower()):
+            iso_dir = SHARED_ISO_DIR if SHARED_ISO_DIR.exists() else (DATA_DIR / "drive_cache" / "HỒ SƠ ISO")
+            if iso_dir.exists():
+                for p in sorted(iso_dir.rglob("*"), key=lambda x: x.name.lower()):
                     if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:
                         candidates.append(p)
         except Exception:

@@ -1,0 +1,26 @@
+{
+  "name": "KhoAI — Trợ lý AI Quản trị Kho",
+  "short_name": "KhoAI",
+  "description": "Trợ lý AI thông minh Phòng Kho: Tồn kho, Nhập/Xuất 3 Kho, Công nợ Vỏ khí, Vân tay, Tăng ca & Quy trình SAP MM",
+  "start_url": "/?mobile=1",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "theme_color": "#2563eb",
+  "background_color": "#0b1120",
+  "lang": "vi",
+  "icons": [
+    {
+      "src": "/static/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/static/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

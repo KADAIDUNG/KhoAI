@@ -2276,3 +2276,80 @@ body.mini .mv-next { right: 6px; }
 body.viewer-only .app-shell { display: none !important; }
 body.viewer-only .media-viewer-backdrop { padding: 0; background: #0b1120; }
 body.viewer-only .media-viewer-shell { width: 100vw; height: 100dvh; border-radius: 0; border: none; }
+
+/* ==================== MOBILE PWA & PIN LOCK (v2.1.0) ==================== */
+body.mobile-pwa {
+  height: 100dvh;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+body.mobile-pwa .app-shell,
+body.mobile-pwa .main {
+  height: 100dvh;
+}
+body.mobile-pwa .chat-composer-wrap {
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+}
+body.mobile-pwa .composer-box textarea {
+  font-size: 16px; /* Ngăn iOS Safari tự zoom khi chạm vào ô nhập */
+}
+body.mobile-pwa .mini-icon-btn,
+body.mobile-pwa .send-btn,
+body.mobile-pwa .attach-btn {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+.pin-lock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  background: rgba(11, 17, 32, 0.92);
+  backdrop-filter: blur(14px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+.pin-lock-card {
+  width: 100%;
+  max-width: 340px;
+  background: var(--surface, #1e293b);
+  border: 1px solid var(--border, rgba(148, 163, 184, 0.2));
+  border-radius: 20px;
+  padding: 28px 24px;
+  text-align: center;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+.pin-lock-logo {
+  width: 68px;
+  height: 68px;
+  border-radius: 18px;
+  margin-bottom: 12px;
+  box-shadow: 0 8px 24px rgba(37, 99, 235, 0.35);
+}
+.pin-lock-card h3 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+.pin-lock-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 16px;
+}
+.pin-lock-card input {
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border, #334155);
+  background: var(--bg, #0f172a);
+  color: var(--text, #f8fafc);
+  font-size: 18px;
+  text-align: center;
+  letter-spacing: 4px;
+}
+.pin-lock-err {
+  margin-top: 10px;
+  color: #f87171;
+  font-size: 13px;
+}

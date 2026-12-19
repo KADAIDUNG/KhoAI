@@ -829,6 +829,11 @@ class WarehouseDataEngine:
                 if not f_cfg.get("enabled", True):
                     continue
                 p = Path(f_cfg["path"])
+                if not p.exists():
+                    # Chế độ Cloud / Mobile Server: tự động đọc từ bản gương Google Drive (data/drive_cache/<tên thư mục>)
+                    drive_fallback = DATA_DIR / "drive_cache" / p.name
+                    if drive_fallback.exists():
+                        p = drive_fallback
                 f_mode = str(f_cfg.get("filter_mode") or ("phong_kho_only" if "nhan su" in strip_accents(f_cfg["path"]) else "all"))
                 if p.exists():
                     for fp in self._select_lan_files(p, recent_only=bool(f_cfg.get("recent_only", True))):

@@ -2,13 +2,18 @@ from __future__ import annotations
 
 import concurrent.futures
 import ctypes
-import ctypes.wintypes as wintypes
 import datetime as dt
 import re
+import sys
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+if sys.platform == "win32":
+    import ctypes.wintypes as wintypes
+else:
+    wintypes = None  # type: ignore[assignment]
 
 from app.text_utils import strip_accents, tokenize_vn
 
@@ -79,6 +84,8 @@ _MAX_EXCEL_COLS = 15
 
 def _get_foreground_window_info() -> tuple[str, str]:
     """Lấy (window_title, process_name) của cửa sổ đang active trên Windows bằng ctypes (nhẹ, không crash)."""
+    if sys.platform != "win32" or wintypes is None:
+        return "", ""
     try:
         user32 = ctypes.windll.user32
         kernel32 = ctypes.windll.kernel32

@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: khoai-mobile
+    runtime: docker
+    plan: free
+    region: singapore
+    envVars:
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: KHOAI_ACCESS_PIN
+        sync: false
+      - key: RCLONE_CONF_B64
+        sync: false
+      - key: AUTO_SYNC_MINUTES
+        value: "5"

@@ -3057,3 +3057,63 @@ async function syncMemoriesNow() {
     setStatus(msgEl, "err", err.message);
   }
 }
+
+// ==================== MOBILE PWA & KHÓA MÃ PIN (v2.1.0) ====================
+async function checkMobilePinLock() {
+  try {
+    const res = await fetch("/api/auth/pin-status");
+    if (!res.ok) return;
+    const data = await res.json();
+    const overlay = document.getElementById("pinLockOverlay");
+    if (!overlay) return;
+    if (data.pin_required) {
+      overlay.style.display = "flex";
+      const inp = document.getElementById("pinLockInput");
+      if (inp) setTimeout(() => inp.focus(), 100);
+    } else {
+      overlay.style.display = "none";
+    }
+  } catch (_) {}
+}
+
+async function submitMobilePin(ev) {
+  if (ev) ev.preventDefault();
+  const inp = document.getElementById("pinLockInput");
+  const errEl = document.getElementById("pinLockErr");
+  const btn = document.getElementById("pinLockSubmitBtn");
+  const pin = (inp?.value || "").trim();
+  if (!pin) return;
+  if (btn) btn.disabled = true;
+  if (errEl) errEl.style.display = "none";
+  try {
+    const res = await fetch("/api/auth/verify-pin", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pin }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || "Mã PIN không đúng.");
+    const overlay = document.getElementById("pinLockOverlay");
+    if (overlay) overlay.style.display = "none";
+    if (inp) inp.value = "";
+    location.reload();
+  } catch (err) {
+    if (errEl) {
+      errEl.textContent = err.message;
+      errEl.style.display = "block";
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+(function initMobilePwa() {
+  if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("/sw.js").catch(() => {});
+    });
+  }
+  window.addEventListener("DOMContentLoaded", () => {
+    checkMobilePinLock();
+  });
+})();

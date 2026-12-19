@@ -19,15 +19,16 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.ai_agent import WarehouseAIAgent
 from app.chat_history import ChatHistoryStore
-from app.config import APP_VERSION, BASE_DIR, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, update_settings
+from app.config import APP_VERSION, BASE_DIR, ENV_PATH, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, reload_env, update_settings
 from app.data_engine import WarehouseDataEngine
 from app.doc_reader import SUPPORTED_DOC_EXTS
+from app.drive_mirror import DriveMirrorEngine
 from app.export_engine import export_markdown_tables_to_xlsx
 from app.lan_publisher import get_host_lan_ip, publish_lan_server_info
 from app.memory_engine import WarehouseMemoryEngine
@@ -47,6 +48,7 @@ memory_engine = WarehouseMemoryEngine()
 workspace_tracker = WorkspaceContextTracker()
 chat_history = ChatHistoryStore()
 skill_registry = SkillRegistry()
+drive_mirror = DriveMirrorEngine()
 ai_agent = WarehouseAIAgent(
     data_engine=data_engine,
     sop_engine=sop_engine,
@@ -92,6 +94,20 @@ async def _periodic_google_sheet_sync() -> None:
             except Exception:
                 pass
 
+        # Tự động đồng bộ gương 1 chiều ổ working <-> Google Drive KhoAI mỗi ~10 phút
+        if ticks % 150 == 0:
+            try:
+                has_lan = Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt").exists()
+                if has_lan:
+                    await asyncio.to_thread(drive_mirror.sync_now)
+                else:
+                    pulled = await asyncio.to_thread(drive_mirror.pull_from_drive_to_cache)
+                    if pulled.get("ok"):
+                        await asyncio.to_thread(data_engine.sync_lan_folders, False)
+                        await asyncio.to_thread(sop_engine.reload_if_changed)
+            except Exception:
+                pass
+
         # Kiểm tra chu kỳ đồng bộ đa nguồn Google Sheets mỗi ~32 giây (tải song song & chỉ nạp lại khi SHA-256 thay đổi)
         if ticks % 8 == 0:
             settings = get_settings()
@@ -114,10 +130,17 @@ async def lifespan(app: FastAPI):
     memory_engine.sync_from_sheet_rows(data_engine.get_sheet_memory_rows())
     sop_engine.reload()
     skill_registry.ensure_builtin_skills()
-    # Xuất địa chỉ LAN Server & bộ mở nhanh ra 04-KHO\KhoAI + đồng bộ LAN & 5 Google Sheets bất đồng bộ
+    # Xuất địa chỉ LAN Server & bộ mở nhanh ra 04-KHO\KhoAI + đồng bộ LAN / Google Drive Cloud & Google Sheets bất đồng bộ
+    async def _startup_drive_or_lan_sync() -> None:
+        has_lan = Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt").exists()
+        if not has_lan:
+            await asyncio.to_thread(drive_mirror.pull_from_drive_to_cache)
+        await asyncio.to_thread(data_engine.sync_lan_folders, False)
+        await asyncio.to_thread(sop_engine.reload_if_changed)
+
     asyncio.create_task(asyncio.to_thread(publish_lan_server_info, 8000))
     asyncio.create_task(asyncio.to_thread(ai_agent.warm_up))
-    asyncio.create_task(asyncio.to_thread(data_engine.sync_lan_folders, False))
+    asyncio.create_task(_startup_drive_or_lan_sync())
     asyncio.create_task(data_engine.sync_all_google_sheets(False))
     asyncio.create_task(asyncio.to_thread(memory_engine.pull_from_google_sheet))
     asyncio.create_task(asyncio.to_thread(memory_engine.push_pending_to_sheet))
@@ -134,7 +157,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.0.3",
+    version="2.1.0",
     lifespan=lifespan,
 )
 
@@ -145,6 +168,31 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+def _get_access_pin() -> str:
+    reload_env()
+    return os.getenv("KHOAI_ACCESS_PIN", "").strip()
+
+
+def _is_local_request(request: Request) -> bool:
+    host = (request.client.host if request.client else "").strip().lower()
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        return False
+    return host in {"127.0.0.1", "::1", "localhost", "testclient"}
+
+
+@app.middleware("http")
+async def _mobile_pin_guard_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and not path.startswith("/api/auth/") and path != "/api/system/check-update":
+        pin = _get_access_pin()
+        if pin and not _is_local_request(request):
+            provided = (request.headers.get("x-khoai-pin") or request.cookies.get("khoai_pin") or "").strip()
+            if provided != pin:
+                return JSONResponse(status_code=401, content={"detail": "Vui lòng nhập mã PIN Phòng Kho để truy cập KhoAI Mobile."})
+    return await call_next(request)
 
 
 # -------------------- SCHEMAS --------------------
@@ -166,6 +214,68 @@ class SkillInstallGithubRequest(BaseModel):
 class ExcelExportRequest(BaseModel):
     title: str = "Bao_Cao_KhoAI"
     markdown: str
+
+
+class PinVerifyRequest(BaseModel):
+    pin: str
+
+
+@app.get("/sw.js")
+def service_worker_root():
+    sw_path = STATIC_DIR / "sw.js"
+    if not sw_path.exists():
+        raise HTTPException(status_code=404, detail="sw.js not found")
+    return FileResponse(sw_path, media_type="application/javascript", headers={"Service-Worker-Allowed": "/"})
+
+
+@app.get("/api/auth/pin-status")
+def pin_status_endpoint(request: Request) -> dict[str, Any]:
+    pin = _get_access_pin()
+    is_local = _is_local_request(request)
+    provided = (request.headers.get("x-khoai-pin") or request.cookies.get("khoai_pin") or "").strip()
+    authenticated = is_local or (not pin) or (provided == pin)
+    return {
+        "has_pin": bool(pin),
+        "is_local": is_local,
+        "pin_required": bool(pin and not is_local and not authenticated),
+        "authenticated": authenticated,
+    }
+
+
+@app.post("/api/auth/verify-pin")
+def verify_pin_endpoint(req: PinVerifyRequest) -> Response:
+    pin = _get_access_pin()
+    if not pin or req.pin.strip() == pin:
+        resp = JSONResponse({"ok": True})
+        if pin:
+            resp.set_cookie(
+                key="khoai_pin",
+                value=pin,
+                max_age=30 * 24 * 3600,
+                httponly=True,
+                samesite="lax",
+            )
+        return resp
+    raise HTTPException(status_code=401, detail="Mã PIN không đúng, vui lòng thử lại.")
+
+
+@app.post("/api/auth/set-pin")
+def set_pin_endpoint(req: PinVerifyRequest, request: Request) -> dict[str, Any]:
+    cur_pin = _get_access_pin()
+    if not _is_local_request(request) and cur_pin:
+        provided = (request.headers.get("x-khoai-pin") or request.cookies.get("khoai_pin") or "").strip()
+        if provided != cur_pin:
+            raise HTTPException(status_code=401, detail="Chỉ cho phép đổi mã PIN khi đã xác thực.")
+    new_pin = req.pin.strip()
+    from dotenv import set_key
+    ENV_PATH.touch(exist_ok=True)
+    set_key(str(ENV_PATH), "KHOAI_ACCESS_PIN", new_pin)
+    os.environ["KHOAI_ACCESS_PIN"] = new_pin
+    return {
+        "ok": True,
+        "has_pin": bool(new_pin),
+        "message": "Đã bật khóa mã PIN bảo mật cho KhoAI Mobile!" if new_pin else "Đã tắt khóa mã PIN.",
+    }
 
 
 class ResetSessionRequest(BaseModel):
@@ -822,6 +932,16 @@ def _compute_daily_briefing_sync() -> dict[str, Any]:
 @app.get("/api/briefing/daily")
 async def daily_briefing_endpoint() -> dict[str, Any]:
     return await asyncio.to_thread(_compute_daily_briefing_sync)
+
+
+@app.get("/api/drive-mirror/status")
+def drive_mirror_status_endpoint() -> dict[str, Any]:
+    return drive_mirror.get_status()
+
+
+@app.post("/api/drive-mirror/sync")
+async def drive_mirror_sync_endpoint() -> dict[str, Any]:
+    return await asyncio.to_thread(drive_mirror.sync_now)
 
 
 _MAX_MEDIA_PROXY_BYTES = 25 * 1024 * 1024  # 25 MB
