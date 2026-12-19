@@ -12,7 +12,7 @@
   <link rel="manifest" href="/static/manifest.json" />
   <link rel="icon" href="/static/mascot_logo.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261218i" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261219a" />
 </head>
 <body>
   <script>
@@ -180,11 +180,14 @@
         </button>
         <div class="sync-meta"><svg class="i"><use href="#i-clock"/></svg><span id="lastSyncText">Đồng bộ lúc: --</span></div>
         <div class="version-row">
-          <span id="appVersionLabel" class="version-label">v1.6.1</span>
+          <span id="appVersionLabel" class="version-label">v2.0.2</span>
           <button type="button" id="checkUpdateBtn" class="version-check-btn" onclick="checkSystemUpdate(true)" title="Kiểm tra phiên bản KhoAI mới nhất">
             <svg class="i"><use href="#i-refresh"/></svg><span>Kiểm tra cập nhật</span>
           </button>
         </div>
+        <a id="downloadApkLink" class="apk-download-btn" href="https://github.com/KADAIDUNG/KhoAI/releases/download/android-latest/KhoAI_Android.apk" target="_blank" rel="noopener" title="Tải và cài đặt ứng dụng KhoAI cho điện thoại Android">
+          <svg class="i"><use href="#i-download"/></svg><span>📱 Tải App Android (.APK)</span>
+        </a>
       </div>
     </aside>
 
@@ -228,6 +231,11 @@
         </div>
         <div id="miniHistoryList" class="history-list">
           <div class="history-empty">Chưa có cuộc trò chuyện nào</div>
+        </div>
+        <div class="mini-drawer-footer">
+          <a id="miniDownloadApkLink" class="apk-download-btn apk-download-mini" href="https://github.com/KADAIDUNG/KhoAI/releases/download/android-latest/KhoAI_Android.apk" target="_blank" rel="noopener" title="Tải ứng dụng KhoAI Android (.APK)">
+            <svg class="i"><use href="#i-download"/></svg><span>📱 Tải App Android (.APK)</span>
+          </a>
         </div>
       </aside>
 
@@ -783,6 +791,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261218i"></script>
+  <script src="/static/app.js?v=20261219a"></script>
 </body>
 </html>

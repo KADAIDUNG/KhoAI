@@ -450,6 +450,35 @@ svg.i {
 .version-check-btn:hover { background: var(--accent-soft); border-color: var(--callout-border); color: var(--accent); }
 .version-check-btn.spinning svg.i { animation: wsSpin 0.55s linear infinite; }
 
+.apk-download-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin: 6px 8px 2px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(22, 163, 74, 0.32);
+  background: var(--green-soft);
+  color: var(--green-text);
+  font-size: 12.2px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background 0.14s, border-color 0.14s, transform 0.12s, filter 0.14s;
+}
+.apk-download-btn svg.i { width: 14px; height: 14px; flex-shrink: 0; }
+.apk-download-btn:hover {
+  border-color: var(--green);
+  filter: brightness(0.96);
+  transform: translateY(-0.5px);
+}
+.mini-drawer-footer {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.apk-download-mini { margin: 0; padding: 7px 10px; font-size: 12px; }
+
 /* ==================== UPDATE NOTIFICATION BANNER ==================== */
 .update-banner {
   padding: 8px 16px 0;

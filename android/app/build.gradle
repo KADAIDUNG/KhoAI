@@ -1,0 +1,48 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.ddcvt.khoai'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.ddcvt.khoai"
+        minSdk 24
+        targetSdk 34
+        versionCode 202
+        versionName "2.0.2"
+    }
+
+    signingConfigs {
+        release {
+            storeFile file("khoai-release.jks")
+            storePassword "khoai2026"
+            keyAlias "khoai"
+            keyPassword "khoai2026"
+            v1SigningEnabled true
+            v2SigningEnabled true
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+            shrinkResources false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    lint {
+        checkReleaseBuilds false
+        abortOnError false
+    }
+}
+
+dependencies {
+}
