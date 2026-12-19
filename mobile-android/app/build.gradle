@@ -1,0 +1,44 @@
+plugins {
+    id 'com.android.application'
+}
+
+def defaultServerUrl = project.findProperty("KHOAI_SERVER_URL") ?: "https://khoai-mobile.onrender.com/?mobile=1"
+
+android {
+    namespace 'vn.ddcvt.khoai'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "vn.ddcvt.khoai"
+        minSdk 24
+        targetSdk 34
+        versionCode 210
+        versionName "2.1.0"
+        buildConfigField "String", "DEFAULT_SERVER_URL", "\"${defaultServerUrl}\""
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix ""
+            debuggable false
+        }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation 'androidx.appcompat:appcompat:1.7.0'
+    implementation 'androidx.swiperefreshlayout:swiperefreshlayout:1.1.0'
+}
