@@ -157,7 +157,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.1.0",
+    version="2.1.1",
     lifespan=lifespan,
 )
 
@@ -781,7 +781,10 @@ if (Test-Path $lanZip) {{
 if (Test-Path $tmpExt) {{ Remove-Item -Path $tmpExt -Recurse -Force }}
 Expand-Archive -Path $tmpZip -DestinationPath $tmpExt -Force
 $srcRoot = $tmpExt
-if (Test-Path (Join-Path $tmpExt 'KhoAI_Portable')) {{ $srcRoot = Join-Path $tmpExt 'KhoAI_Portable' }}
+if (Test-Path (Join-Path $tmpExt 'KhoAI')) {{ $srcRoot = Join-Path $tmpExt 'KhoAI' }}
+elseif (Test-Path (Join-Path $tmpExt 'KhoAI_Portable')) {{ $srcRoot = Join-Path $tmpExt 'KhoAI_Portable' }}
+Stop-Process -Name 'KhoAI' -Force -ErrorAction SilentlyContinue
+Start-Sleep -Seconds 1
 Get-ChildItem -Path $srcRoot -Force | Where-Object {{ $_.Name -notin @('data', '.env') }} | ForEach-Object {{
     Copy-Item -Path $_.FullName -Destination $appDir -Recurse -Force
 }}

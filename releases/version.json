@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.1.0",
+  "version": "2.1.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.1.0 Mobile & Cloud: App Mobile PWA cai truc tiep len iPhone/Android, Khoa ma PIN bao mat truy cap tu xa, dong bo guong 1 chieu Z:\\04-KHO -> Google Drive KhoAI (5 thu muc) va san sang deploy Cloud 24/7 (Render/Railway Docker)."
+  "notes": "KhoAI v2.1.1: Sua loi vong lap cap nhat (dong goi dong bo KhoAI.exe v2.1.1 trong KhoAI_Portable.zip), bo sung link tai App Android (.APK) va tuong thich Cloud Render 24/7."
 }
