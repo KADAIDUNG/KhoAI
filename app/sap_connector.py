@@ -7,16 +7,28 @@ import json
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
-import winreg
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
-import pythoncom
-import win32com.client
-import win32crypt
+if sys.platform == "win32":
+    import winreg
+    try:
+        import pythoncom  # type: ignore
+        import win32com.client  # type: ignore
+        import win32crypt  # type: ignore
+    except ImportError:
+        pythoncom = None  # type: ignore[assignment]
+        win32com = None  # type: ignore[assignment]
+        win32crypt = None  # type: ignore[assignment]
+else:
+    winreg = None  # type: ignore[assignment]
+    pythoncom = None  # type: ignore[assignment]
+    win32com = None  # type: ignore[assignment]
+    win32crypt = None  # type: ignore[assignment]
 
 from app.config import DATA_DIR, ensure_directories
 from app.text_utils import strip_accents
@@ -73,6 +85,8 @@ HARD_BLOCKED_TCODES: set[str] = {
 def _encrypt_dpapi(plain_text: str) -> str:
     if not plain_text:
         return ""
+    if win32crypt is None:
+        return base64.b64encode(plain_text.encode("utf-8")).decode("ascii")
     raw = plain_text.encode("utf-8")
     encrypted_bytes = win32crypt.CryptProtectData(raw, "KhoAI_SAP_Credential", None, None, None, 0)
     return base64.b64encode(encrypted_bytes).decode("ascii")
@@ -83,6 +97,8 @@ def _decrypt_dpapi(cipher_b64: str) -> str:
         return ""
     try:
         enc = base64.b64decode(cipher_b64.encode("ascii"))
+        if win32crypt is None:
+            return enc.decode("utf-8", errors="ignore")
         _, dec_bytes = win32crypt.CryptUnprotectData(enc, None, None, None, 0)
         return dec_bytes.decode("utf-8")
     except Exception:
@@ -98,6 +114,8 @@ def find_saplogon_exe() -> Path | None:
 
 def list_open_sap_session_windows() -> list[tuple[int, str]]:
     """Kiểm tra các cửa sổ phiên SAP đã đăng nhập trên Windows Desktop (Class: SAP_FRONTEND_SESSION)."""
+    if sys.platform != "win32" or not hasattr(ctypes, "windll"):
+        return []
     u32 = ctypes.windll.user32
     found: list[tuple[int, str]] = []
 
@@ -161,6 +179,8 @@ def discover_sap_connections() -> list[dict[str, str]]:
 
 def enable_client_scripting_silent() -> bool:
     """Bật quyền UserScripting ở phía máy trạm (HKCU) và tắt hộp thoại hỏi xác nhận lặp lại khi AI kết nối."""
+    if winreg is None:
+        return False
     reg_path = r"Software\SAP\SAPGUI Front\SAP Frontend Server\Security"
     try:
         with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_SET_VALUE) as key:
@@ -173,6 +193,8 @@ def enable_client_scripting_silent() -> bool:
 
 
 def get_client_scripting_status() -> dict[str, Any]:
+    if winreg is None:
+        return {"user_scripting_enabled": False, "warn_on_attach": False}
     reg_path = r"Software\SAP\SAPGUI Front\SAP Frontend Server\Security"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, reg_path, 0, winreg.KEY_READ) as key:

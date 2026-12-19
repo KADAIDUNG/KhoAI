@@ -16,7 +16,6 @@ RUN pip install --no-cache-dir -r requirements-cloud.txt
 COPY app ./app
 COPY static ./static
 COPY data/google_sheets.json ./data/google_sheets.json
-COPY data/ai_memory.json ./data/ai_memory.json
 COPY data/drive_mirror.json ./data/drive_mirror.json
 
 ENV PORT=8000
