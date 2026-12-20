@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.1.7",
+  "version": "2.2.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.1.7: Go sach toan bo nguon data Nhan su / Tang ca / Cham cong cu de san sang nap file moi."
+  "notes": "KhoAI v2.2.0: He thong Nhan su (24 NS, an tuyet doi CCCD/BHXH), Cham cong van tay da thang (4 moc truc tiep / 2 moc van phong), Doi chieu Tang ca song song 2 cot (DK vs Thuc te, nguong 1 tieng), Ke hoach cong viec tuan loc dung theo tab ca nhan."
 }

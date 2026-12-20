@@ -44,7 +44,7 @@ def build_lan_snapshot(data_engine: Any, sop_engine: Any) -> dict[str, Any]:
                 """
                 SELECT table_name, sheet_name, source_file, row_count, columns_json, synced_at
                 FROM _catalog_tables
-                WHERE table_name LIKE 'lan_%'
+                WHERE table_name LIKE 'lan_%' OR table_name LIKE 'hr_%' OR table_name LIKE 'kh_%'
                 ORDER BY table_name
                 """
             ).fetchall()
@@ -161,7 +161,7 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                 incoming_names: set[str] = set()
                 for tbl in tables:
                     tname = str(tbl.get("table_name") or "").strip()
-                    if not tname.startswith("lan_"):
+                    if not tname.startswith(("lan_", "hr_", "kh_")):
                         continue
                     col_defs = tbl.get("col_defs") or []
                     rows = tbl.get("rows") or []
@@ -222,11 +222,11 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                     )
                     restored_tables.append(tname)
 
-                # Dọn các bảng lan_* cũ không còn trong snapshot mới
+                # Dọn các bảng lan_*/hr_*/kh_* cũ không còn trong snapshot mới
                 existing_lan = [
                     r[0]
                     for r in cur.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'lan_%'"
+                        "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'lan_%' OR name LIKE 'hr_%' OR name LIKE 'kh_%')"
                     ).fetchall()
                 ]
                 for old_t in existing_lan:

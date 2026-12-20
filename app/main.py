@@ -75,7 +75,7 @@ def _has_lan_hr_table() -> bool:
         conn = data_engine._connect(readonly=True)
         try:
             row = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_nhan_su_phong_kho'"
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('hr_nhan_su', 'lan_nhan_su_phong_kho')"
             ).fetchone()
             return row is not None
         finally:
@@ -198,7 +198,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.1.7",
+    version="2.2.0",
     lifespan=lifespan,
 )
 

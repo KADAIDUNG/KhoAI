@@ -26,6 +26,13 @@ DEFAULT_LAN_HR_FOLDER = r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN S�
 
 DEFAULT_LAN_FOLDERS: list[dict[str, Any]] = [
     {
+        "path": r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO",
+        "label": "Hồ sơ Nhân sự, Vân tay & Kế hoạch Tuần PHÒNG KHO (v2.2.0)",
+        "enabled": True,
+        "recent_only": False,
+        "filter_mode": "hr_v2",
+    },
+    {
         "path": r"\\172.18.100.60\working ddcvt\04-KHO\02-Report",
         "label": "Báo cáo Phòng Kho (02-Report)",
         "enabled": True,
@@ -618,7 +625,7 @@ class WarehouseDataEngine:
                 existing_tables = [
                     r[0]
                     for r in cur.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sap_%' AND name NOT LIKE 'lan_%' AND name NOT LIKE 'gs_%'"
+                        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '\\_%' ESCAPE '\\' AND name NOT LIKE 'sap_%' AND name NOT LIKE 'lan_%' AND name NOT LIKE 'gs_%' AND name NOT LIKE 'hr_%' AND name NOT LIKE 'kh_%'"
                     ).fetchall()
                 ]
                 for t in existing_tables:
@@ -636,7 +643,7 @@ class WarehouseDataEngine:
                     )
                     """
                 )
-                cur.execute("DELETE FROM _catalog_tables WHERE table_name NOT LIKE 'sap_%' AND table_name NOT LIKE 'lan_%' AND table_name NOT LIKE 'gs_%'")
+                cur.execute("DELETE FROM _catalog_tables WHERE table_name NOT LIKE 'sap_%' AND table_name NOT LIKE 'lan_%' AND table_name NOT LIKE 'gs_%' AND table_name NOT LIKE 'hr_%' AND table_name NOT LIKE 'kh_%'")
 
                 used_table_names: set[str] = {
                     r[0]
@@ -824,12 +831,24 @@ class WarehouseDataEngine:
 
     def sync_lan_folders(self, force: bool = False) -> dict[str, Any]:
         """Đồng bộ thông minh (Zero-Lock, đọc Excel ngoài _lock để không chặn dashboard/readers trên Cloud 0.1 vCPU)."""
+        # 1. Chạy bộ nạp chuyên biệt v2.2.0 cho Nhân sự (Quản Lý Nhân Sự.xlsm, bỏ CCCD/BHXH), Vân tay (BẢNG CÔNG TRỰC TIẾP), Tăng ca (Google Sheet gid=514599121), Kế hoạch Tuần
+        hr_v2_res: dict[str, Any] = {}
+        try:
+            from app.hr_v2_engine import sync_hr_v2_suite
+            hr_v2_res = sync_hr_v2_suite(self, download_tang_ca=True)
+        except Exception:
+            pass
+
         folders_cfg = self.get_lan_folders_config()
         target_entries: list[tuple[Path, str]] = []
         for f_cfg in folders_cfg:
             if not f_cfg.get("enabled", True):
                 continue
             raw_path = str(f_cfg["path"])
+            f_mode = str(f_cfg.get("filter_mode") or ("hr_v2" if "nhan su" in strip_accents(raw_path) else "all"))
+            # Tuyệt đối KHÔNG dump raw lan_* đối với thư mục HỒ SƠ NHÂN SỰ PHÒNG KHO (đã xử lý sạch qua hr_v2_engine để chống lộ CCCD/BHXH)
+            if f_mode in ("hr_v2", "phong_kho_only") or "nhan su" in strip_accents(raw_path):
+                continue
             p = Path(raw_path)
             if os.name != "nt" or not p.exists():
                 # Chế độ Cloud / Linux / Mobile Server: tự động đọc từ bản gương Google Drive (data/drive_cache/<tên thư mục>)
@@ -837,14 +856,13 @@ class WarehouseDataEngine:
                 drive_fallback = DATA_DIR / "drive_cache" / folder_basename if folder_basename else None
                 if drive_fallback and drive_fallback.exists():
                     p = drive_fallback
-            f_mode = str(f_cfg.get("filter_mode") or ("phong_kho_only" if "nhan su" in strip_accents(raw_path) else "all"))
             if p.exists():
                 for fp in self._select_lan_files(p, recent_only=bool(f_cfg.get("recent_only", True))):
                     target_entries.append((fp, f_mode))
 
         # Nếu đang tạm ngắt kết nối mạng LAN hoặc chưa có file nào -> giữ nguyên dữ liệu LAN đã lưu trong SQLite (không xóa!)
         if not target_entries:
-            return {"changed": False, "synced_files": 0, "offline_cached": True}
+            return {"changed": bool(hr_v2_res.get("ok")), "synced_files": 0, "offline_cached": True, "hr_v2": hr_v2_res}
 
         current_manifest: dict[str, tuple[float, int]] = {}
         for fp, _fmode in target_entries:
@@ -1085,7 +1103,9 @@ class WarehouseDataEngine:
             try:
                 cur = conn.cursor()
                 pk_ids, pk_names = set(), set()
-                if self._has_table(conn, "lan_nhan_su_phong_kho"):
+                if self._has_table(conn, "hr_nhan_su"):
+                    pk_ids, pk_names = self._extract_pk_identity_sets(cur, "hr_nhan_su")
+                elif self._has_table(conn, "lan_nhan_su_phong_kho"):
                     pk_ids, pk_names = self._extract_pk_identity_sets(cur, "lan_nhan_su_phong_kho")
 
                 def _od_pk_filter(row_tuple: tuple[Any, ...]) -> bool:
@@ -1639,87 +1659,94 @@ class WarehouseDataEngine:
                     conn.execute("CREATE VIEW v_cong_no_vo_khi AS " + " UNION ALL ".join(cn_parts))
                     created.append("v_cong_no_vo_khi")
 
-            # 5. VIEW v_tang_ca (chuẩn hóa từ gs_tangca_nhap_lieu — tự xóa nếu nguồn không còn tồn tại)
-            conn.execute("DROP VIEW IF EXISTS v_tang_ca")
-            tc_tbl = next((t for t in tables if "tangca_nhap_lieu" in t or "lich_su_tang_ca_nhap_lieu" in t), "")
-            if tc_tbl:
+            # 5. VIEW v_cham_cong_van_tay (chuẩn hóa từ hr_cham_cong — tính sẵn chấm công + đối chiếu tăng ca 2 cột song song)
+            conn.execute("DROP VIEW IF EXISTS v_cham_cong_van_tay")
+            if "hr_cham_cong" in tables:
                 conn.execute(
-                    f"""
-                    CREATE VIEW v_tang_ca AS
-                    SELECT sp_de_nghi AS so_phieu,
-                        substr(CAST(ngay_thang AS TEXT), 1, 10) AS ngay,
-                        {_cid('msnv')} AS msnv, ho_va_ten, ma_ct, ten_ct,
-                        from_tu AS tu_gio, to_den AS den_gio,
-                        noi_dung AS ly_do, so_gio_thuc_te AS so_gio, _search_norm
-                    FROM "{tc_tbl}"
-                    WHERE ho_va_ten IS NOT NULL AND TRIM(ho_va_ten) != ''
+                    """
+                    CREATE VIEW v_cham_cong_van_tay AS
+                    SELECT ngay, ma_nv, ho_ten, bo_phan, vi_tri, cap_bac, trang_thai_cv, nhom_cham_cong,
+                        check_in, vao_sang, ra_trua, vao_chieu, ra_chieu, check_out,
+                        so_luot_goc, so_luot_hop_le, cac_luot_quet, trang_thai_cham_cong,
+                        gio_tc_dk, gio_tc_thuc_te, chenh_lech_tc, khung_tc_dk,
+                        so_phieu_tc, noi_dung_tc, trang_thai_tang_ca, nguon_file, _search_norm
+                    FROM "hr_cham_cong"
                     """
                 )
+                created.append("v_cham_cong_van_tay")
+
+            # 6. VIEW v_tang_ca (FULL UNION: các ngày có tăng ca từ vân tay + các ngày có ĐK tăng ca chưa có vân tay như 17/12, 18/12, 20/12)
+            conn.execute("DROP VIEW IF EXISTS v_tang_ca")
+            tc_union_parts: list[str] = []
+            if "hr_cham_cong" in tables:
+                tc_union_parts.append(
+                    """
+                    SELECT ngay, ma_nv, ho_ten, bo_phan, vi_tri, nhom_cham_cong,
+                        so_phieu_tc AS so_phieu, khung_tc_dk, noi_dung_tc AS ly_do,
+                        check_in, check_out, cac_luot_quet,
+                        gio_tc_dk, gio_tc_thuc_te, chenh_lech_tc,
+                        trang_thai_tang_ca, trang_thai_cham_cong,
+                        'van_tay_doi_chieu' AS nguon_du_lieu, _search_norm
+                    FROM "hr_cham_cong"
+                    WHERE gio_tc_dk > 0 OR gio_tc_thuc_te > 0 OR trang_thai_tang_ca != 'Không tăng ca'
+                    """
+                )
+            if "hr_tang_ca_dk" in tables:
+                not_in_cc = (
+                    'AND NOT EXISTS (SELECT 1 FROM "hr_cham_cong" cc WHERE cc.ma_nv = dk.ma_nv AND cc.ngay = dk.ngay)'
+                    if "hr_cham_cong" in tables
+                    else ""
+                )
+                join_hr = (
+                    'LEFT JOIN "hr_nhan_su" ns ON dk.ma_nv = ns.ma_nv'
+                    if "hr_nhan_su" in tables
+                    else ""
+                )
+                sel_hr = (
+                    "COALESCE(ns.ho_ten, MAX(dk.ho_ten)) AS ho_ten, COALESCE(ns.bo_phan, '') AS bo_phan, COALESCE(ns.vi_tri, '') AS vi_tri, COALESCE(ns.nhom_cham_cong, '') AS nhom_cham_cong"
+                    if "hr_nhan_su" in tables
+                    else "MAX(dk.ho_ten) AS ho_ten, '' AS bo_phan, '' AS vi_tri, '' AS nhom_cham_cong"
+                )
+                tc_union_parts.append(
+                    f"""
+                    SELECT dk.ngay AS ngay, dk.ma_nv AS ma_nv,
+                        {sel_hr},
+                        GROUP_CONCAT(DISTINCT dk.so_phieu) AS so_phieu,
+                        GROUP_CONCAT(DISTINCT dk.tu_gio || '-' || dk.den_gio) AS khung_tc_dk,
+                        GROUP_CONCAT(DISTINCT dk.noi_dung) AS ly_do,
+                        '' AS check_in, '' AS check_out, '' AS cac_luot_quet,
+                        ROUND(SUM(COALESCE(dk.so_gio_dk, 0)), 2) AS gio_tc_dk,
+                        NULL AS gio_tc_thuc_te,
+                        NULL AS chenh_lech_tc,
+                        'Chưa có dữ liệu vân tay' AS trang_thai_tang_ca,
+                        'Chưa cập nhật vân tay' AS trang_thai_cham_cong,
+                        'dang_ky_google_sheet' AS nguon_du_lieu,
+                        GROUP_CONCAT(dk._search_norm, ' ') AS _search_norm
+                    FROM "hr_tang_ca_dk" dk
+                    {join_hr}
+                    WHERE dk.ngay != '' AND dk.ma_nv != '' {not_in_cc}
+                    GROUP BY dk.ma_nv, dk.ngay
+                    """
+                )
+            if tc_union_parts:
+                conn.execute("CREATE VIEW v_tang_ca AS " + " UNION ALL ".join(tc_union_parts))
                 created.append("v_tang_ca")
 
-            # 6. VIEW v_cham_cong_van_tay (tự xóa nếu bảng nguồn lan_bc_*_van_tay không còn tồn tại)
-            conn.execute("DROP VIEW IF EXISTS v_cham_cong_van_tay")
-            vt_tables = sorted([t for t in tables if t.startswith("lan_bc_") and t.endswith("_van_tay")])
-            if vt_tables:
-                has_hr = "lan_nhan_su_phong_kho" in tables
-                vt_parts: list[str] = []
-                for vt_tbl in vt_tables:
-                    vt_cols = {r[1] for r in conn.execute(f'PRAGMA table_info("{vt_tbl}")').fetchall()}
-                    date_col = "ngay_2" if "ngay_2" in vt_cols else ("ngay" if "ngay" in vt_cols else "NULL")
-                    ma_col = "ma_nv" if "ma_nv" in vt_cols else "NULL"
-                    nv_col = "nhan_vien" if "nhan_vien" in vt_cols else "NULL"
-                    ca_col = "ca" if "ca" in vt_cols else "NULL"
-                    ci_col = "check_in_som_nhat" if "check_in_som_nhat" in vt_cols else "NULL"
-                    co_col = "check_out_tre_nhat" if "check_out_tre_nhat" in vt_cols else "NULL"
-                    dc_col = "da_checkout" if "da_checkout" in vt_cols else "NULL"
-                    sl_col = "so_luot" if "so_luot" in vt_cols else "NULL"
-                    cl_col = "cac_luot_quet" if "cac_luot_quet" in vt_cols else "NULL"
-                    if has_hr:
-                        vt_parts.append(
-                            f"""
-                            SELECT substr(CAST(vt.{date_col} AS TEXT), 1, 10) AS ngay,
-                                {_cid(f'vt.{ma_col}')} AS ma_nv,
-                                COALESCE(ns.ho_ten, vt.{nv_col}) AS ho_ten,
-                                COALESCE(ns.nhom_lao_dong, '') AS nhom_lao_dong,
-                                COALESCE(ns.chuc_danh, '') AS chuc_danh,
-                                COALESCE(ns.vi_tri_cong_viec, '') AS vi_tri_cong_viec,
-                                vt.{ca_col} AS ca,
-                                vt.{ci_col} AS check_in,
-                                vt.{co_col} AS check_out,
-                                vt.{dc_col} AS da_checkout,
-                                vt.{sl_col} AS so_luot,
-                                vt.{cl_col} AS cac_luot_quet,
-                                '{vt_tbl}' AS nguon_bang
-                            FROM "{vt_tbl}" vt
-                            INNER JOIN "lan_nhan_su_phong_kho" ns
-                              ON {_cid(f'vt.{ma_col}')} = {_cid('ns.ma_nv')}
-                            WHERE vt.{ma_col} IS NOT NULL
-                            """
-                        )
-                    else:
-                        vt_parts.append(
-                            f"""
-                            SELECT substr(CAST(vt.{date_col} AS TEXT), 1, 10) AS ngay,
-                                {_cid(f'vt.{ma_col}')} AS ma_nv,
-                                vt.{nv_col} AS ho_ten,
-                                '' AS nhom_lao_dong,
-                                '' AS chuc_danh,
-                                '' AS vi_tri_cong_viec,
-                                vt.{ca_col} AS ca,
-                                vt.{ci_col} AS check_in,
-                                vt.{co_col} AS check_out,
-                                vt.{dc_col} AS da_checkout,
-                                vt.{sl_col} AS so_luot,
-                                vt.{cl_col} AS cac_luot_quet,
-                                '{vt_tbl}' AS nguon_bang
-                            FROM "{vt_tbl}" vt
-                            WHERE vt.{ma_col} IS NOT NULL
-                            """
-                        )
-                if vt_parts:
-                    conn.execute("DROP VIEW IF EXISTS v_cham_cong_van_tay")
-                    conn.execute("CREATE VIEW v_cham_cong_van_tay AS " + " UNION ALL ".join(vt_parts))
-                    created.append("v_cham_cong_van_tay")
+            # 7. VIEW v_ke_hoach_tuan (chuẩn hóa từ kh_ke_hoach_tuan — giữ nguyên tab_nhan_su đã .strip())
+            conn.execute("DROP VIEW IF EXISTS v_ke_hoach_tuan")
+            if "kh_ke_hoach_tuan" in tables:
+                conn.execute(
+                    """
+                    CREATE VIEW v_ke_hoach_tuan AS
+                    SELECT tab_nhan_su, ma_nv, vi_tri, trang_thai_cv, tuan_bao_cao,
+                        ten_cong_viec, nguoi_phu_trach, nguoi_ho_tro, du_an,
+                        ngay_bat_dau, ngay_ket_thuc, so_ngay, phu_thuoc,
+                        trang_thai, tien_do_pct, trang_thai_ban_giao, con_lai_ngay,
+                        ghi_chu, _search_norm
+                    FROM "kh_ke_hoach_tuan"
+                    """
+                )
+                created.append("v_ke_hoach_tuan")
 
             if own_conn:
                 conn.commit()
@@ -2226,7 +2253,7 @@ class WarehouseDataEngine:
             if item.get("slug")
         )
         core_lan_prefixes = ("lan_bc_", "lan_vp_")
-        core_exact = {"lan_nhan_su_phong_kho"}
+        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
 
         def _is_core_table(tname: str) -> bool:
             if tname in core_exact:
@@ -2513,7 +2540,22 @@ class WarehouseDataEngine:
                     "by_type": [{"sheet": t["sheet_name"], "rows": t["row_count"]} for t in tx_tables],
                 }
 
-            if self._has_table(conn, "lan_nhan_su_phong_kho"):
+            if self._has_table(conn, "hr_nhan_su"):
+                total_staff = conn.execute('SELECT COUNT(*) FROM "hr_nhan_su"').fetchone()[0]
+                active_now = conn.execute(
+                    'SELECT COUNT(*) FROM "hr_nhan_su" WHERE vn_norm(trang_thai_cv) LIKE "%dang di lam%" OR vn_norm(trang_thai_cv) LIKE "%dang lam%"'
+                ).fetchone()[0]
+                leave_or_off = total_staff - active_now
+                summary["staff"] = {
+                    "source": "Quản Lý Nhân Sự Phòng Kho (v2.2.0)",
+                    "total_staff": total_staff,
+                    "active_on_shift": active_now,
+                    "by_status": [
+                        {"trang_thai_lam_viec": "Đang đi làm", "so_luong": active_now},
+                        {"trang_thai_lam_viec": "Nghỉ chế độ / Khác", "so_luong": leave_or_off},
+                    ],
+                }
+            elif self._has_table(conn, "lan_nhan_su_phong_kho"):
                 total_staff = conn.execute('SELECT COUNT(*) FROM "lan_nhan_su_phong_kho"').fetchone()[0]
                 active_now = conn.execute(
                     'SELECT COUNT(*) FROM "lan_nhan_su_phong_kho" WHERE _search_norm LIKE "%dang lam viec%"'
@@ -3303,10 +3345,12 @@ class WarehouseDataEngine:
     ) -> dict[str, Any]:
         conn = self._connect(readonly=True)
         try:
-            # Ưu tiên tra cứu trên bảng Hồ sơ Nhân sự Phòng Kho thực tế đồng bộ từ mạng LAN 172.18.100.60
-            if self._has_table(conn, "lan_nhan_su_phong_kho"):
+            # Ưu tiên tra cứu trên bảng Hồ sơ Nhân sự Phòng Kho v2.2.0 (hr_nhan_su, không chứa CCCD/BHXH)
+            hr_tbl = "hr_nhan_su" if self._has_table(conn, "hr_nhan_su") else ("lan_nhan_su_phong_kho" if self._has_table(conn, "lan_nhan_su_phong_kho") else "")
+            if hr_tbl:
                 meta_row = conn.execute(
-                    "SELECT columns_json, source_file FROM _catalog_tables WHERE table_name = 'lan_nhan_su_phong_kho'"
+                    "SELECT columns_json, source_file FROM _catalog_tables WHERE table_name = ?",
+                    (hr_tbl,),
                 ).fetchone()
                 all_cols = [c["name"] for c in json.loads(meta_row["columns_json"])] if meta_row else []
                 # Bỏ các cột phụ tách lẻ ngày/tháng/năm sinh hoặc mã lặp để dữ liệu gọn nhẹ, AI đọc cực nhanh trong 1 lượt
@@ -3314,15 +3358,15 @@ class WarehouseDataEngine:
                 cols = [c for c in all_cols if c not in skip_redundant] or ["*"]
                 sel_cols = ", ".join(f'"{c}"' for c in cols) if cols != ["*"] else "*"
 
-                total_all = conn.execute('SELECT COUNT(*) FROM "lan_nhan_su_phong_kho"').fetchone()[0]
+                total_all = conn.execute(f'SELECT COUNT(*) FROM "{hr_tbl}"').fetchone()[0]
                 total_active = conn.execute(
-                    'SELECT COUNT(*) FROM "lan_nhan_su_phong_kho" WHERE _search_norm LIKE "%dang lam viec%"'
+                    f'SELECT COUNT(*) FROM "{hr_tbl}" WHERE _search_norm LIKE "%dang di lam%" OR _search_norm LIKE "%dang lam%"'
                 ).fetchone()[0]
 
                 all_rows = [
                     dict(r)
                     for r in conn.execute(
-                        f'SELECT {sel_cols}, "_search_norm" FROM "lan_nhan_su_phong_kho" LIMIT 200'
+                        f'SELECT {sel_cols}, "_search_norm" FROM "{hr_tbl}" LIMIT 200'
                     ).fetchall()
                 ]
 

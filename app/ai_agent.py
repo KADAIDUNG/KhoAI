@@ -698,6 +698,8 @@ class WarehouseAIAgent:
         "gs_tandung_",
         "gs_hinhanh_",
         "gs_tonghop_",
+        "hr_",
+        "kh_",
         "lan_bc_",
         "lan_vp_",
         "lan_nhan_su_",
@@ -725,6 +727,7 @@ class WarehouseAIAgent:
             "GIỌNG ĐIỆU TỰ NHIÊN NHƯ ĐỒNG NGHIỆP:\n"
             "- Xưng 'mình', gọi 'bạn', tự nhiên và mạch lạc. TUYỆT ĐỐI TRÁNH văn phong máy móc như: 'Tìm thấy tổng cộng X dòng/lô trên hệ thống', 'Dưới đây là tóm tắt nhanh', 'Ghi nhận các mác phổ biến', 'do giới hạn dung lượng'.\n"
             "- **LUÔN ghi rõ số lượng chi tiết cho từng vật tư** (Nhập bao nhiêu, Xuất bao nhiêu, Tồn bao nhiêu + đơn vị tính kg/tấm/lít/chai/cái). TUYỆT ĐỐI KHÔNG chỉ ghi '(2 lượt)' mà bỏ qua số lượng thực tế!\n"
+            "- **QUY TẮC CHẤM CÔNG & TĂNG CA**: Khi dữ liệu có các cột `trang_thai_cham_cong`, `gio_tc_dk`, `gio_tc_thuc_te`, `trang_thai_tang_ca`, hãy dùng **ĐÚNG nguyên trạng** các giá trị đã tính sẵn (KHÔNG tự tính tay lại) và **LUÔN trình bày song song 2 cột `Giờ TC ĐK` (`gio_tc_dk`) & `Giờ TC Thực tế` (`gio_tc_thuc_te`)**!\n"
             "- Khi trả về link hình ảnh hoặc chứng từ PDF từ Google Drive, luôn định dạng thành liên kết Markdown bấm được dạng `[🖼️ Xem ảnh / Tên tài liệu](https://drive.google.com/...)`.\n"
             "- Không tự gợi ý 'kiểm tra trực tiếp trên SAP' trừ khi người dùng chủ động hỏi mở SAP."
         )
@@ -804,7 +807,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
    - Tuyệt đối không bịa số liệu. Nếu `execute_readonly_sql` trả về `returned_rows: 0` kèm `zero_row_diagnostics` (`first_rows`, `last_rows`, hoặc giá trị mẫu distinct), hãy **đọc kỹ dữ liệu mẫu thật** để kiểm tra định dạng chữ/ngày (`Tháng 8 - Năm 2026` vs `Tháng 8`, `C02` vs `CO2`, `2026-12-04T00:00:00` vs `04/12/2026`) và **tự sửa câu SQL chạy lại ngay**!
    - Nếu dữ liệu thực sự chỉ cập nhật đến một mốc ngày nhất định (hoặc chưa có phát sinh), hãy kiểm tra chéo bảng liên quan và **nêu rõ chính xác phạm vi ngày dữ liệu đang có** để người dùng biết ngay.
 
-### HỆ THỐNG 4 SQLITE VIEWS CHUẨN HÓA (ĐỌC TRỰC TIẾP TỪ CÁC FILE GOOGLE SHEETS GỐC):
+### HỆ THỐNG 7 SQLITE VIEWS CHUẨN HÓA (4 VIEW KHO + 3 VIEW NHÂN SỰ / CHẤM CÔNG / KẾ HOẠCH TUẦN):
 1. **`v_giao_dich`** (toàn bộ nhập/xuất/chuyển kho của 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**):
    - Cột: `kho`, `sheet`, `is_main` (`1` = Thép/GiaoDich/MB51; `0` = Z93), `ngay` (`YYYY-MM-DD`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, `so_luong` (**số dương = NHẬP, số âm = XUẤT**), `loai_gd` (`'NHAP'` / `'XUAT'`), `dvt`, `du_an`, `dien_giai`, `so_phieu`, `so_po`, `movement_type`, `sloc`, `reason_for_movement`, **`loai_cap_phat`** (riêng Kho VTP tab `MB51`: `1` = **`'Cấp mới'`**, `2` = **`'Cấp đổi'`**, `3` = **`'Cấp thâm niên'`**), **`mang_thep`** (riêng Kho Thép: **`'Thép tổ hợp'`** | **`'Thép tổ hợp thu hồi'`** | **`'Thép nguyên liệu'`**).
    - **QUY TẮC MẢNG THÉP TỔ HỢP (BẮT BUỘC)**: Trong sheet `Thép` (cột D `Material Description`, nhóm `10018-Cấu kiện tổ hợp` — lưu ý vài dòng trống cột A nên luôn lọc theo cột `mang_thep` hoặc `vn_norm(ten_vt) LIKE '%to hop%'`), **Thép tổ hợp** (VD: `10002808` — `Thép tổ hợp`) và **Thép tổ hợp thu hồi** (VD: `15000022` `Thép I/H tổ hợp thu hồi`, `15000037` `Thép U/C tổ hợp thu hồi`, `15000023` `Thép L/V tổ hợp thu hồi`) là **1 mảng riêng của Kho Thép**, KHÔNG gộp chung vô ý với thép nguyên liệu (tấm/hình/ống)! Khi người dùng hỏi về thép tổ hợp / tổ hợp thu hồi hoặc phân tích cơ cấu Kho Thép, luôn tách riêng bằng `mang_thep`.
@@ -817,11 +820,25 @@ Ngày hệ thống hiện tại: **{today_str}**.
 4. **`v_cong_no_vo_khi`** (công nợ vỏ khí Nhà máy Vũng Tàu — 11 loại khí: CO2, GAS LỚN, Argon, OXY LỒNG 16, KHÍ NITƠ CHAI 50L, GAS LỚN - DK, FERROLINE, OXY CHAI 50L, OXY LỎNG, OXY LỒNG 16-40L, CO2 PN):
    - Cột: `thang_nam` (VD: `'TỔNG'`, `'Tháng 8 - Năm 2026'`), `loai_khi`, `nhap`, `xuat`, `cong_no` (số dương = đang nợ vỏ NCC; số âm = trả vỏ nhiều hơn số nhận trong tháng).
    - **Mẫu 6 — Công nợ vỏ khí theo tháng**: `SELECT thang_nam, loai_khi, nhap, xuat, cong_no FROM v_cong_no_vo_khi WHERE vn_norm(loai_khi) LIKE '%argon%' AND (vn_norm(thang_nam) LIKE '%thang 8 - nam 2026%' OR thang_nam = 'TỔNG')`
-5. **Bảng bổ sung trực tiếp & Bảng động mới nạp**:
+5. **`v_cham_cong_van_tay`** (chấm công vân tay tất cả các tháng của 24 nhân sự Phòng Kho từ tab `VAN TAY` trong `BẢNG CÔNG TRỰC TIẾP`, đã tính sẵn 100% logic chấm công & đối chiếu tăng ca):
+   - Cột: `ngay` (`YYYY-MM-DD`), `ma_nv`, `ho_ten`, `bo_phan`, `vi_tri`, `cap_bac`, `trang_thai_cv`, `nhom_cham_cong`, `check_in`, `vao_sang`, `ra_trua`, `vao_chieu`, `ra_chieu`, `check_out`, `so_luot_goc`, `so_luot_hop_le`, `cac_luot_quet`, `trang_thai_cham_cong`, **`gio_tc_dk`**, **`gio_tc_thuc_te`**, `chenh_lech_tc`, `khung_tc_dk`, `so_phieu_tc`, `noi_dung_tc`, `trang_thai_tang_ca`, `nguon_file`.
+   - **QUY TẮC CHẤM CÔNG & TĂNG CA (BẮT BUỘC)**:
+     * `truc_tiep` (`Thợ Phụ kho`, `Tổ trưởng`, `Lái xe Nâng`): giờ hành chính `07:00–16:30`, **4 lượt** (`<=07:00 | >=11:30 | <=13:00 | >=16:30`), tăng ca bắt đầu từ **`16:30`**.
+     * `van_phong` (`Trưởng phòng`, `Nhân viên nhập liệu`, `Nhân viên quản lý kho`, `Nhân viên xuất hàng`): giờ hành chính `07:30–17:00`, **2 lượt** (`<=07:30 | >=17:00`), tăng ca bắt đầu tính từ **`17:30`**.
+     * Thiếu lượt luôn dùng đúng cột `trang_thai_cham_cong` (`Chưa chấm công vào ca sáng` / `Chưa chấm công kết thúc ca sáng` / `Chưa chấm công vào ca chiều` / `Chưa chấm công kết thúc ca chiều`) — **KHÔNG tự tính tay lại**!
+     * Khi báo cáo tăng ca, **LUÔN hiển thị SONG SONG 2 CỘT**: **Giờ ĐK (`gio_tc_dk`)** và **Giờ thực tế vân tay (`gio_tc_thuc_te`)** + **Chênh lệch / Trạng thái (`trang_thai_tang_ca`)** (Khớp đủ giờ tăng ca, Tăng ca vượt giờ đăng ký, Về sớm hơn giờ ĐK tăng ca, Tăng ca chưa đăng ký khi quá mốc TC `>= 1 tiếng`).
+6. **`v_tang_ca`** (FULL UNION giữa các ngày có vân tay tăng ca VÀ các ngày có phiếu đăng ký tăng ca từ `hr_tang_ca_dk` kể cả ngày chưa cập nhật vân tay):
+   - Cột: `ngay`, `ma_nv`, `ho_ten`, `bo_phan`, `vi_tri`, `nhom_cham_cong`, `so_phieu`, `khung_tc_dk`, `ly_do`, `check_in`, `check_out`, `cac_luot_quet`, **`gio_tc_dk`**, **`gio_tc_thuc_te`**, `chenh_lech_tc`, `trang_thai_tang_ca`, `trang_thai_cham_cong`, `nguon_du_lieu`.
+7. **`v_ke_hoach_tuan`** (kế hoạch công việc tuần từng nhân sự Phòng Kho từ `Báo cáo Kế hoạch Tuần`, JOIN sẵn `ma_nv`, `vi_tri`, `trang_thai_cv` từ `hr_nhan_su`):
+   - Cột: `tab_nhan_su`, `ma_nv`, `vi_tri`, `trang_thai_cv`, `tuan_bao_cao`, `ten_cong_viec`, `nguoi_phu_trach`, `nguoi_ho_tro`, `du_an`, `ngay_bat_dau`, `ngay_ket_thuc`, `so_ngay`, `phu_thuoc`, `trang_thai`, `tien_do_pct`, `trang_thai_ban_giao`, `con_lai_ngay`, `ghi_chu`.
+   - **QUY TẮC BẮT BUỘC**: Khi hỏi kế hoạch công việc tuần của 1 nhân sự → **BẮT BUỘC lọc theo `vn_norm(tab_nhan_su) LIKE '%...%'`** (**TUYỆT ĐỐI KHÔNG lọc theo `nguoi_phu_trach`** để tránh gom việc ở tab người khác!). Nếu tab của nhân sự đó chưa có dòng dữ liệu nào, báo rõ là tab kế hoạch tuần của họ hiện đang trống.
+8. **Bảng bổ sung trực tiếp & Bảng động mới nạp**:
+   - `hr_nhan_su`: Hồ sơ chính thức **24 nhân sự Phòng Kho** (21 `kho` + 3 Lái xe Nâng `PHÒNG KH & ĐPSX`; 11 `truc_tiep` + 13 `van_phong`). **Bảo mật:** `CCCD` và `BHXH` không được nạp vào hệ thống — nếu người dùng hỏi, báo rõ lý do bảo mật.
+   - `kh_du_an` (25 dự án kho vận), `kh_quy_dinh_tuan` (quy định trạng thái & 5 bước báo cáo tuần).
    - `gs_camly_he_so_quy_doi`: hệ số quy đổi sơn/keo; `gs_camly_ds_du_an`: trạng thái các dự án.
    - `gs_tandung_thep_tan_dung`, `gs_tandung_lich_su_thep`: Kho Thép Tận Dụng.
    - `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`: link hình ảnh & chứng từ PDF.
-   - **BẢNG ĐỘNG / GOOGLE SHEET MỚI NẠP & TÀI LIỆU MỚI TẢI LÊN**: Khi người dùng hỏi về bất kỳ Google Sheet tùy chỉnh mới nạp (VD: *Kế Hoạch Làm Việc*, *Phùng Ngọc Huy*, *Theo dõi Grating*, hay bảng nhân sự/chấm công mới nạp...) hoặc tài liệu PDF/Word mới, hãy **đối chiếu ngay tên bảng trong mục `NGUỒN DỮ LIỆU` bên dưới** để chạy `execute_readonly_sql` (hoặc `fuzzy_search_all_sheets`) / `search_sop_documents` ngay lượt đầu!
+   - **BẢNG ĐỘNG / GOOGLE SHEET MỚI NẠP & TÀI LIỆU MỚI TẢI LÊN**: Khi người dùng hỏi về bất kỳ Google Sheet tùy chỉnh mới nạp (VD: *Theo dõi Grating*, hay bảng người dùng mới tải lên...) hoặc tài liệu PDF/Word mới, hãy **đối chiếu ngay tên bảng trong mục `NGUỒN DỮ LIỆU` bên dưới** để chạy `execute_readonly_sql` (hoặc `fuzzy_search_all_sheets`) / `search_sop_documents` ngay lượt đầu!
 
 ### CẨM NANG NGHIỆP VỤ & MẪU SQL CHUẨN (DÙNG `vn_norm(...)` ĐỂ TÌM KHÔNG DẤU):
 - **Từ điển viết tắt (lưu ý: mã màu nằm ở cột `batch`, KHÔNG nằm ở `ten_vt`!)**: `WHI`=Trắng, `ORA`=Cam, `YEL`=Vàng, `BLU`/`XANHDUONG`=Xanh dương, `GRN`=Xanh lá (VD tìm nón cam: `WHERE vn_norm(ten_vt) LIKE '%non%' AND (vn_norm(batch) LIKE '%ora%' OR vn_norm(batch) LIKE '%cam%')`); `UU`=tồn khả dụng xuất được ngay; `Blocked`=tồn bị khóa; `1 tấn = 1.000 kg`; `Z93`=chuyển tồn giữa 2 dự án.
@@ -1361,8 +1378,8 @@ Ngày hệ thống hiện tại: **{today_str}**.
             return False
 
     def _get_pk_staff_names(self) -> list[str]:
-        """Lấy & cache danh sách tên chuẩn hóa (không dấu) từ bảng nhân sự nếu tồn tại (trả [] an toàn nếu bảng chưa nạp)."""
-        if not any(t.get("table_name") == "lan_nhan_su_phong_kho" for t in self.data_engine.get_catalog()):
+        """Lấy & cache danh sách tên chuẩn hóa (không dấu) từ bảng `hr_nhan_su` (24 nhân sự Phòng Kho)."""
+        if not any(t.get("table_name") == "hr_nhan_su" for t in self.data_engine.get_catalog()):
             self._pk_staff_names_cache = None
             return []
         cached = getattr(self, "_pk_staff_names_cache", None)
@@ -1370,7 +1387,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
             return cached
         names: list[str] = []
         try:
-            res = self.data_engine.execute_readonly_sql("SELECT ho_ten FROM lan_nhan_su_phong_kho WHERE ho_ten IS NOT NULL AND TRIM(ho_ten) != ''")
+            res = self.data_engine.execute_readonly_sql("SELECT ho_ten FROM hr_nhan_su WHERE ho_ten IS NOT NULL AND TRIM(ho_ten) != ''")
             for row in res.get("rows") or []:
                 nm = re.sub(r"\s+", " ", strip_accents(str(row.get("ho_ten", "")))).strip()
                 if nm and nm not in names:
@@ -1449,7 +1466,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
             k in norm for k in ("khi", "vo", "argon", "co2", "c02", "oxy", "gas", "nito", "ferroline", "cong no")
         )
         is_hr_attendance_intent = (
-            any(k in norm for k in ("tang ca", "lam them gio", "overtime", "van tay", "quet the", "check in", "check out", "checkin", "checkout", "di lam", "di tre", "ve som", "cham cong", "nghi phep", "nhap cong", "bc cong nhan", "bang cong cong nhan"))
+            any(k in norm for k in ("tang ca", "lam them gio", "overtime", "van tay", "quet the", "check in", "check out", "checkin", "checkout", "di lam", "di tre", "ve som", "cham cong", "nghi phep", "ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "tuan nay lam gi", "lam gi tuan nay"))
             or bool(re.search(r"\bot\b", norm))
         )
 
@@ -1567,12 +1584,12 @@ Ngày hệ thống hiện tại: **{today_str}**.
         # Khớp tên nhân sự PHÒNG KHO một lần dùng chung cho Tăng ca / Vân tay / Nghỉ phép / BC Công nhân / Hồ sơ NS
         matched_pk_staff = self._match_pk_staff_name(norm)
 
-        # 3. Lịch sử Tăng ca (Google Sheets lịch sử tăng ca + bảng chấm công tăng ca LAN) -> trích xuất tức thì < 5ms
-        if any(k in norm for k in ("tang ca", "lam them gio", "overtime")) or re.search(r"\bot\b", norm):
+        # 3. Lịch sử Tăng ca & Đối chiếu ĐK vs Thực tế (View v_tang_ca) -> trích xuất tức thì < 5ms
+        if (any(k in norm for k in ("tang ca", "lam them gio", "overtime")) or re.search(r"\bot\b", norm)) and self._has_sqlite_object("v_tang_ca"):
+            where_ot = ["1=1"]
             m_dmy_ot = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
-            ot_date_iso = ""
-            ot_month: int | None = None
-            ot_year: int | None = None
+            ot_limit = 40
+            m_ndays_ot = re.search(r"\b(\d{1,2})\s*ngay\s*(?:gan day|qua|vua qua|gan nhat)\b", norm)
             if m_dmy_ot:
                 dd_o, mm_o = int(m_dmy_ot.group(1)), int(m_dmy_ot.group(2))
                 if m_dmy_ot.group(3):
@@ -1581,59 +1598,65 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 else:
                     yy_o = dt.date.today().year
                 if 1 <= mm_o <= 12 and 1 <= dd_o <= 31:
-                    ot_date_iso = f"{yy_o:04d}-{mm_o:02d}-{dd_o:02d}"
+                    where_ot.append(f"ngay = '{yy_o:04d}-{mm_o:02d}-{dd_o:02d}'")
             elif "hom qua" in norm:
-                ot_date_iso = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+                where_ot.append(f"ngay = '{(dt.date.today() - dt.timedelta(days=1)).isoformat()}'")
             elif "hom nay" in norm:
-                ot_date_iso = dt.date.today().isoformat()
+                where_ot.append(f"ngay = '{dt.date.today().isoformat()}'")
+            elif m_ndays_ot and matched_pk_staff:
+                ot_limit = max(1, min(31, int(m_ndays_ot.group(1))))
             else:
                 m_mo = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", norm)
                 if m_mo and 1 <= int(m_mo.group(1)) <= 12:
-                    ot_month = int(m_mo.group(1))
-                    if m_mo.group(2):
-                        yy_r = int(m_mo.group(2))
-                        ot_year = 2000 + yy_r if yy_r < 100 else yy_r
-                    else:
-                        ot_year = dt.date.today().year
+                    mm_o = int(m_mo.group(1))
+                    yy_o = (2000 + int(m_mo.group(2)) if int(m_mo.group(2)) < 100 else int(m_mo.group(2))) if m_mo.group(2) else dt.date.today().year
+                    where_ot.append(f"ngay LIKE '{yy_o:04d}-{mm_o:02d}%'")
                 elif "thang nay" in norm:
-                    ot_month, ot_year = dt.date.today().month, dt.date.today().year
+                    td = dt.date.today()
+                    where_ot.append(f"ngay LIKE '{td.year:04d}-{td.month:02d}%'")
                 elif "thang truoc" in norm:
                     pm = dt.date.today().replace(day=1) - dt.timedelta(days=1)
-                    ot_month, ot_year = pm.month, pm.year
+                    where_ot.append(f"ngay LIKE '{pm.year:04d}-{pm.month:02d}%'")
 
-            # Ưu tiên khớp tên trong 24 nhân sự PHÒNG KHO; chỉ lọc stopword khi không khớp danh sách
+            if "van phong" in norm:
+                where_ot.append("nhom_cham_cong = 'van_phong'")
+            elif any(k in norm for k in ("truc tiep", "cong nhan", "phu kho", "xe nang")):
+                where_ot.append("nhom_cham_cong = 'truc_tiep'")
+
             if matched_pk_staff:
-                ot_staff = matched_pk_staff
-            else:
-                norm_ot_clean = re.sub(r"[?,!:;()\"'\[\]]+", " ", norm)
-                norm_ot_clean = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\b", " ", norm_ot_clean)
-                norm_ot_clean = re.sub(r"\b(?:thang\s*|t)\d{1,2}(?:\s*(?:[/-]|nam\s*)(?:20\d{2}|\d{2}))?\b", " ", norm_ot_clean)
-                norm_ot_clean = re.sub(r"/\s*(?:20\d{2}|\d{2})\b", " ", norm_ot_clean)
-                norm_ot_clean = re.sub(
-                    r"\b(tang ca|lam them gio|overtime|ot|di|ly do|noi dung|ngay|hom nay|hom qua|thang nay|thang truoc|nam|20\d{2}|co|khong|phai|nhung|ai|la|gi|nao|hom|khi|may|tong|tat ca|va|bao nhieu|nhieu|nhat|it|cao|thap|top|xep hang|thong ke|trong|gio|cua|cho minh|giup minh|cho|toi|xem|hoi|kiem tra|tra cuu|lich su|danh sach|cac|nguoi|phong kho|kho|van phong|cong nhan|khoi|chi tiet|bao cao|tong hop)\b",
-                    " ",
-                    norm_ot_clean,
-                )
-                ot_staff = re.sub(r"\s+", " ", norm_ot_clean).strip()
-                if len(ot_staff) < 2 or len(ot_staff.split()) > 4:
-                    ot_staff = ""
+                safe_st = matched_pk_staff.replace("'", "''")
+                where_ot.append(f"vn_norm(ho_ten) LIKE '%{safe_st}%'")
 
-            ot_args = {"date_iso": ot_date_iso, "staff_keyword": ot_staff, "month": ot_month, "year": ot_year}
+            ot_sql = (
+                "SELECT ngay, ma_nv, ho_ten, vi_tri, nhom_cham_cong, so_phieu, khung_tc_dk, ly_do, "
+                "check_in, check_out, cac_luot_quet, gio_tc_dk, gio_tc_thuc_te, chenh_lech_tc, "
+                "trang_thai_tang_ca, trang_thai_cham_cong, nguon_du_lieu "
+                f"FROM v_tang_ca WHERE {' AND '.join(where_ot)} ORDER BY ngay DESC, ho_ten LIMIT {ot_limit}"
+            )
             try:
-                res_ot, brief_ot = self._execute_tool("query_overtime", ot_args)
-                if res_ot.get("total_records", 0) > 0:
-                    traces.append({"tool": "query_overtime", "label": TOOL_LABELS_VN["query_overtime"], "arguments": ot_args, "summary": f"⚡ {brief_ot}"})
-                    blocks.append(f"[Dữ liệu Lịch sử Tăng ca (liệt kê ĐẦY ĐỦ từng người, khung giờ, số giờ & nội dung/lý do tăng ca)]:\n{self._dump_compact(res_ot, max_list=40)}")
+                ot_res = self.data_engine.execute_readonly_sql(ot_sql)
+                if ot_res.get("returned_rows", 0) > 0:
+                    traces.append({
+                        "tool": "query_overtime",
+                        "label": "⏰ Đối chiếu Tăng ca ĐK & Thực tế (v_tang_ca)",
+                        "arguments": {"view": "v_tang_ca", "staff": matched_pk_staff},
+                        "summary": f"⚡ Tăng ca (v_tang_ca): {ot_res.get('returned_rows', 0)} lượt",
+                    })
+                    blocks.append(
+                        "[Dữ liệu Tăng ca PHÒNG KHO từ `v_tang_ca` — BẮT BUỘC hiển thị SONG SONG 2 cột `Giờ TC ĐK` (`gio_tc_dk`) và `Giờ TC Thực tế` (`gio_tc_thuc_te`) kèm `trang_thai_tang_ca` & `ly_do`]:\n"
+                        f"{self._dump_compact(ot_res.get('rows', []), max_list=40)}"
+                    )
             except Exception:
                 pass
 
-        # 3a. Chấm công Vân tay / Giờ đi làm (chỉ chạy khi view v_cham_cong_van_tay thực sự tồn tại trong SQLite)
+        # 3a. Chấm công Vân tay / Giờ đi làm (View v_cham_cong_van_tay v2.2.0 — đã tính sẵn 100% trạng thái chấm công & đối chiếu tăng ca)
         if (
             any(k in norm for k in ("van tay", "quet the", "check in", "check out", "checkin", "checkout", "di lam", "di tre", "ve som", "cham cong"))
-            and not any(k in norm for k in ("bc cong nhan", "bang cong cong nhan", "nhap cong"))
             and self._has_sqlite_object("v_cham_cong_van_tay")
         ):
             where_vt = ["1=1"]
+            vt_limit = 40
+            m_ndays_vt = re.search(r"\b(\d{1,2})\s*ngay\s*(?:gan day|qua|vua qua|gan nhat)\b", norm)
             m_dmy_vt = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
             if m_dmy_vt:
                 dd_v, mm_v = int(m_dmy_vt.group(1)), int(m_dmy_vt.group(2))
@@ -1644,6 +1667,8 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 where_vt.append(f"ngay = '{(dt.date.today() - dt.timedelta(days=1)).isoformat()}'")
             elif "hom nay" in norm:
                 where_vt.append(f"ngay = '{dt.date.today().isoformat()}'")
+            elif m_ndays_vt and matched_pk_staff:
+                vt_limit = max(1, min(31, int(m_ndays_vt.group(1))))
             elif "thang nay" in norm:
                 td = dt.date.today()
                 where_vt.append(f"ngay LIKE '{td.year:04d}-{td.month:02d}%'")
@@ -1657,123 +1682,116 @@ Ngày hệ thống hiện tại: **{today_str}**.
                     yy_v = (2000 + int(m_mo_vt.group(2)) if int(m_mo_vt.group(2)) < 100 else int(m_mo_vt.group(2))) if m_mo_vt.group(2) else dt.date.today().year
                     where_vt.append(f"ngay LIKE '{yy_v:04d}-{mm_v:02d}%'")
             if "van phong" in norm:
-                where_vt.append("vn_norm(nhom_lao_dong) LIKE '%van phong%'")
-            elif "cong nhan" in norm:
-                where_vt.append("vn_norm(nhom_lao_dong) LIKE '%cong nhan%'")
+                where_vt.append("nhom_cham_cong = 'van_phong'")
+            elif any(k in norm for k in ("truc tiep", "cong nhan", "phu kho", "xe nang")):
+                where_vt.append("nhom_cham_cong = 'truc_tiep'")
 
-            # Khớp tên nhân sự PHÒNG KHO ưu tiên danh sách 24 người (KHÔNG cắt nhầm 'Anh', 'Thế', 'Minh')
             if matched_pk_staff:
                 vt_name_kw = matched_pk_staff
+                safe_st = matched_pk_staff.replace("'", "''")
+                where_vt.append(f"vn_norm(ho_ten) LIKE '%{safe_st}%'")
             else:
-                norm_vt_clean = re.sub(r"[?,!:;()\"'\[\]]+", " ", norm)
-                norm_vt_clean = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\b", " ", norm_vt_clean)
-                norm_vt_clean = re.sub(r"\b(?:thang\s*|t)\d{1,2}(?:\s*(?:[/-]|nam\s*)(?:20\d{2}|\d{2}))?\b", " ", norm_vt_clean)
-                norm_vt_clean = re.sub(r"/\s*(?:20\d{2}|\d{2})\b", " ", norm_vt_clean)
-                norm_vt_clean = re.sub(
-                    r"\b(van tay|quet the|quet|check in|check out|checkin|checkout|di lam|di tre|ve som|cham cong|khoi|van phong|cong nhan|phong kho|ngay|hom qua|hom nay|thang nay|thang truoc|nam|20\d{2}|luc|may|gio|ai|la|co|khong|hay|cua|cho minh|giup minh|cho|toi|xem|hoi|tra cuu|kiem tra|trong|bao cao|tong hop|chi tiet)\b",
-                    " ",
-                    norm_vt_clean,
-                )
-                vt_name_kw = re.sub(r"\s+", " ", norm_vt_clean).strip()
+                vt_name_kw = ""
 
-            if 2 <= len(vt_name_kw) <= 35 and len(vt_name_kw.split()) <= 5:
-                for nm_tok in vt_name_kw.split():
-                    if len(nm_tok) >= 1:
-                        safe_tok = nm_tok.replace("'", "''")
-                        where_vt.append(f"vn_norm(ho_ten) LIKE '%{safe_tok}%'")
-
-            vt_sql = (
-                "SELECT ngay, ma_nv, ho_ten, nhom_lao_dong, chuc_danh, ca, check_in, check_out, so_luot, cac_luot_quet "
-                f"FROM v_cham_cong_van_tay WHERE {' AND '.join(where_vt)} ORDER BY ngay DESC, ho_ten LIMIT 40"
+            vt_cols = (
+                "ngay, ma_nv, ho_ten, bo_phan, vi_tri, nhom_cham_cong, check_in, vao_sang, ra_trua, vao_chieu, ra_chieu, "
+                "check_out, cac_luot_quet, trang_thai_cham_cong, gio_tc_dk, gio_tc_thuc_te, chenh_lech_tc, khung_tc_dk, trang_thai_tang_ca, noi_dung_tc"
             )
+            vt_sql = f"SELECT {vt_cols} FROM v_cham_cong_van_tay WHERE {' AND '.join(where_vt)} ORDER BY ngay DESC, ho_ten LIMIT {vt_limit}"
             vt_res = self.data_engine.execute_readonly_sql(vt_sql)
             # Nếu hỏi hôm qua/hôm nay mà chưa có dữ liệu máy quẹt ngày đó, lấy 15 dòng gần nhất để báo rõ ngày cập nhật mới nhất
             if vt_res.get("returned_rows", 0) == 0 and len(where_vt) > 1:
                 fallback_w = [w for w in where_vt if not w.startswith("ngay =")]
                 vt_res = self.data_engine.execute_readonly_sql(
-                    "SELECT ngay, ma_nv, ho_ten, nhom_lao_dong, chuc_danh, ca, check_in, check_out, so_luot, cac_luot_quet "
-                    f"FROM v_cham_cong_van_tay WHERE {' AND '.join(fallback_w)} ORDER BY ngay DESC, ho_ten LIMIT 15"
+                    f"SELECT {vt_cols} FROM v_cham_cong_van_tay WHERE {' AND '.join(fallback_w)} ORDER BY ngay DESC, ho_ten LIMIT 15"
                 )
             if vt_res.get("returned_rows", 0) > 0:
                 traces.append({
                     "tool": "execute_readonly_sql",
                     "label": "🖐️ Tra cứu Chấm công Vân tay (v_cham_cong_van_tay)",
-                    "arguments": {"view": "v_cham_cong_van_tay", "staff": vt_name_kw},
+                    "arguments": {"view": "v_cham_cong_van_tay", "staff": vt_name_kw, "limit": vt_limit},
                     "summary": f"⚡ Vân tay PHÒNG KHO: {vt_res.get('returned_rows', 0)} lượt ngày",
                 })
-                blocks.append(f"[Dữ liệu Chấm công Vân tay PHÒNG KHO (từ tab VAN TAY — v_cham_cong_van_tay)]:\n{self._dump_compact(vt_res.get('rows', []), max_list=35)}")
-
-        # 3a2. Nghỉ phép Văn phòng (lan_vp_t*_nghi_phep_kl)
-        if "nghi phep" in norm:
-            m_mo_lv = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})\b", norm)
-            lv_mm = int(m_mo_lv.group(1)) if m_mo_lv and 1 <= int(m_mo_lv.group(1)) <= 12 else None
-            if lv_mm is None and "thang truoc" in norm:
-                lv_mm = (dt.date.today().replace(day=1) - dt.timedelta(days=1)).month
-            cat_tables = [t["table_name"] for t in self.data_engine.get_catalog()]
-            lv_tables = sorted([t for t in cat_tables if t.startswith("lan_vp_t") and t.endswith("_nghi_phep_kl")], reverse=True)
-            lv_tbl = next((t for t in lv_tables if lv_mm and f"lan_vp_t{lv_mm}_" in t), lv_tables[0] if lv_tables else "")
-            if lv_tbl:
-                w_lv = ["ho_ten_in_hoa_co_dau IS NOT NULL", "TRIM(ho_ten_in_hoa_co_dau) != ''"]
-                if matched_pk_staff:
-                    safe_st = matched_pk_staff.replace("'", "''")
-                    w_lv.append(f"vn_norm(ho_ten_in_hoa_co_dau) LIKE '%{safe_st}%'")
-                lv_res = self.data_engine.execute_readonly_sql(
-                    f'SELECT * FROM "{lv_tbl}" WHERE {" AND ".join(w_lv)} LIMIT 25'
+                blocks.append(
+                    "[Dữ liệu Chấm công Vân tay & Đối chiếu Tăng ca PHÒNG KHO (`v_cham_cong_van_tay`) — DÙNG ĐÚNG `trang_thai_cham_cong`, `trang_thai_tang_ca`, và HIỂN THỊ SONG SONG `Giờ TC ĐK` (`gio_tc_dk`) vs `Giờ TC Thực tế` (`gio_tc_thuc_te`)]:\n"
+                    f"{self._dump_compact(vt_res.get('rows', []), max_list=35)}"
                 )
-                if lv_res.get("returned_rows", 0) > 0:
-                    traces.append({
-                        "tool": "execute_readonly_sql",
-                        "label": f"🗓️ Tra cứu Nghỉ phép Văn phòng ({lv_tbl})",
-                        "arguments": {"table": lv_tbl, "staff": matched_pk_staff},
-                        "summary": f"⚡ Nghỉ phép VP ({lv_tbl}): {lv_res.get('returned_rows', 0)} dòng",
-                    })
-                    blocks.append(f"[Dữ liệu Nghỉ phép Văn phòng từ bảng `{lv_tbl}`]:\n{self._dump_compact(lv_res.get('rows', []), max_list=25)}")
 
-        # 3a3. Bảng công Công nhân trực tiếp (LUÔN dùng tab BC CONG NHAN — KHÔNG lấy NHAP CONG)
-        if any(k in norm for k in ("bc cong nhan", "bang cong cong nhan", "nhap cong")):
-            m_mo_bc = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})\b", norm)
-            bc_mm = int(m_mo_bc.group(1)) if m_mo_bc and 1 <= int(m_mo_bc.group(1)) <= 12 else None
-            if bc_mm is None and "thang truoc" in norm:
-                bc_mm = (dt.date.today().replace(day=1) - dt.timedelta(days=1)).month
-            cat_tables = [t["table_name"] for t in self.data_engine.get_catalog()]
-            bc_tables = sorted([t for t in cat_tables if t.startswith("lan_bc_t") and t.endswith("_bc_cong_nhan")], reverse=True)
-            bc_tbl = next((t for t in bc_tables if bc_mm and f"lan_bc_t{bc_mm}_" in t), bc_tables[0] if bc_tables else "")
-            if bc_tbl:
-                w_bc = ["ho_va_ten IS NOT NULL", "TRIM(ho_va_ten) != ''"]
-                if matched_pk_staff:
-                    safe_st = matched_pk_staff.replace("'", "''")
-                    w_bc.append(f"vn_norm(ho_va_ten) LIKE '%{safe_st}%'")
-                bc_res = self.data_engine.execute_readonly_sql(
-                    f'SELECT * FROM "{bc_tbl}" WHERE {" AND ".join(w_bc)} LIMIT 25'
-                )
-                if bc_res.get("returned_rows", 0) > 0:
-                    traces.append({
-                        "tool": "execute_readonly_sql",
-                        "label": f"📋 Tra cứu Bảng công Công nhân ({bc_tbl})",
-                        "arguments": {"table": bc_tbl, "staff": matched_pk_staff},
-                        "summary": f"⚡ BC Công nhân ({bc_tbl}): {bc_res.get('returned_rows', 0)} dòng",
-                    })
-                    blocks.append(f"[Dữ liệu Bảng công Công nhân chính thức từ tab BC CONG NHAN (`{bc_tbl}` — lưu ý: quy tắc PHÒNG KHO luôn dùng BC CONG NHAN, không lấy từ NHAP CONG)]:\n{self._dump_compact(bc_res.get('rows', []), max_list=25)}")
+        # 3a2. Kế hoạch Công việc Tuần (View v_ke_hoach_tuan — BẮT BUỘC lọc theo tab_nhan_su, KHÔNG lọc theo nguoi_phu_trach!)
+        is_weekly_plan_q = (
+            any(k in norm for k in ("ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "cong viec tuan"))
+            or (bool(matched_pk_staff) and any(k in norm for k in ("tuan nay lam gi", "lam gi tuan nay", "cong viec tuan nay", "viec tuan nay", "ke hoach")))
+        )
+        if is_weekly_plan_q and self._has_sqlite_object("v_ke_hoach_tuan"):
+            w_kh = ["1=1"]
+            if matched_pk_staff:
+                safe_st = matched_pk_staff.replace("'", "''")
+                w_kh.append(f"vn_norm(tab_nhan_su) LIKE '%{safe_st}%'")
+            kh_sql = (
+                "SELECT tab_nhan_su, ma_nv, vi_tri, trang_thai_cv, tuan_bao_cao, ten_cong_viec, nguoi_phu_trach, "
+                "nguoi_ho_tro, du_an, ngay_bat_dau, ngay_ket_thuc, so_ngay, trang_thai, tien_do_pct, trang_thai_ban_giao, con_lai_ngay, ghi_chu "
+                f"FROM v_ke_hoach_tuan WHERE {' AND '.join(w_kh)} ORDER BY tab_nhan_su, ngay_bat_dau LIMIT 40"
+            )
+            try:
+                kh_res = self.data_engine.execute_readonly_sql(kh_sql)
+                rows_kh = kh_res.get("rows", [])
+                traces.append({
+                    "tool": "execute_readonly_sql",
+                    "label": "📅 Tra cứu Kế hoạch Tuần (v_ke_hoach_tuan)",
+                    "arguments": {"view": "v_ke_hoach_tuan", "tab_nhan_su": matched_pk_staff},
+                    "summary": f"⚡ Kế hoạch tuần ({matched_pk_staff or 'toàn phòng'}): {len(rows_kh)} đầu việc",
+                })
+                if rows_kh:
+                    blocks.append(
+                        "[Dữ liệu Kế hoạch Công việc Tuần (`v_ke_hoach_tuan`, đã lọc chính xác theo `tab_nhan_su`)]:\n"
+                        f"{self._dump_compact(rows_kh, max_list=40)}"
+                    )
+                elif matched_pk_staff:
+                    tabs_res = self.data_engine.execute_readonly_sql(
+                        "SELECT tab_nhan_su, COUNT(*) AS so_viec FROM v_ke_hoach_tuan GROUP BY tab_nhan_su ORDER BY so_viec DESC"
+                    )
+                    blocks.append(
+                        f"[Kết quả lọc `v_ke_hoach_tuan` theo `tab_nhan_su` = '{matched_pk_staff}']: **0 đầu việc** (tab kế hoạch tuần của nhân sự này hiện đang trống, chưa nhập dữ liệu — tuyệt đối KHÔNG lấy việc từ tab của người khác). "
+                        f"Các tab hiện đang có dữ liệu: {self._dump_compact(tabs_res.get('rows', []), max_list=15)}"
+                    )
+            except Exception:
+                pass
 
-        # 3b. Hồ sơ nhân sự (chỉ chạy fast-path khi bảng nhân sự đã được nạp trong catalog)
+        # 3b. Hồ sơ nhân sự Phòng Kho (`hr_nhan_su` — 24 nhân sự, đã loại bỏ CCCD & BHXH)
         is_timesheet_calc = is_hr_attendance_intent or any(k in norm for k in ("bang cong", "ca dem", "ngoai troi", "handkey"))
         is_staff_info_by_name = bool(matched_pk_staff) and any(
-            k in norm for k in ("vi tri", "chuc vu", "chuc danh", "sinh nam", "ngay vao", "tham nien", "phong ban", "bo phan", "la ai", "lam gi")
+            k in norm for k in ("vi tri", "chuc vu", "chuc danh", "sinh nam", "ngay sinh", "ngay vao", "tham nien", "phong ban", "bo phan", "la ai", "lam gi", "sdt", "so dien thoai", "email", "hop dong", "thu viec", "trang thai")
         )
-        has_staff_table = any(t.get("table_name") == "lan_nhan_su_phong_kho" for t in self.data_engine.get_catalog())
+        has_staff_table = any(t.get("table_name") == "hr_nhan_su" for t in self.data_engine.get_catalog())
         if has_staff_table and not is_timesheet_calc and not is_doc_intent and (
             is_staff_info_by_name
             or any(
-                k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach", "so dien thoai", "sdt", "dien thoai", "lien he")
+                k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach", "so dien thoai", "sdt", "dien thoai", "lien he", "sinh nhat", "nghi thai san", "nghi che do", "thu viec")
             )
         ):
-            status_f = "Đang làm việc" if ("dang lam" in norm or "hien tai" in norm or "hien co" in norm) else ""
-            staff_args = {"keyword": matched_pk_staff, "status": status_f} if matched_pk_staff else {"status": status_f}
+            w_hr = ["1=1"]
+            if matched_pk_staff:
+                safe_st = matched_pk_staff.replace("'", "''")
+                w_hr.append(f"vn_norm(ho_ten) LIKE '%{safe_st}%'")
+            if any(k in norm for k in ("dang lam", "dang di lam", "hien tai", "hien co")):
+                w_hr.append("vn_norm(trang_thai_cv) LIKE '%dang di lam%'")
+            elif "van phong" in norm:
+                w_hr.append("nhom_cham_cong = 'van_phong'")
+            elif any(k in norm for k in ("truc tiep", "cong nhan", "phu kho", "xe nang")):
+                w_hr.append("nhom_cham_cong = 'truc_tiep'")
             try:
-                res, brief = self._execute_tool("search_staff", staff_args)
-                if res.get("matched_count", 0) > 0:
-                    traces.append({"tool": "search_staff", "label": TOOL_LABELS_VN["search_staff"], "arguments": staff_args, "summary": f"⚡ {brief}"})
-                    blocks.append(f"[Hồ sơ Nhân sự PHÒNG KHO]:\n{self._dump_compact(res, max_list=30)}")
+                hr_res = self.data_engine.execute_readonly_sql(
+                    "SELECT ma_nv, ho_ten, bo_phan, vi_tri, cap_bac, nhom_cham_cong, trang_thai_cv, gioi_tinh, ngay_sinh, ngay_bat_dau, trang_thai_tv, loai_hd, het_han_hd, email, sdt, ly_do_nghi_viec "
+                    f"FROM hr_nhan_su WHERE {' AND '.join(w_hr)} ORDER BY stt LIMIT 30"
+                )
+                if hr_res.get("returned_rows", 0) > 0:
+                    traces.append({
+                        "tool": "search_staff",
+                        "label": TOOL_LABELS_VN["search_staff"],
+                        "arguments": {"table": "hr_nhan_su", "staff": matched_pk_staff},
+                        "summary": f"⚡ Hồ sơ Nhân sự (hr_nhan_su): {hr_res.get('returned_rows', 0)} người",
+                    })
+                    blocks.append(f"[Hồ sơ 24 Nhân sự PHÒNG KHO (`hr_nhan_su` — không lưu CCCD/BHXH)]:\n{self._dump_compact(hr_res.get('rows', []), max_list=30)}")
             except Exception:
                 pass
 

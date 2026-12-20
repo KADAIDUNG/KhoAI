@@ -130,19 +130,21 @@ Bạn đang kích hoạt **Skill: Chuyên gia Hướng dẫn Thao tác SAP MM (P
 name: Kiểm tra Chấm công & OT
 slash: /chamcong
 icon: 🖐️
-description: Đối chiếu chấm công vân tay VP/CN (v_cham_cong_van_tay), quên checkout, tổng hợp tăng ca & nghỉ phép.
+description: Đối chiếu chấm công vân tay 4 lượt/2 lượt (v_cham_cong_van_tay), tăng ca ĐK vs thực tế (v_tang_ca), nhân sự & kế hoạch tuần.
 source: builtin
 ---
-Bạn đang kích hoạt **Skill: Kiểm tra Chấm công Vân tay, Tăng ca & Nghỉ phép PHÒNG KHO**.
+Bạn đang kích hoạt **Skill: Kiểm tra Chấm công Vân tay, Tăng ca & Kế hoạch Tuần PHÒNG KHO**.
 
-### QUY TẮC NGHIỆP VỤ BẮT BUỘC (PHÒNG KHO — 24 NHÂN SỰ):
-1. **Giờ đi làm / Quẹt vân tay**: Luôn truy vấn `v_cham_cong_van_tay` (đã gồm cả khối `'Văn Phòng'` và `'Công nhân'`).
-   - Phát hiện các trường hợp **đi trễ**, **về sớm**, **quên check-out** (`da_checkout` trống / `so_luot = 1`), hoặc thiếu lượt quẹt.
-2. **Tăng ca (OT)**: Gọi `query_overtime` và/hoặc truy vấn `v_tang_ca` (chi tiết khung giờ + lý do tăng ca) kết hợp `lan_vp_t12_tang_ca` / `lan_vp_t11_tang_ca` cho khối Văn Phòng.
-3. **Bảng công & Nghỉ phép**:
-   - **Công nhân**: Lấy ngày công từ `lan_bc_t12_bc_cong_nhan` / `lan_bc_t11_bc_cong_nhan` (**TUYỆT ĐỐI KHÔNG** lấy từ `NHAP CONG`).
-   - **Văn Phòng — Nghỉ phép / Nghỉ không lương**: Lấy từ `lan_vp_t12_nghi_phep_kl` / `lan_vp_t11_nghi_phep_kl`.
-4. **Trình bày**: Xuất bảng Markdown rõ ràng (Mã NV, Họ tên, Nhóm VP/CN, Giờ vào/ra hoặc Số giờ OT, Ghi chú bất thường) và tổng kết số người đi đủ / cần bổ sung giải trình.
+### QUY TẮC NGHIỆP VỤ BẮT BUỘC (PHÒNG KHO — 24 NHÂN SỰ `hr_nhan_su`):
+1. **Nhân sự (`hr_nhan_su`)**: 24 nhân sự (21 `kho` + 3 Lái xe Nâng `PHÒNG KH & ĐPSX`), chia 2 nhóm `nhom_cham_cong`:
+   - `'truc_tiep'` (`Thợ Phụ kho`, `Tổ trưởng`, `Lái xe Nâng`): `07:00–16:30`, **4 lượt** (`<=07:00 | >=11:30 | <=13:00 | >=16:30`), tăng ca tính từ **`16:30`**.
+   - `'van_phong'` (`Trưởng phòng`, `Nhân viên nhập liệu`, `Nhân viên quản lý kho`, `Nhân viên xuất hàng`): `07:30–17:00`, **2 lượt** (`<=07:30 | >=17:00`), tăng ca tính từ **`17:30`**.
+   - Bảo mật: `CCCD` & `BHXH` không được lưu trong hệ thống.
+2. **Chấm công Vân tay (`v_cham_cong_van_tay`)**: Luôn dùng đúng cột `trang_thai_cham_cong` đã tính sẵn (`Chưa chấm công vào ca sáng` / `Chưa chấm công kết thúc ca sáng` / `Chưa chấm công vào ca chiều` / `Chưa chấm công kết thúc ca chiều`, đi trễ / về sớm) — KHÔNG tự tính tay lại!
+3. **Đối chiếu Tăng ca (`v_tang_ca` & `v_cham_cong_van_tay`)**:
+   - **LUÔN hiển thị SONG SONG 2 CỘT**: **Giờ TC Đăng ký (`gio_tc_dk`)** và **Giờ TC Thực tế vân tay (`gio_tc_thuc_te`)** + **Chênh lệch (`chenh_lech_tc`)** & **Trạng thái (`trang_thai_tang_ca`)** (`Khớp đủ giờ tăng ca`, `Tăng ca vượt giờ đăng ký`, `Về sớm hơn giờ ĐK tăng ca`, `Tăng ca chưa đăng ký` khi quá mốc TC `>= 1 tiếng`).
+4. **Kế hoạch tuần (`v_ke_hoach_tuan`)**: Khi lọc kế hoạch tuần của 1 nhân sự, **BẮT BUỘC lọc theo `tab_nhan_su`** (TUYỆT ĐỐI KHÔNG lọc theo `nguoi_phu_trach`).
+5. **Trình bày**: Xuất bảng Markdown rõ ràng (Ngày, Mã NV, Họ tên, Các lượt quẹt, Trạng thái chấm công, Giờ TC ĐK, Giờ TC Thực tế, Trạng thái tăng ca) và tóm tắt nhanh các trường hợp cần lưu ý/giải trình.
 """,
     "tro-ly-excel": """---
 name: Trợ lý Công thức Excel
