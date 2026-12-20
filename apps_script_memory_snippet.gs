@@ -63,6 +63,21 @@ function doPost(e) {
       return ContentService.createTextOutput(JSON.stringify({ ok: true, mode: 'inserted', sheet_id: sid })).setMimeType(ContentService.MimeType.JSON);
     }
 
+    // 3. Tự lưu bản sao lưu nén dữ liệu LAN (HR + SOP/ISO) vào tab AI_CloudCache cho bản Cloud/Mobile
+    if (action === 'save_cloud_snapshot') {
+      var sh3 = ss.getSheetByName('AI_CloudCache') || ss.insertSheet('AI_CloudCache');
+      var chunks = payload.chunks || [];
+      var sha256 = String(payload.sha256 || '').trim();
+      var syncedAt = String(payload.synced_at || Utilities.formatDate(new Date(), 'Asia/Ho_Chi_Minh', 'yyyy-MM-dd HH:mm:ss')).trim();
+      var rows = [['idx', 'synced_at', 'sha256', 'chunk_b64']];
+      for (var k = 0; k < chunks.length; k++) {
+        rows.push([k, syncedAt, sha256, String(chunks[k] || '')]);
+      }
+      sh3.clearContents();
+      sh3.getRange(1, 1, rows.length, 4).setValues(rows);
+      return ContentService.createTextOutput(JSON.stringify({ ok: true, mode: 'saved', chunks: chunks.length, sha256: sha256 })).setMimeType(ContentService.MimeType.JSON);
+    }
+
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: 'Unknown action: ' + action })).setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
     return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) })).setMimeType(ContentService.MimeType.JSON);

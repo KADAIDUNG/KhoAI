@@ -29,6 +29,7 @@ class SopKnowledgeEngine:
         self._file_paths: dict[str, Path] = {}
         self._manifest: dict[str, tuple[float, int]] = {}
         self._chunk_by_pos: dict[tuple[str, int], dict[str, Any]] = {}
+        self._cloud_docs: dict[str, dict[str, Any]] = {}
 
     def _collect_doc_files(self) -> list[Path]:
         ensure_directories()
@@ -124,10 +125,45 @@ class SopKnowledgeEngine:
                 }
             )
 
-        # Tính trọng số IDF trên toàn bộ các đoạn quy trình
+        # Gộp thêm các tài liệu đã nạp từ Cloud Cache (nếu chưa có trên đĩa cục bộ/LAN)
+        existing_lower = {d["filename"].lower() for d in docs_meta}
+        for fname, cdoc in self._cloud_docs.items():
+            if fname.lower() in existing_lower:
+                continue
+            text = str(cdoc.get("content") or "")
+            if not text.strip():
+                continue
+            title = str(cdoc.get("title") or self._extract_title(text, fallback=Path(fname).stem))
+            sections = self._split_sections(text, doc_title=title, filename=fname)
+            chunks.extend(sections)
+            docs_meta.append(
+                {
+                    "filename": fname,
+                    "ext": str(cdoc.get("ext") or Path(fname).suffix.lower()),
+                    "reader": str(cdoc.get("reader") or "cloud_cache"),
+                    "title": title,
+                    "sections_count": len(sections),
+                    "size_kb": float(cdoc.get("size_kb") or round(len(text.encode("utf-8")) / 1024, 1)),
+                    "modified_at": str(cdoc.get("modified_at") or ""),
+                }
+            )
+            existing_lower.add(fname.lower())
+
+        self.chunks = chunks
+        self.docs_meta = docs_meta
+        self._file_paths = file_paths
+        self._manifest = manifest
+        self._recompute_index()
+        return {
+            "documents_count": len(docs_meta),
+            "chunks_count": len(chunks),
+            "documents": docs_meta,
+        }
+
+    def _recompute_index(self) -> None:
         df_counter: Counter[str] = Counter()
-        total_chunks = max(1, len(chunks))
-        for ch in chunks:
+        total_chunks = max(1, len(self.chunks))
+        for ch in self.chunks:
             unique_tokens = set(ch["tokens"])
             for tok in unique_tokens:
                 df_counter[tok] += 1
@@ -136,19 +172,62 @@ class SopKnowledgeEngine:
             tok: math.log(1.0 + (total_chunks - freq + 0.5) / (freq + 0.5))
             for tok, freq in df_counter.items()
         }
-        self.chunks = chunks
-        self.docs_meta = docs_meta
-        self._file_paths = file_paths
-        self._manifest = manifest
         self._chunk_by_pos = {
             (ch["filename"], ch["chunk_idx"]): ch
-            for ch in chunks
+            for ch in self.chunks
             if "chunk_idx" in ch
         }
+
+    def load_cloud_docs(self, docs: list[dict[str, Any]]) -> dict[str, Any]:
+        """Nạp & gộp các tài liệu SOP/ISO từ AI_CloudCache vào bộ nhớ khi máy không kết nối mạng LAN."""
+        if not self.docs_meta and not self._manifest:
+            self.reload()
+
+        # Chỉ giữ lại các tài liệu local thật sự trên đĩa, sau đó nạp lại toàn bộ cloud docs mới nhất
+        local_lower = {k.lower() for k in self._file_paths.keys()}
+        self.chunks = [ch for ch in self.chunks if ch["filename"].lower() in local_lower]
+        self.docs_meta = [d for d in self.docs_meta if d["filename"].lower() in local_lower]
+        self._cloud_docs = {}
+
+        added = 0
+        for d in docs or []:
+            fname = Path(str(d.get("filename") or "")).name
+            content = str(d.get("content") or "")
+            if not fname or not content.strip():
+                continue
+            self._cloud_docs[fname] = {
+                "filename": fname,
+                "ext": str(d.get("ext") or Path(fname).suffix.lower()),
+                "reader": str(d.get("reader") or "cloud_cache"),
+                "title": str(d.get("title") or self._extract_title(content, fallback=Path(fname).stem)),
+                "size_kb": float(d.get("size_kb") or round(len(content.encode("utf-8")) / 1024, 1)),
+                "modified_at": str(d.get("modified_at") or ""),
+                "content": content,
+            }
+            if fname.lower() in local_lower:
+                continue
+            title = self._cloud_docs[fname]["title"]
+            sections = self._split_sections(content, doc_title=title, filename=fname)
+            self.chunks.extend(sections)
+            self.docs_meta.append(
+                {
+                    "filename": fname,
+                    "ext": self._cloud_docs[fname]["ext"],
+                    "reader": self._cloud_docs[fname]["reader"],
+                    "title": title,
+                    "sections_count": len(sections),
+                    "size_kb": self._cloud_docs[fname]["size_kb"],
+                    "modified_at": self._cloud_docs[fname]["modified_at"],
+                }
+            )
+            added += 1
+
+        self.docs_meta.sort(key=lambda x: x["filename"].lower())
+        self._recompute_index()
         return {
-            "documents_count": len(docs_meta),
-            "chunks_count": len(chunks),
-            "documents": docs_meta,
+            "added_count": added,
+            "documents_count": len(self.docs_meta),
+            "chunks_count": len(self.chunks),
         }
 
     def _read_doc_text(self, path: Path) -> str:
@@ -273,14 +352,21 @@ class SopKnowledgeEngine:
     def get_document_content(self, filename: str) -> dict[str, Any]:
         safe_name = Path(filename).name
         target = self._file_paths.get(safe_name) or (self.sop_dir / safe_name)
-        if not target.exists():
-            raise FileNotFoundError(f"Không tìm thấy tài liệu '{safe_name}'.")
-        text = self._read_doc_text(target)
-        return {
-            "filename": safe_name,
-            "title": self._extract_title(text, fallback=target.stem),
-            "content": text,
-        }
+        if target.exists():
+            text = self._read_doc_text(target)
+            return {
+                "filename": safe_name,
+                "title": self._extract_title(text, fallback=target.stem),
+                "content": text,
+            }
+        cdoc = self._cloud_docs.get(safe_name)
+        if cdoc:
+            return {
+                "filename": safe_name,
+                "title": str(cdoc.get("title") or Path(safe_name).stem),
+                "content": str(cdoc.get("content") or ""),
+            }
+        raise FileNotFoundError(f"Không tìm thấy tài liệu '{safe_name}'.")
 
     def save_markdown_sop(self, title: str, content: str, filename: str | None = None) -> dict[str, Any]:
         ensure_directories()

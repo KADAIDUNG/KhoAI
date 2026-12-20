@@ -28,6 +28,7 @@ from pydantic import BaseModel
 
 from app.ai_agent import WarehouseAIAgent
 from app.chat_history import ChatHistoryStore
+from app.cloud_lan_bridge import pull_lan_snapshot_from_cloud, push_lan_snapshot_to_cloud
 from app.config import APP_VERSION, BASE_DIR, ENV_PATH, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, reload_env, update_settings
 from app.data_engine import WarehouseDataEngine
 from app.doc_reader import SUPPORTED_DOC_EXTS
@@ -97,6 +98,17 @@ async def _periodic_google_sheet_sync() -> None:
             except Exception:
                 pass
 
+        # Cầu nối tự động LAN <-> Cloud (AI_CloudCache) mỗi ~5 phút (75 * 4s = 300s)
+        if ticks % 75 == 0:
+            try:
+                has_lan = Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt\04-KHO").exists()
+                if has_lan:
+                    await asyncio.to_thread(push_lan_snapshot_to_cloud, data_engine, sop_engine, False)
+                else:
+                    await asyncio.to_thread(pull_lan_snapshot_from_cloud, data_engine, sop_engine, False)
+            except Exception:
+                pass
+
         # Tự động đồng bộ gương 1 chiều ổ working <-> Google Drive KhoAI mỗi ~10 phút
         if ticks % 150 == 0:
             try:
@@ -135,11 +147,16 @@ async def lifespan(app: FastAPI):
     skill_registry.ensure_builtin_skills()
     # Xuất địa chỉ LAN Server & bộ mở nhanh ra 04-KHO\KhoAI + đồng bộ LAN / Google Drive Cloud & Google Sheets bất đồng bộ
     async def _startup_drive_or_lan_sync() -> None:
-        has_lan = Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt").exists()
-        if not has_lan:
+        has_lan = Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt\04-KHO").exists()
+        if has_lan:
+            await asyncio.to_thread(data_engine.sync_lan_folders, False)
+            await asyncio.to_thread(sop_engine.reload_if_changed)
+            await asyncio.to_thread(push_lan_snapshot_to_cloud, data_engine, sop_engine, False)
+        else:
             await asyncio.to_thread(drive_mirror.pull_from_drive_to_cache)
-        await asyncio.to_thread(data_engine.sync_lan_folders, False)
-        await asyncio.to_thread(sop_engine.reload_if_changed)
+            await asyncio.to_thread(data_engine.sync_lan_folders, False)
+            await asyncio.to_thread(sop_engine.reload_if_changed)
+            await asyncio.to_thread(pull_lan_snapshot_from_cloud, data_engine, sop_engine, False)
 
     asyncio.create_task(asyncio.to_thread(publish_lan_server_info, 8000))
     asyncio.create_task(asyncio.to_thread(ai_agent.warm_up))
@@ -160,7 +177,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.1.3",
+    version="2.1.4",
     lifespan=lifespan,
 )
 

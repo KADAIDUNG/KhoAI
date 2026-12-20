@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.1.3",
+  "version": "2.1.4",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.1.3: Sua triet de loi mat cau tra loi AI khi mo lai Lich su tro chuyen (luu day du noi dung stream delta/replace, tool_traces va thoi gian phan hoi tren ca PC va Mobile)."
+  "notes": "KhoAI v2.1.4: Cau noi tu dong LAN -> Cloud (AI_CloudCache) dong bo day du du lieu Nhan su/Cham cong van tay (lan_* + v_cham_cong_van_tay) va toan bo tai lieu SOP/ISO len KhoAI Mobile/Render."
 }
