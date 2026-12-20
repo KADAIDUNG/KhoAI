@@ -26,13 +26,6 @@ DEFAULT_LAN_HR_FOLDER = r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN S�
 
 DEFAULT_LAN_FOLDERS: list[dict[str, Any]] = [
     {
-        "path": r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO",
-        "label": "Hồ sơ Nhân sự & Chấm công PHÒNG KHO (Chỉ lọc PHÒNG KHO)",
-        "enabled": True,
-        "recent_only": True,
-        "filter_mode": "phong_kho_only",
-    },
-    {
         "path": r"\\172.18.100.60\working ddcvt\04-KHO\02-Report",
         "label": "Báo cáo Phòng Kho (02-Report)",
         "enabled": True,
@@ -95,15 +88,6 @@ DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
         "url": "https://docs.google.com/spreadsheets/d/1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw/edit?gid=0#gid=0",
         "filename": "gs_vtpluong.xlsx",
         "allowed_tabs": ["MB51", "ZMM07", "Sheet5"],
-        "enabled": True,
-    },
-    {
-        "sheet_id": "1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA",
-        "slug": "tangca",
-        "label": "Lịch sử Tăng ca & Chấm công Kho",
-        "url": "https://docs.google.com/spreadsheets/d/1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA/edit?gid=514599121#gid=514599121",
-        "filename": "gs_tangca.xlsx",
-        "allowed_tabs": ["NHAP LIỆU", "Lịch sử", "Bảng Công", "Nhân Sự Kho"],
         "enabled": True,
     },
     {
@@ -1655,10 +1639,10 @@ class WarehouseDataEngine:
                     conn.execute("CREATE VIEW v_cong_no_vo_khi AS " + " UNION ALL ".join(cn_parts))
                     created.append("v_cong_no_vo_khi")
 
-            # 5. VIEW v_tang_ca (chuẩn hóa từ gs_tangca_nhap_lieu)
+            # 5. VIEW v_tang_ca (chuẩn hóa từ gs_tangca_nhap_lieu — tự xóa nếu nguồn không còn tồn tại)
+            conn.execute("DROP VIEW IF EXISTS v_tang_ca")
             tc_tbl = next((t for t in tables if "tangca_nhap_lieu" in t or "lich_su_tang_ca_nhap_lieu" in t), "")
             if tc_tbl:
-                conn.execute("DROP VIEW IF EXISTS v_tang_ca")
                 conn.execute(
                     f"""
                     CREATE VIEW v_tang_ca AS
@@ -1673,7 +1657,8 @@ class WarehouseDataEngine:
                 )
                 created.append("v_tang_ca")
 
-            # 6. VIEW v_cham_cong_van_tay (vân tay đi làm của CẢ khối Văn Phòng & Công Nhân PHÒNG KHO từ tab VAN TAY)
+            # 6. VIEW v_cham_cong_van_tay (tự xóa nếu bảng nguồn lan_bc_*_van_tay không còn tồn tại)
+            conn.execute("DROP VIEW IF EXISTS v_cham_cong_van_tay")
             vt_tables = sorted([t for t in tables if t.startswith("lan_bc_") and t.endswith("_van_tay")])
             if vt_tables:
                 has_hr = "lan_nhan_su_phong_kho" in tables

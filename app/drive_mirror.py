@@ -19,12 +19,6 @@ DEFAULT_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/1_bCTYGesPqtE
 
 DEFAULT_MIRROR_MAP: list[dict[str, Any]] = [
     {
-        "name": "HỒ SƠ NHÂN SỰ PHÒNG KHO",
-        "lan_path": r"Z:\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO",
-        "fallback_path": r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO",
-        "enabled": True,
-    },
-    {
         "name": "DATA_BO_SUNG",
         "lan_path": r"Z:\04-KHO\KhoAI\DATA_BO_SUNG",
         "fallback_path": r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\DATA_BO_SUNG",
@@ -290,11 +284,10 @@ class DriveMirrorEngine:
             folder_id = str(cfg.get("drive_folder_id") or DEFAULT_DRIVE_FOLDER_ID).strip()
             DRIVE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
-            # Chỉ đồng bộ 3 thư mục thiết yếu cho Cloud/Mobile (không tải 73 MB kho lưu trữ chứng từ/báo cáo cũ lên Render 0.1 vCPU)
+            # Chỉ đồng bộ 2 thư mục tài liệu/bổ sung thiết yếu cho Cloud/Mobile
             cloud_targets = [
                 ("DATA_BO_SUNG", True),
                 ("HỒ SƠ ISO", False),
-                ("HỒ SƠ NHÂN SỰ PHÒNG KHO", True),
             ]
             folder_results: list[dict[str, Any]] = []
             any_ok = False

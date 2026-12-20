@@ -8,12 +8,6 @@
   "interval_minutes": 10,
   "folders": [
     {
-      "name": "HỒ SƠ NHÂN SỰ PHÒNG KHO",
-      "lan_path": "Z:\\04-KHO\\HỒ SƠ NHÂN SỰ PHÒNG KHO",
-      "fallback_path": "\\\\172.18.100.60\\working ddcvt\\04-KHO\\HỒ SƠ NHÂN SỰ PHÒNG KHO",
-      "enabled": true
-    },
-    {
       "name": "DATA_BO_SUNG",
       "lan_path": "Z:\\04-KHO\\KhoAI\\DATA_BO_SUNG",
       "fallback_path": "\\\\172.18.100.60\\working ddcvt\\04-KHO\\KhoAI\\DATA_BO_SUNG",

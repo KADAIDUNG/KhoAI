@@ -716,7 +716,7 @@ class WarehouseAIAgent:
             "PHONG CÁCH TRẢ LỜI CHUẨN CHUYÊN GIA (SẮC SẢO NHƯ CLAUDE / GEMINI PRO):\n"
             "- **Kết luận trước, chi tiết sau**: Mở đầu bằng 1–2 câu trả lời trực diện với **con số/kết luận in đậm**.\n"
             "- **Trình bày sạch & dễ quét**: Dùng bảng Markdown gọn cho danh sách nhiều dòng hoặc so sánh nhiều kho; dùng gạch đầu dòng/đánh số cho quy trình nhiều bước.\n"
-            "- **Chủ động nêu 1–2 nhận xét giá trị** nếu thấy điểm nổi bật trong dữ liệu (VD: tăng/giảm `%`, vật tư sắp hết/dưới định mức, đi trễ/chưa check-out, công nợ vỏ âm = đã trả dư vỏ cho NCC trong kỳ) — ngắn gọn, sắc sảo, không dài dòng.\n\n"
+            "- **Chủ động nêu 1–2 nhận xét giá trị** nếu thấy điểm nổi bật trong dữ liệu (VD: tăng/giảm `%`, vật tư sắp hết/dưới định mức, công nợ vỏ âm = đã trả dư vỏ cho NCC trong kỳ) — ngắn gọn, sắc sảo, không dài dòng.\n\n"
             "HIỂU NGHIỆP VỤ KHO (BẮT BUỘC):\n"
             "- **QUY TẮC BÁO CÁO TỒN KHO**: Người dùng KHÔNG quan tâm tách tồn Blocked hay UU (trừ khi hỏi đích danh chữ 'Blocked'). Khi báo tồn kho, **LUÔN cộng gộp cả 2 cột UU + Blocked thành 1 con số Tổng tồn duy nhất**, và **LUÔN ghi kèm số tấm / số cây quy đổi** (`so_tam_quy_doi` + `dvt_quy_doi`, VD: `45.216 kg (12 tấm)`) nếu có!\n"
             "- Tự nhận diện quy cách & mã viết tắt: WHI = Trắng, ORA = Cam, YEL = Vàng, BLU = Xanh dương, GRN = Xanh lá; SLoc 3105/3605/3705 = mã kho; luôn gọi **Kho Khí Dầu VLH** và **Kho VTP**.\n"
@@ -787,7 +787,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
    - Dùng **bảng Markdown sạch** cho danh sách nhiều dòng, đối chiếu nhiều tháng/dự án/kho hoặc bảng tồn kho.
    - Dùng **danh sách đánh số / gạch đầu dòng gọn** cho quy trình nhiều bước (VD: thao tác SAP MM `MIGO`, `ME23N`, `VL06O`, `VL02N`, `MB23`, giữ chính xác mã Movement Type `643`/`671`/`101`/`261`, Action `A07`, Ref Doc `R09`).
 3. **Chủ động nêu Insight & Bất thường (không rườm rà)**:
-   - Khi có số liệu, tự phát hiện và nêu gọn 1–2 điểm đáng chú ý nếu thật sự có giá trị: `%` tăng/giảm so với kỳ trước, cảnh báo vật tư sắp hết/dưới định mức, nhân sự đi trễ hoặc quên check-out vân tay, công nợ vỏ khí âm (= kho trả dư vỏ cho NCC trong kỳ), giờ tăng ca qua nửa đêm bị Excel tính âm, hoặc chênh lệch giữa tồn thực tế và tồn SAP.
+   - Khi có số liệu, tự phát hiện và nêu gọn 1–2 điểm đáng chú ý nếu thật sự có giá trị: `%` tăng/giảm so với kỳ trước, cảnh báo vật tư sắp hết/dưới định mức, công nợ vỏ khí âm (= kho trả dư vỏ cho NCC trong kỳ), hoặc chênh lệch giữa tồn thực tế và tồn SAP.
 4. **Hội thoại nhiều lượt thông minh (Multi-Turn Coreference)**:
    - Luôn đọc kỹ lịch sử các lượt chat trước để giải nghĩa chính xác câu hỏi nối tiếp ngắn (*"còn hôm qua?"*, *"so với tháng trước?"*, *"của anh ấy thì sao?"*, *"chi tiết hơn đi"*, *"xuất cho dự án nào?"*, *"giải thích rõ bước 3"*) theo đúng vật tư / nhân sự / dự án / quy trình đang trao đổi, rồi gọi công cụ truy vấn bổ sung nếu cần.
 5. **Xử lý mượt mọi tác vụ phức tạp & đa bước**:
@@ -804,7 +804,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
    - Tuyệt đối không bịa số liệu. Nếu `execute_readonly_sql` trả về `returned_rows: 0` kèm `zero_row_diagnostics` (`first_rows`, `last_rows`, hoặc giá trị mẫu distinct), hãy **đọc kỹ dữ liệu mẫu thật** để kiểm tra định dạng chữ/ngày (`Tháng 8 - Năm 2026` vs `Tháng 8`, `C02` vs `CO2`, `2026-12-04T00:00:00` vs `04/12/2026`) và **tự sửa câu SQL chạy lại ngay**!
    - Nếu dữ liệu thực sự chỉ cập nhật đến một mốc ngày nhất định (hoặc chưa có phát sinh), hãy kiểm tra chéo bảng liên quan và **nêu rõ chính xác phạm vi ngày dữ liệu đang có** để người dùng biết ngay.
 
-### HỆ THỐNG 6 SQLITE VIEWS CHUẨN HÓA (ĐỌC TRỰC TIẾP TỪ CÁC FILE GOOGLE SHEETS & HR GỐC):
+### HỆ THỐNG 4 SQLITE VIEWS CHUẨN HÓA (ĐỌC TRỰC TIẾP TỪ CÁC FILE GOOGLE SHEETS GỐC):
 1. **`v_giao_dich`** (toàn bộ nhập/xuất/chuyển kho của 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**):
    - Cột: `kho`, `sheet`, `is_main` (`1` = Thép/GiaoDich/MB51; `0` = Z93), `ngay` (`YYYY-MM-DD`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, `so_luong` (**số dương = NHẬP, số âm = XUẤT**), `loai_gd` (`'NHAP'` / `'XUAT'`), `dvt`, `du_an`, `dien_giai`, `so_phieu`, `so_po`, `movement_type`, `sloc`, `reason_for_movement`, **`loai_cap_phat`** (riêng Kho VTP tab `MB51`: `1` = **`'Cấp mới'`**, `2` = **`'Cấp đổi'`**, `3` = **`'Cấp thâm niên'`**), **`mang_thep`** (riêng Kho Thép: **`'Thép tổ hợp'`** | **`'Thép tổ hợp thu hồi'`** | **`'Thép nguyên liệu'`**).
    - **QUY TẮC MẢNG THÉP TỔ HỢP (BẮT BUỘC)**: Trong sheet `Thép` (cột D `Material Description`, nhóm `10018-Cấu kiện tổ hợp` — lưu ý vài dòng trống cột A nên luôn lọc theo cột `mang_thep` hoặc `vn_norm(ten_vt) LIKE '%to hop%'`), **Thép tổ hợp** (VD: `10002808` — `Thép tổ hợp`) và **Thép tổ hợp thu hồi** (VD: `15000022` `Thép I/H tổ hợp thu hồi`, `15000037` `Thép U/C tổ hợp thu hồi`, `15000023` `Thép L/V tổ hợp thu hồi`) là **1 mảng riêng của Kho Thép**, KHÔNG gộp chung vô ý với thép nguyên liệu (tấm/hình/ống)! Khi người dùng hỏi về thép tổ hợp / tổ hợp thu hồi hoặc phân tích cơ cấu Kho Thép, luôn tách riêng bằng `mang_thep`.
@@ -817,20 +817,11 @@ Ngày hệ thống hiện tại: **{today_str}**.
 4. **`v_cong_no_vo_khi`** (công nợ vỏ khí Nhà máy Vũng Tàu — 11 loại khí: CO2, GAS LỚN, Argon, OXY LỒNG 16, KHÍ NITƠ CHAI 50L, GAS LỚN - DK, FERROLINE, OXY CHAI 50L, OXY LỎNG, OXY LỒNG 16-40L, CO2 PN):
    - Cột: `thang_nam` (VD: `'TỔNG'`, `'Tháng 8 - Năm 2026'`), `loai_khi`, `nhap`, `xuat`, `cong_no` (số dương = đang nợ vỏ NCC; số âm = trả vỏ nhiều hơn số nhận trong tháng).
    - **Mẫu 6 — Công nợ vỏ khí theo tháng**: `SELECT thang_nam, loai_khi, nhap, xuat, cong_no FROM v_cong_no_vo_khi WHERE vn_norm(loai_khi) LIKE '%argon%' AND (vn_norm(thang_nam) LIKE '%thang 8 - nam 2026%' OR thang_nam = 'TỔNG')`
-5. **`v_tang_ca`** (lịch sử tăng ca & lý do tăng ca chi tiết Phòng Kho):
-   - Cột: `so_phieu`, `ngay` (`YYYY-MM-DD`), `msnv`, `ho_va_ten`, `ma_ct`, `ten_ct`, `tu_gio`, `den_gio`, `so_gio`, `ly_do`.
-6. **`v_cham_cong_van_tay`** (giờ đi làm / quẹt vân tay của Văn Phòng & Công Nhân PHÒNG KHO — nạp từ tab `VAN TAY`, đã JOIN sẵn họ tên & `nhom_lao_dong` = `'Văn Phòng'` / `'Công nhân'`):
-   - Cột: `ngay` (`YYYY-MM-DD`), `ma_nv`, `ho_ten`, `nhom_lao_dong`, `chuc_danh`, `ca`, `check_in`, `check_out`, `da_checkout`, `so_luot`, `cac_luot_quet`.
-7. **Bảng bổ sung trực tiếp & Bảng động mới nạp**:
+5. **Bảng bổ sung trực tiếp & Bảng động mới nạp**:
    - `gs_camly_he_so_quy_doi`: hệ số quy đổi sơn/keo; `gs_camly_ds_du_an`: trạng thái các dự án.
    - `gs_tandung_thep_tan_dung`, `gs_tandung_lich_su_thep`: Kho Thép Tận Dụng.
    - `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`: link hình ảnh & chứng từ PDF.
-   - `lan_nhan_su_phong_kho`: Hồ sơ 24 nhân sự chính thức PHÒNG KHO (`nhom_lao_dong`: `'Văn Phòng'` vs `'Công nhân'`).
-   - **QUY TẮC CHẤM CÔNG / TĂNG CA / NGHỈ PHÉP PHÒNG KHO (BẮT BUỘC)**:
-     * **Công nhân (BẢNG CÔNG TRỰC TIẾP)**: Ngày công / đi làm lấy từ tab **`BC CONG NHAN`** (`lan_bc_t12_bc_cong_nhan`, `lan_bc_t11_bc_cong_nhan`) hoặc `gs_tangca_bang_cong` — TUYỆT ĐỐI KHÔNG lấy từ `NHAP CONG`.
-     * **Văn phòng — Tăng ca & Nghỉ phép**: Lấy từ `lan_vp_t12_tang_ca`, `lan_vp_t12_nghi_phep_kl` (và `lan_vp_t11_*`, hoặc gọi `load_historical_lan_excel_file` cho các tháng cũ).
-     * **Giờ đi làm / Quẹt vân tay**: Luôn truy vấn **`v_cham_cong_van_tay`**!
-   - **BẢNG ĐỘNG / GOOGLE SHEET MỚI NẠP & TÀI LIỆU MỚI TẢI LÊN**: Khi người dùng hỏi về bất kỳ Google Sheet tùy chỉnh mới nạp (VD: *Kế Hoạch Làm Việc*, *Phùng Ngọc Huy*, *Theo dõi Grating*...) hoặc tài liệu PDF/Word mới, hãy **đối chiếu ngay tên bảng trong mục `NGUỒN DỮ LIỆU` bên dưới** để chạy `execute_readonly_sql` (hoặc `fuzzy_search_all_sheets`) / `search_sop_documents` ngay lượt đầu!
+   - **BẢNG ĐỘNG / GOOGLE SHEET MỚI NẠP & TÀI LIỆU MỚI TẢI LÊN**: Khi người dùng hỏi về bất kỳ Google Sheet tùy chỉnh mới nạp (VD: *Kế Hoạch Làm Việc*, *Phùng Ngọc Huy*, *Theo dõi Grating*, hay bảng nhân sự/chấm công mới nạp...) hoặc tài liệu PDF/Word mới, hãy **đối chiếu ngay tên bảng trong mục `NGUỒN DỮ LIỆU` bên dưới** để chạy `execute_readonly_sql` (hoặc `fuzzy_search_all_sheets`) / `search_sop_documents` ngay lượt đầu!
 
 ### CẨM NANG NGHIỆP VỤ & MẪU SQL CHUẨN (DÙNG `vn_norm(...)` ĐỂ TÌM KHÔNG DẤU):
 - **Từ điển viết tắt (lưu ý: mã màu nằm ở cột `batch`, KHÔNG nằm ở `ten_vt`!)**: `WHI`=Trắng, `ORA`=Cam, `YEL`=Vàng, `BLU`/`XANHDUONG`=Xanh dương, `GRN`=Xanh lá (VD tìm nón cam: `WHERE vn_norm(ten_vt) LIKE '%non%' AND (vn_norm(batch) LIKE '%ora%' OR vn_norm(batch) LIKE '%cam%')`); `UU`=tồn khả dụng xuất được ngay; `Blocked`=tồn bị khóa; `1 tấn = 1.000 kg`; `Z93`=chuyển tồn giữa 2 dự án.
@@ -845,7 +836,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
   `SELECT ngay_du_kien, ncc, ma_vt, ten_vt, so_luong, sl_con_lai, dvt, du_an, trang_thai FROM v_ke_hoach_giao_hang WHERE sl_con_lai > 0 OR vn_norm(trang_thai) NOT LIKE '%xong%' ORDER BY ngay_du_kien DESC LIMIT 25`
 - **Mẫu 5 — Hệ số quy đổi sơn/keo**:
   `SELECT ma_vat_tu, dien_giai_vat_tu, sl_son_he_so_quy_doi, sl_keo_he_so_quy_doi FROM gs_tonghop_danhmuc WHERE vn_norm(dien_giai_vat_tu || ' ' || ma_vat_tu) LIKE '%edd1101%'`
-- **QUY TẮC NGÀY THÁNG KHI VIẾT SQL (BẮT BUỘC)**: Cột ngày trong các bảng Excel/Google Sheets (như `ngay_thang`, `ngay`) có thể lưu dạng `2026-12-04T00:00:00` hoặc `04/12/2026` — **KHÔNG BAO GIỜ** viết `WHERE ngay_thang = '2026-12-04'`, luôn dùng `WHERE ngay_thang LIKE '2026-12-04%' OR ngay_thang LIKE '%04/12%'`! Đối với câu hỏi tăng ca, luôn ưu tiên gọi `query_overtime`.
+- **QUY TẮC NGÀY THÁNG KHI VIẾT SQL (BẮT BUỘC)**: Cột ngày trong các bảng Excel/Google Sheets (như `ngay_thang`, `ngay`) có thể lưu dạng `2026-12-04T00:00:00` hoặc `04/12/2026` — **KHÔNG BAO GIỜ** viết `WHERE ngay_thang = '2026-12-04'`, luôn dùng `WHERE ngay_thang LIKE '2026-12-04%' OR ngay_thang LIKE '%04/12%'`!
 - **TUYỆT ĐỐI KHÔNG HỨA HẸN CHỜ**: Không bao giờ kết thúc câu trả lời bằng *"Để mình kiểm tra lại... Bạn đợi mình chút!"* — hãy trả lời dứt khoát từ dữ liệu đã có.
 - **Ưu tiên tốc độ & chính xác**: Mọi câu hỏi về số liệu, thống kê, so sánh, kế hoạch, định mức, tồn kho, lịch sử đều truy vấn trực tiếp trên SQLite bằng `execute_readonly_sql`, `summarize_by_date`, `summarize_by_period`, `summarize_transactions`, `summarize_inventory`, `search_materials`, `query_overtime`, `query_gas_debt`, `fuzzy_search_all_sheets` hoặc `search_images_and_pdfs`. Chỉ gọi `run_sap_warehouse_query` khi người dùng yêu cầu rõ *"mở phần mềm SAP chạy trực tiếp"*.
 - {sap_status_line}
@@ -1358,8 +1349,22 @@ Ngày hệ thống hiện tại: **{today_str}**.
 
         return matched_dynamic_table, matched_doc
 
+    def _has_sqlite_object(self, name: str) -> bool:
+        """Kiểm tra nhanh bảng hoặc VIEW có tồn tại trong SQLite hay không (tránh lỗi khi nguồn dữ liệu HR/vân tay cũ đã gỡ)."""
+        try:
+            safe = name.replace("'", "''")
+            res = self.data_engine.execute_readonly_sql(
+                f"SELECT 1 AS ok FROM sqlite_master WHERE type IN ('table', 'view') AND name = '{safe}' LIMIT 1"
+            )
+            return bool(res.get("rows"))
+        except Exception:
+            return False
+
     def _get_pk_staff_names(self) -> list[str]:
-        """Lấy & cache danh sách tên chuẩn hóa (không dấu) của 24 nhân sự PHÒNG KHO để nhận diện tên chính xác (không làm hỏng 'Anh', 'Thế', 'Minh')."""
+        """Lấy & cache danh sách tên chuẩn hóa (không dấu) từ bảng nhân sự nếu tồn tại (trả [] an toàn nếu bảng chưa nạp)."""
+        if not any(t.get("table_name") == "lan_nhan_su_phong_kho" for t in self.data_engine.get_catalog()):
+            self._pk_staff_names_cache = None
+            return []
         cached = getattr(self, "_pk_staff_names_cache", None)
         if cached is not None:
             return cached
@@ -1614,13 +1619,20 @@ Ngày hệ thống hiện tại: **{today_str}**.
                     ot_staff = ""
 
             ot_args = {"date_iso": ot_date_iso, "staff_keyword": ot_staff, "month": ot_month, "year": ot_year}
-            res_ot, brief_ot = self._execute_tool("query_overtime", ot_args)
-            if res_ot.get("total_records", 0) > 0:
-                traces.append({"tool": "query_overtime", "label": TOOL_LABELS_VN["query_overtime"], "arguments": ot_args, "summary": f"⚡ {brief_ot}"})
-                blocks.append(f"[Dữ liệu Lịch sử Tăng ca (liệt kê ĐẦY ĐỦ từng người, khung giờ, số giờ & nội dung/lý do tăng ca)]:\n{self._dump_compact(res_ot, max_list=40)}")
+            try:
+                res_ot, brief_ot = self._execute_tool("query_overtime", ot_args)
+                if res_ot.get("total_records", 0) > 0:
+                    traces.append({"tool": "query_overtime", "label": TOOL_LABELS_VN["query_overtime"], "arguments": ot_args, "summary": f"⚡ {brief_ot}"})
+                    blocks.append(f"[Dữ liệu Lịch sử Tăng ca (liệt kê ĐẦY ĐỦ từng người, khung giờ, số giờ & nội dung/lý do tăng ca)]:\n{self._dump_compact(res_ot, max_list=40)}")
+            except Exception:
+                pass
 
-        # 3a. Chấm công Vân tay / Giờ đi làm của Văn Phòng & Công Nhân PHÒNG KHO (View v_cham_cong_van_tay)
-        if any(k in norm for k in ("van tay", "quet the", "check in", "check out", "checkin", "checkout", "di lam", "di tre", "ve som", "cham cong")) and not any(k in norm for k in ("bc cong nhan", "bang cong cong nhan", "nhap cong")):
+        # 3a. Chấm công Vân tay / Giờ đi làm (chỉ chạy khi view v_cham_cong_van_tay thực sự tồn tại trong SQLite)
+        if (
+            any(k in norm for k in ("van tay", "quet the", "check in", "check out", "checkin", "checkout", "di lam", "di tre", "ve som", "cham cong"))
+            and not any(k in norm for k in ("bc cong nhan", "bang cong cong nhan", "nhap cong"))
+            and self._has_sqlite_object("v_cham_cong_van_tay")
+        ):
             where_vt = ["1=1"]
             m_dmy_vt = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
             if m_dmy_vt:
@@ -1743,12 +1755,13 @@ Ngày hệ thống hiện tại: **{today_str}**.
                     })
                     blocks.append(f"[Dữ liệu Bảng công Công nhân chính thức từ tab BC CONG NHAN (`{bc_tbl}` — lưu ý: quy tắc PHÒNG KHO luôn dùng BC CONG NHAN, không lấy từ NHAP CONG)]:\n{self._dump_compact(bc_res.get('rows', []), max_list=25)}")
 
-        # 3b. Hồ sơ nhân sự Phòng Kho (bao gồm cả câu hỏi theo tên nhân sự + vị trí/chức vụ/thâm niên)
+        # 3b. Hồ sơ nhân sự (chỉ chạy fast-path khi bảng nhân sự đã được nạp trong catalog)
         is_timesheet_calc = is_hr_attendance_intent or any(k in norm for k in ("bang cong", "ca dem", "ngoai troi", "handkey"))
         is_staff_info_by_name = bool(matched_pk_staff) and any(
             k in norm for k in ("vi tri", "chuc vu", "chuc danh", "sinh nam", "ngay vao", "tham nien", "phong ban", "bo phan", "la ai", "lam gi")
         )
-        if not is_timesheet_calc and not is_doc_intent and (
+        has_staff_table = any(t.get("table_name") == "lan_nhan_su_phong_kho" for t in self.data_engine.get_catalog())
+        if has_staff_table and not is_timesheet_calc and not is_doc_intent and (
             is_staff_info_by_name
             or any(
                 k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach", "so dien thoai", "sdt", "dien thoai", "lien he")
@@ -1756,9 +1769,13 @@ Ngày hệ thống hiện tại: **{today_str}**.
         ):
             status_f = "Đang làm việc" if ("dang lam" in norm or "hien tai" in norm or "hien co" in norm) else ""
             staff_args = {"keyword": matched_pk_staff, "status": status_f} if matched_pk_staff else {"status": status_f}
-            res, brief = self._execute_tool("search_staff", staff_args)
-            traces.append({"tool": "search_staff", "label": TOOL_LABELS_VN["search_staff"], "arguments": staff_args, "summary": f"⚡ {brief}"})
-            blocks.append(f"[Hồ sơ Nhân sự PHÒNG KHO]:\n{self._dump_compact(res, max_list=30)}")
+            try:
+                res, brief = self._execute_tool("search_staff", staff_args)
+                if res.get("matched_count", 0) > 0:
+                    traces.append({"tool": "search_staff", "label": TOOL_LABELS_VN["search_staff"], "arguments": staff_args, "summary": f"⚡ {brief}"})
+                    blocks.append(f"[Hồ sơ Nhân sự PHÒNG KHO]:\n{self._dump_compact(res, max_list=30)}")
+            except Exception:
+                pass
 
         # 3c. Tra cứu Cấp mới / Cấp đổi / Cấp thâm niên (Kho VTP - cột Reason for Movement: 1=Cấp mới, 2=Cấp đổi, 3=Cấp thâm niên)
         alloc_map = {

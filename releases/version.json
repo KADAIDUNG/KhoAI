@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.1.6",
+  "version": "2.1.7",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.1.6: Sua loi PosixPath tren Linux Render (doc dung drive_cache cho Nhan su & SOP), bat SQLite WAL + tach parse Excel khoi _lock (dashboard phan hoi tuc thi khong bi treo), va nap nhanh AI_CloudCache ngay khi khoi dong Cloud."
+  "notes": "KhoAI v2.1.7: Go sach toan bo nguon data Nhan su / Tang ca / Cham cong cu de san sang nap file moi."
 }

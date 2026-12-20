@@ -16,7 +16,7 @@
       "TienDoNhap_DB"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 15:41:50",
+    "last_synced_at": "2026-12-17 17:32:06",
     "last_error": ""
   },
   {
@@ -39,7 +39,7 @@
       "TienDoNhap_DB"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 15:41:50",
+    "last_synced_at": "2026-12-17 17:32:06",
     "last_error": ""
   },
   {
@@ -54,23 +54,7 @@
       "Sheet5"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 15:41:50",
-    "last_error": ""
-  },
-  {
-    "sheet_id": "1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA",
-    "slug": "tangca",
-    "label": "Lịch sử Tăng ca & Chấm công Kho",
-    "url": "https://docs.google.com/spreadsheets/d/1_VlDTuHgBzQhaIWAQJp5OodqHwpPUpSIUtZu4K41hzA/edit?gid=514599121#gid=514599121",
-    "filename": "gs_tangca.xlsx",
-    "allowed_tabs": [
-      "NHAP LIỆU",
-      "Lịch sử",
-      "Bảng Công",
-      "Nhân Sự Kho"
-    ],
-    "enabled": true,
-    "last_synced_at": "2026-12-17 15:41:50",
+    "last_synced_at": "2026-12-17 17:32:06",
     "last_error": ""
   },
   {
@@ -86,7 +70,7 @@
       }
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 15:41:50",
+    "last_synced_at": "2026-12-17 17:32:06",
     "last_error": ""
   },
   {
@@ -100,7 +84,7 @@
       "LICH_SU_THEP"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 15:41:50",
+    "last_synced_at": "2026-12-17 17:32:06",
     "last_error": ""
   },
   {
@@ -114,7 +98,17 @@
       "PDF"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 15:41:50",
+    "last_synced_at": "2026-12-17 17:32:06",
+    "last_error": ""
+  },
+  {
+    "sheet_id": "1QwyxoGHvyrd0EIIrzGjVYsXRQUdQ2SqqvBvCA1xGuHU",
+    "slug": "theo_doi_grating",
+    "label": "Theo dõi Grating",
+    "url": "https://docs.google.com/spreadsheets/d/1QwyxoGHvyrd0EIIrzGjVYsXRQUdQ2SqqvBvCA1xGuHU/edit",
+    "filename": "gs_theo_doi_grating_1Qwyxo.xlsx",
+    "enabled": true,
+    "last_synced_at": "2026-12-17 17:32:06",
     "last_error": ""
   }
 ]
