@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 from dotenv import load_dotenv, set_key
 
-APP_VERSION = "2.1.4"
+APP_VERSION = "2.1.5"
 
 if getattr(sys, "frozen", False):
     BASE_DIR = Path(sys.executable).resolve().parent
@@ -69,14 +69,17 @@ def reload_env() -> None:
 def get_settings() -> dict:
     reload_env()
     api_key = os.getenv("GEMINI_API_KEY", "").strip() or DEFAULT_GEMINI_API_KEY
-    model = os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip()
+    default_model = "gemini-3.5-flash-lite" if sys.platform != "win32" else "gemini-4-hydrogen"
+    model = os.getenv("GEMINI_MODEL", "").strip() or default_model
     if model not in VALID_MODEL_IDS:
-        model = "gemini-4-hydrogen"
+        model = default_model
     google_sheet_url = os.getenv("GOOGLE_SHEET_URL", "").strip()
     try:
-        auto_sync_minutes = int(os.getenv("AUTO_SYNC_MINUTES", "5"))
+        auto_sync_minutes = int(os.getenv("AUTO_SYNC_MINUTES", "15" if sys.platform != "win32" else "5"))
     except ValueError:
-        auto_sync_minutes = 5
+        auto_sync_minutes = 15 if sys.platform != "win32" else 5
+    if sys.platform != "win32" and 0 < auto_sync_minutes < 15:
+        auto_sync_minutes = 15
 
     masked_key = ""
     if api_key:

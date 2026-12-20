@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.1.4",
+  "version": "2.1.5",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.1.4: Cau noi tu dong LAN -> Cloud (AI_CloudCache) dong bo day du du lieu Nhan su/Cham cong van tay (lan_* + v_cham_cong_van_tay) va toan bo tai lieu SOP/ISO len KhoAI Mobile/Render."
+  "notes": "KhoAI v2.1.5 Cloud Turbo: Xoa bo 100% loi cho 60 giay khi cham han muc 429 (attempts=1 + Circuit Breaker), mac dinh Gemini 3.5 Flash-Lite sieu toc tren Cloud/Mobile (~2-3 giay), toi uu 0.1 vCPU tren Render va dong bo AI_CloudCache Nhan su + SOP."
 }

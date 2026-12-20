@@ -81,22 +81,23 @@ async def _periodic_google_sheet_sync() -> None:
     while True:
         await asyncio.sleep(4)
         ticks += 1
-        # Tự động nạp ngay trong 4 giây khi có file Excel/CSV mới xuất từ SAP lưu vào thư mục data/excel
-        try:
-            cur_sig = _compute_excel_sig()
-            if cur_sig != last_excel_signature:
-                last_excel_signature = cur_sig
-                data_engine.reload_all_files()
-        except Exception:
-            pass
-
-        # Kiểm tra thay đổi trên thư mục mạng LAN (172.18.100.60) mỗi ~60 giây (Zero-Lock, chỉ đọc lại khi mtime/size đổi)
-        if ticks % 15 == 0:
+        # Tự động nạp ngay trong 4 giây khi có file Excel/CSV mới xuất từ SAP lưu vào thư mục data/excel (chỉ trên máy Windows cục bộ để tiết kiệm CPU trên Cloud 0.1 vCPU)
+        if sys.platform == "win32":
             try:
-                await asyncio.to_thread(data_engine.sync_lan_folders, False)
-                await asyncio.to_thread(sop_engine.reload_if_changed)
+                cur_sig = _compute_excel_sig()
+                if cur_sig != last_excel_signature:
+                    last_excel_signature = cur_sig
+                    data_engine.reload_all_files()
             except Exception:
                 pass
+
+            # Kiểm tra thay đổi trên thư mục mạng LAN (172.18.100.60) mỗi ~60 giây (Zero-Lock, chỉ đọc lại khi mtime/size đổi)
+            if ticks % 15 == 0:
+                try:
+                    await asyncio.to_thread(data_engine.sync_lan_folders, False)
+                    await asyncio.to_thread(sop_engine.reload_if_changed)
+                except Exception:
+                    pass
 
         # Cầu nối tự động LAN <-> Cloud (AI_CloudCache) mỗi ~5 phút (75 * 4s = 300s)
         if ticks % 75 == 0:
@@ -177,7 +178,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.1.4",
+    version="2.1.5",
     lifespan=lifespan,
 )
 
@@ -821,45 +822,57 @@ _GITHUB_TARBALL_URL = "https://codeload.github.com/KADAIDUNG/KhoAI/tar.gz/refs/h
 
 
 def _apply_cloud_hot_update_sync() -> dict[str, Any]:
-    """Tải trực tiếp bản mới nhất từ GitHub (app/ & static/) cho bản Cloud/Render Linux Docker và khởi động lại uvicorn trong ~1.5s."""
+    """Kích hoạt cập nhật không gián đoạn trên Render qua Deploy Hook (0 MB RAM, không treo container 512MB) hoặc tải luồng ra đĩa tạm nếu không có Deploy Hook."""
     hook_url = os.environ.get("RENDER_DEPLOY_HOOK_URL", "").strip()
     if hook_url:
-        def _fire_hook() -> None:
-            try:
-                httpx.post(hook_url, timeout=8.0)
-            except Exception:
-                pass
-        threading.Thread(target=_fire_hook, daemon=True).start()
+        resp_hook = httpx.post(hook_url, timeout=12.0, follow_redirects=True)
+        if resp_hook.status_code < 400:
+            return {
+                "ok": True,
+                "is_cloud": True,
+                "restarting": True,
+                "reload_after_ms": 55000,
+                "message": "Đã kích hoạt Render tự động cập nhật bản mới nhất từ GitHub (không gián đoạn)! Trang sẽ tự làm mới sau ~55 giây...",
+            }
 
-    resp = httpx.get(_GITHUB_TARBALL_URL, timeout=30.0, follow_redirects=True)
-    if resp.status_code != 200 or not resp.content:
-        raise RuntimeError(f"Không tải được mã nguồn mới từ GitHub (HTTP {resp.status_code}).")
+    tmp_tar = Path(tempfile.gettempdir()) / "khoai_cloud_update.tar.gz"
+    with httpx.stream("GET", _GITHUB_TARBALL_URL, timeout=45.0, follow_redirects=True) as resp:
+        if resp.status_code != 200:
+            raise RuntimeError(f"Không tải được mã nguồn mới từ GitHub (HTTP {resp.status_code}).")
+        with tmp_tar.open("wb") as out_f:
+            for chunk in resp.iter_bytes(chunk_size=1024 * 128):
+                out_f.write(chunk)
 
     base_resolved = BASE_DIR.resolve()
     allowed_prefixes = ("app/", "static/")
     allowed_exact = {"data/google_sheets.json"}
     updated_files = 0
 
-    with tarfile.open(fileobj=io.BytesIO(resp.content), mode="r:gz") as tf:
-        for member in tf.getmembers():
-            if not member.isfile():
-                continue
-            parts = member.name.split("/", 1)
-            if len(parts) < 2:
-                continue
-            rel_path = parts[1].lstrip("/")
-            if not (rel_path.startswith(allowed_prefixes) or rel_path in allowed_exact):
-                continue
-            # Chống path-traversal / zip-slip tuyệt đối
-            target_path = (base_resolved / rel_path).resolve()
-            if base_resolved not in target_path.parents:
-                continue
-            src_f = tf.extractfile(member)
-            if src_f is None:
-                continue
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            target_path.write_bytes(src_f.read())
-            updated_files += 1
+    try:
+        with tarfile.open(tmp_tar, mode="r:gz") as tf:
+            for member in tf.getmembers():
+                if not member.isfile():
+                    continue
+                parts = member.name.split("/", 1)
+                if len(parts) < 2:
+                    continue
+                rel_path = parts[1].lstrip("/")
+                if not (rel_path.startswith(allowed_prefixes) or rel_path in allowed_exact):
+                    continue
+                target_path = (base_resolved / rel_path).resolve()
+                if base_resolved not in target_path.parents:
+                    continue
+                src_f = tf.extractfile(member)
+                if src_f is None:
+                    continue
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                target_path.write_bytes(src_f.read())
+                updated_files += 1
+    finally:
+        try:
+            tmp_tar.unlink(missing_ok=True)
+        except Exception:
+            pass
 
     if updated_files == 0:
         raise RuntimeError("Không tìm thấy tệp cập nhật hợp lệ trong gói tải về từ GitHub.")

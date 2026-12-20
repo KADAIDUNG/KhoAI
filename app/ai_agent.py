@@ -485,8 +485,8 @@ class WarehouseAIAgent:
             self._cached_client = genai.Client(
                 api_key=api_key,
                 http_options=HttpOptions(
-                    timeout=22000,
-                    retry_options=HttpRetryOptions(attempts=2),
+                    timeout=16000,
+                    retry_options=HttpRetryOptions(attempts=1),
                 ),
             )
             self._cached_api_key = api_key
