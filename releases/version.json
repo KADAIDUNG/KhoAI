@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.2.0",
+  "version": "2.2.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.2.0: He thong Nhan su (24 NS, an tuyet doi CCCD/BHXH), Cham cong van tay da thang (4 moc truc tiep / 2 moc van phong), Doi chieu Tang ca song song 2 cot (DK vs Thuc te, nguong 1 tieng), Ke hoach cong viec tuan loc dung theo tab ca nhan."
+  "notes": "KhoAI v2.2.1: Sua loi dinh tuyen nham sang SOP/PDF khi hoi cham cong theo ngay (ke ca go tat/sai chinh ta nhu 'di la'), tra ve day du danh sach di lam + vang mat/nghi che do trong ngay."
 }
