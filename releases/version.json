@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.1.5",
+  "version": "2.1.6",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.1.5 Cloud Turbo: Xoa bo 100% loi cho 60 giay khi cham han muc 429 (attempts=1 + Circuit Breaker), mac dinh Gemini 3.5 Flash-Lite sieu toc tren Cloud/Mobile (~2-3 giay), toi uu 0.1 vCPU tren Render va dong bo AI_CloudCache Nhan su + SOP."
+  "notes": "KhoAI v2.1.6: Sua loi PosixPath tren Linux Render (doc dung drive_cache cho Nhan su & SOP), bat SQLite WAL + tach parse Excel khoi _lock (dashboard phan hoi tuc thi khong bi treo), va nap nhanh AI_CloudCache ngay khi khoi dong Cloud."
 }

@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import math
 import re
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Any
@@ -38,18 +39,20 @@ class SopKnowledgeEngine:
         for p in sorted(self.sop_dir.iterdir(), key=lambda x: x.name.lower()):
             if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:
                 candidates.append(p)
-        # 2. Thư mục dùng chung LAN: 04-KHO\KhoAI\DATA_BO_SUNG (hoặc bản gương Google Drive data/drive_cache/DATA_BO_SUNG khi chạy Cloud)
+        # 2. Thư mục dùng chung LAN: 04-KHO\KhoAI\DATA_BO_SUNG (hoặc bản gương Google Drive data/drive_cache/DATA_BO_SUNG khi chạy Cloud/Linux)
         try:
-            extra_dir = SHARED_EXTRA_DOCS_DIR if SHARED_EXTRA_DOCS_DIR.exists() else (DATA_DIR / "drive_cache" / "DATA_BO_SUNG")
+            use_lan_extra = (sys.platform == "win32") and SHARED_EXTRA_DOCS_DIR.exists()
+            extra_dir = SHARED_EXTRA_DOCS_DIR if use_lan_extra else (DATA_DIR / "drive_cache" / "DATA_BO_SUNG")
             if extra_dir.exists():
                 for p in sorted(extra_dir.rglob("*"), key=lambda x: x.name.lower()):
                     if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:
                         candidates.append(p)
         except Exception:
             pass
-        # 3. Thư mục mạng LAN: 04-KHO\HỒ SƠ ISO (hoặc bản gương Google Drive data/drive_cache/HỒ SƠ ISO khi chạy Cloud)
+        # 3. Thư mục mạng LAN: 04-KHO\HỒ SƠ ISO (hoặc bản gương Google Drive data/drive_cache/HỒ SƠ ISO khi chạy Cloud/Linux)
         try:
-            iso_dir = SHARED_ISO_DIR if SHARED_ISO_DIR.exists() else (DATA_DIR / "drive_cache" / "HỒ SƠ ISO")
+            use_lan_iso = (sys.platform == "win32") and SHARED_ISO_DIR.exists()
+            iso_dir = SHARED_ISO_DIR if use_lan_iso else (DATA_DIR / "drive_cache" / "HỒ SƠ ISO")
             if iso_dir.exists():
                 for p in sorted(iso_dir.rglob("*"), key=lambda x: x.name.lower()):
                     if p.is_file() and not p.name.startswith("~$") and p.suffix.lower() in SUPPORTED_DOC_EXTS:

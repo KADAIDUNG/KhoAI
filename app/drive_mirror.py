@@ -278,7 +278,7 @@ class DriveMirrorEngine:
             pass
 
     def pull_from_drive_to_cache(self) -> dict[str, Any]:
-        """Chế độ Cloud / Mobile Server: kéo bản sao từ Google Drive KhoAI về data/drive_cache khi máy không nối ổ LAN working."""
+        """Chế độ Cloud / Mobile Server: chỉ kéo 3 thư mục thiết yếu (DATA_BO_SUNG, HỒ SƠ ISO, HỒ SƠ NHÂN SỰ PHÒNG KHO) về data/drive_cache để nhẹ RAM/CPU trên Render."""
         with self._lock:
             self._ensure_rclone_config_from_env()
             cfg = self.get_config()
@@ -289,19 +289,43 @@ class DriveMirrorEngine:
             remote = str(cfg.get("rclone_remote") or "gdrive").strip()
             folder_id = str(cfg.get("drive_folder_id") or DEFAULT_DRIVE_FOLDER_ID).strip()
             DRIVE_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            cmd = [
-                rclone_exe,
-                "sync",
-                f"{remote}:",
-                str(DRIVE_CACHE_DIR),
-                f"--drive-root-folder-id={folder_id}",
-                "--exclude",
-                "~$*",
-                "--exclude",
-                "*.tmp",
+
+            # Chỉ đồng bộ 3 thư mục thiết yếu cho Cloud/Mobile (không tải 73 MB kho lưu trữ chứng từ/báo cáo cũ lên Render 0.1 vCPU)
+            cloud_targets = [
+                ("DATA_BO_SUNG", True),
+                ("HỒ SƠ ISO", False),
+                ("HỒ SƠ NHÂN SỰ PHÒNG KHO", True),
             ]
-            try:
-                proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
-                return {"ok": proc.returncode == 0, "synced_at": now_str, "cache_dir": str(DRIVE_CACHE_DIR), "returncode": proc.returncode}
-            except Exception as exc:
-                return {"ok": False, "synced_at": now_str, "reason": str(exc)}
+            folder_results: list[dict[str, Any]] = []
+            any_ok = False
+            for fname, use_max_age in cloud_targets:
+                dst_dir = DRIVE_CACHE_DIR / fname
+                dst_dir.mkdir(parents=True, exist_ok=True)
+                cmd = [
+                    rclone_exe,
+                    "sync",
+                    f"{remote}:{fname}",
+                    str(dst_dir),
+                    f"--drive-root-folder-id={folder_id}",
+                    "--exclude",
+                    "~$*",
+                    "--exclude",
+                    "*.tmp",
+                ]
+                if use_max_age:
+                    cmd.extend(["--max-age", "75d"])
+                try:
+                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                    ok = proc.returncode == 0
+                    if ok:
+                        any_ok = True
+                    folder_results.append({"name": fname, "ok": ok, "returncode": proc.returncode})
+                except Exception as exc:
+                    folder_results.append({"name": fname, "ok": False, "reason": str(exc)})
+
+            return {
+                "ok": any_ok,
+                "synced_at": now_str,
+                "cache_dir": str(DRIVE_CACHE_DIR),
+                "folders": folder_results,
+            }

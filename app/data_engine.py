@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
 import sqlite3
 import subprocess
@@ -425,6 +426,12 @@ def _build_merged_headers_and_clean_rows(
     return headers, rows[data_start:]
 
 
+def _extract_cross_platform_basename(raw_path: str) -> str:
+    """Trích tên thư mục cuối cùng an toàn trên cả Windows lẫn Linux (PosixPath không coi '\\' là dấu phân cách)."""
+    parts = [p for p in re.split(r"[\\/]+", str(raw_path or "").strip()) if p]
+    return parts[-1] if parts else ""
+
+
 def resolve_lan_folder_path(raw_path: str) -> str:
     """Tự động chuẩn hóa đường dẫn mạng LAN (kể cả khi người dùng gõ thiếu tên Share gốc như 172.18.100.60\\04-KHO\\...)."""
     s = raw_path.strip().strip('"').replace("/", "\\")
@@ -574,7 +581,12 @@ class WarehouseDataEngine:
                 continue
             root = Path(f_cfg["path"])
             if not root.exists():
-                continue
+                folder_basename = _extract_cross_platform_basename(f_cfg["path"])
+                drive_fallback = DATA_DIR / "drive_cache" / folder_basename if folder_basename else None
+                if drive_fallback and drive_fallback.exists():
+                    root = drive_fallback
+                else:
+                    continue
             for fp in sorted(list(root.rglob("*.xlsx")) + list(root.rglob("*.csv")), key=lambda p: p.name.lower()):
                 if fp.name.startswith("~$"):
                     continue
@@ -591,11 +603,17 @@ class WarehouseDataEngine:
 
     def _connect(self, readonly: bool = False) -> sqlite3.Connection:
         ensure_directories()
-        conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         conn.create_function("vn_norm", 1, lambda x: strip_accents(str(x or "")))
+        conn.execute("PRAGMA busy_timeout = 5000;")
         if readonly:
             conn.execute("PRAGMA query_only = ON;")
+        else:
+            try:
+                conn.execute("PRAGMA journal_mode = WAL;")
+            except Exception:
+                pass
         return conn
 
     def reload_all_files(self) -> dict[str, Any]:
@@ -821,56 +839,73 @@ class WarehouseDataEngine:
         return f"lan_{prefix}{th}"
 
     def sync_lan_folders(self, force: bool = False) -> dict[str, Any]:
-        """Đồng bộ thông minh (Zero-Lock, chỉ nạp lại khi file thay đổi) từ các thư mục mạng LAN đã cấu hình."""
-        with self._lock:
-            folders_cfg = self.get_lan_folders_config()
-            target_entries: list[tuple[Path, str]] = []
-            for f_cfg in folders_cfg:
-                if not f_cfg.get("enabled", True):
-                    continue
-                p = Path(f_cfg["path"])
-                if not p.exists():
-                    # Chế độ Cloud / Mobile Server: tự động đọc từ bản gương Google Drive (data/drive_cache/<tên thư mục>)
-                    drive_fallback = DATA_DIR / "drive_cache" / p.name
-                    if drive_fallback.exists():
-                        p = drive_fallback
-                f_mode = str(f_cfg.get("filter_mode") or ("phong_kho_only" if "nhan su" in strip_accents(f_cfg["path"]) else "all"))
-                if p.exists():
-                    for fp in self._select_lan_files(p, recent_only=bool(f_cfg.get("recent_only", True))):
-                        target_entries.append((fp, f_mode))
+        """Đồng bộ thông minh (Zero-Lock, đọc Excel ngoài _lock để không chặn dashboard/readers trên Cloud 0.1 vCPU)."""
+        folders_cfg = self.get_lan_folders_config()
+        target_entries: list[tuple[Path, str]] = []
+        for f_cfg in folders_cfg:
+            if not f_cfg.get("enabled", True):
+                continue
+            raw_path = str(f_cfg["path"])
+            p = Path(raw_path)
+            if os.name != "nt" or not p.exists():
+                # Chế độ Cloud / Linux / Mobile Server: tự động đọc từ bản gương Google Drive (data/drive_cache/<tên thư mục>)
+                folder_basename = _extract_cross_platform_basename(raw_path)
+                drive_fallback = DATA_DIR / "drive_cache" / folder_basename if folder_basename else None
+                if drive_fallback and drive_fallback.exists():
+                    p = drive_fallback
+            f_mode = str(f_cfg.get("filter_mode") or ("phong_kho_only" if "nhan su" in strip_accents(raw_path) else "all"))
+            if p.exists():
+                for fp in self._select_lan_files(p, recent_only=bool(f_cfg.get("recent_only", True))):
+                    target_entries.append((fp, f_mode))
 
-            # Nếu đang tạm ngắt kết nối mạng LAN (không đọc được ổ mạng nào) thì giữ nguyên dữ liệu LAN đã lưu trong SQLite
-            if folders_cfg and not target_entries:
-                return {"changed": False, "synced_files": 0, "offline_cached": True}
+        # Nếu đang tạm ngắt kết nối mạng LAN hoặc chưa có file nào -> giữ nguyên dữ liệu LAN đã lưu trong SQLite (không xóa!)
+        if not target_entries:
+            return {"changed": False, "synced_files": 0, "offline_cached": True}
 
-            current_manifest: dict[str, tuple[float, int]] = {}
-            for fp, _fmode in target_entries:
+        current_manifest: dict[str, tuple[float, int]] = {}
+        for fp, _fmode in target_entries:
+            try:
+                st = fp.stat()
+                current_manifest[str(fp)] = (round(st.st_mtime, 1), st.st_size)
+            except OSError:
+                continue
+
+        if not force:
+            if not self._lan_manifest and self.db_path.exists():
+                conn_chk = self._connect(readonly=True)
                 try:
-                    st = fp.stat()
-                    current_manifest[str(fp)] = (round(st.st_mtime, 1), st.st_size)
-                except OSError:
-                    continue
+                    has_st = conn_chk.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_lan_sync_state'"
+                    ).fetchone()
+                    if has_st:
+                        self._lan_manifest = {
+                            r["file_path"]: (float(r["mtime"]), int(r["fsize"]))
+                            for r in conn_chk.execute("SELECT file_path, mtime, fsize FROM _lan_sync_state").fetchall()
+                        }
+                except Exception:
+                    pass
+                finally:
+                    conn_chk.close()
 
-            if not force:
-                if not self._lan_manifest and self.db_path.exists():
-                    conn_chk = self._connect(readonly=True)
-                    try:
-                        has_st = conn_chk.execute(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_lan_sync_state'"
-                        ).fetchone()
-                        if has_st:
-                            self._lan_manifest = {
-                                r["file_path"]: (float(r["mtime"]), int(r["fsize"]))
-                                for r in conn_chk.execute("SELECT file_path, mtime, fsize FROM _lan_sync_state").fetchall()
-                            }
-                    except Exception:
-                        pass
-                    finally:
-                        conn_chk.close()
+            if self._lan_manifest and current_manifest == self._lan_manifest:
+                return {"changed": False, "synced_files": len(current_manifest)}
 
-                if self._lan_manifest and current_manifest == self._lan_manifest:
-                    return {"changed": False, "synced_files": len(current_manifest)}
+        # Đọc trước toàn bộ file Excel/CSV LAN vào bộ nhớ NGOÀI self._lock để không bao giờ khóa API đọc (dashboard/chat)
+        preloaded_files: list[tuple[Path, str, list[tuple[str, list[tuple[Any, ...]]]]]] = []
+        for fp, f_mode in target_entries:
+            try:
+                if fp.suffix.lower() == ".xlsx":
+                    s_list = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "NHAP CONG"})
+                else:
+                    s_list = self._read_csv(fp)
+                preloaded_files.append((fp, f_mode, s_list))
+            except Exception:
+                continue
 
+        if not preloaded_files:
+            return {"changed": False, "synced_files": 0, "offline_cached": True}
+
+        with self._lock:
             conn = self._connect(readonly=False)
             try:
                 cur = conn.cursor()
@@ -931,18 +966,6 @@ class WarehouseDataEngine:
                         if len(s_norm) >= 5 and s_norm in pk_names:
                             return True
                     return False
-
-                # Đọc trước các file Excel LAN vào bộ nhớ và ưu tiên xử lý bảng gốc DU LIEU NHAN SU trước để lấy chuẩn danh sách mã NV PHÒNG KHO
-                preloaded_files: list[tuple[Path, str, list[tuple[str, list[tuple[Any, ...]]]]]] = []
-                for fp, f_mode in target_entries:
-                    try:
-                        if fp.suffix.lower() == ".xlsx":
-                            s_list = self._read_xlsx(fp, skip_sheets={"SHEET1", "SHEET2", "NHAP CONG"})
-                        else:
-                            s_list = self._read_csv(fp)
-                        preloaded_files.append((fp, f_mode, s_list))
-                    except Exception:
-                        continue
 
                 # Bước 1: Trích lọc duy nhất các nhân viên có dữ liệu là 'PHÒNG KHO' từ DU LIEU NHAN SU mới nhất
                 for fp, f_mode, s_list in preloaded_files:
@@ -1165,43 +1188,52 @@ class WarehouseDataEngine:
         return items
 
     def ingest_google_sheets_cache(self, force: bool = False) -> dict[str, Any]:
-        """Nạp các file .xlsx đã đồng bộ trong data/gsheets vào SQLite dưới tiền tố gs_<slug>_<tab> (chỉ nạp lại khi file đổi)."""
+        """Nạp các file .xlsx đã đồng bộ trong data/gsheets vào SQLite dưới tiền tố gs_<slug>_<tab> (đọc Excel ngoài _lock)."""
+        ensure_directories()
+        cfg_list = [item for item in self.get_google_sheets_config() if item.get("enabled", True)]
+        current_manifest: dict[str, tuple[float, int]] = {}
+        valid_entries: list[tuple[dict[str, Any], Path]] = []
+
+        for item in cfg_list:
+            fp = GSHEETS_DIR / item["filename"]
+            if fp.exists():
+                try:
+                    st = fp.stat()
+                    current_manifest[str(fp)] = (round(st.st_mtime, 1), st.st_size)
+                    valid_entries.append((item, fp))
+                except OSError:
+                    continue
+
+        if not force and self.db_path.exists():
+            if not self._gsheets_manifest:
+                conn_chk = self._connect(readonly=True)
+                try:
+                    has_st = conn_chk.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_gsheets_sync_state'"
+                    ).fetchone()
+                    if has_st:
+                        self._gsheets_manifest = {
+                            r["file_path"]: (float(r["mtime"]), int(r["fsize"]))
+                            for r in conn_chk.execute("SELECT file_path, mtime, fsize FROM _gsheets_sync_state").fetchall()
+                        }
+                except Exception:
+                    pass
+                finally:
+                    conn_chk.close()
+
+            if self._gsheets_manifest and current_manifest == self._gsheets_manifest:
+                return {"changed": False, "sheets_files": len(valid_entries)}
+
+        # Đọc toàn bộ file Google Sheets .xlsx NGOÀI self._lock để /api/dashboard & chat không bị treo khi Render 0.1 vCPU đang parse
+        preloaded_gsheets: list[tuple[dict[str, Any], Path, list[tuple[str, list[tuple[Any, ...]]]]]] = []
+        for item, fp in valid_entries:
+            try:
+                sheets_data = self._read_xlsx(fp, skip_hidden=True)
+                preloaded_gsheets.append((item, fp, sheets_data))
+            except Exception:
+                continue
+
         with self._lock:
-            ensure_directories()
-            cfg_list = [item for item in self.get_google_sheets_config() if item.get("enabled", True)]
-            current_manifest: dict[str, tuple[float, int]] = {}
-            valid_entries: list[tuple[dict[str, Any], Path]] = []
-
-            for item in cfg_list:
-                fp = GSHEETS_DIR / item["filename"]
-                if fp.exists():
-                    try:
-                        st = fp.stat()
-                        current_manifest[str(fp)] = (round(st.st_mtime, 1), st.st_size)
-                        valid_entries.append((item, fp))
-                    except OSError:
-                        continue
-
-            if not force and self.db_path.exists():
-                if not self._gsheets_manifest:
-                    conn_chk = self._connect(readonly=True)
-                    try:
-                        has_st = conn_chk.execute(
-                            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='_gsheets_sync_state'"
-                        ).fetchone()
-                        if has_st:
-                            self._gsheets_manifest = {
-                                r["file_path"]: (float(r["mtime"]), int(r["fsize"]))
-                                for r in conn_chk.execute("SELECT file_path, mtime, fsize FROM _gsheets_sync_state").fetchall()
-                            }
-                    except Exception:
-                        pass
-                    finally:
-                        conn_chk.close()
-
-                if self._gsheets_manifest and current_manifest == self._gsheets_manifest:
-                    return {"changed": False, "sheets_files": len(valid_entries)}
-
             conn = self._connect(readonly=False)
             try:
                 cur = conn.cursor()
@@ -1233,15 +1265,11 @@ class WarehouseDataEngine:
                 now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 loaded_tables: list[dict[str, Any]] = []
 
-                for item, fp in valid_entries:
+                for item, fp, sheets_data in preloaded_gsheets:
                     slug = sanitize_identifier(item.get("slug") or item["sheet_id"][:8], fallback="sheet")
                     label = item.get("label") or fp.stem
                     allowed_raw = item.get("allowed_tabs") or []
                     allowed_norm = {strip_accents(t).strip() for t in allowed_raw if str(t).strip()}
-                    try:
-                        sheets_data = self._read_xlsx(fp, skip_hidden=True)
-                    except Exception:
-                        continue
 
                     for sname, rows in sheets_data:
                         if allowed_norm and strip_accents(sname).strip() not in allowed_norm:

@@ -64,6 +64,26 @@ ai_agent.skill_registry = skill_registry
 _bg_sync_task: asyncio.Task | None = None
 
 
+def _has_office_lan() -> bool:
+    if sys.platform != "win32":
+        return False
+    return Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt\04-KHO").exists()
+
+
+def _has_lan_hr_table() -> bool:
+    try:
+        conn = data_engine._connect(readonly=True)
+        try:
+            row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='lan_nhan_su_phong_kho'"
+            ).fetchone()
+            return row is not None
+        finally:
+            conn.close()
+    except Exception:
+        return False
+
+
 async def _periodic_google_sheet_sync() -> None:
     """Tự động theo dõi thư mục data/excel (khi người dùng xuất file mới từ SAP) và đồng bộ Google Sheets định kỳ."""
     last_excel_signature: tuple[tuple[str, float, int], ...] | None = None
@@ -102,25 +122,24 @@ async def _periodic_google_sheet_sync() -> None:
         # Cầu nối tự động LAN <-> Cloud (AI_CloudCache) mỗi ~5 phút (75 * 4s = 300s)
         if ticks % 75 == 0:
             try:
-                has_lan = Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt\04-KHO").exists()
-                if has_lan:
+                if _has_office_lan():
                     await asyncio.to_thread(push_lan_snapshot_to_cloud, data_engine, sop_engine, False)
                 else:
-                    await asyncio.to_thread(pull_lan_snapshot_from_cloud, data_engine, sop_engine, False)
+                    need_force = not _has_lan_hr_table()
+                    await asyncio.to_thread(pull_lan_snapshot_from_cloud, data_engine, sop_engine, need_force)
             except Exception:
                 pass
 
         # Tự động đồng bộ gương 1 chiều ổ working <-> Google Drive KhoAI mỗi ~10 phút
         if ticks % 150 == 0:
             try:
-                has_lan = Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt").exists()
-                if has_lan:
+                if _has_office_lan():
                     await asyncio.to_thread(drive_mirror.sync_now)
                 else:
                     pulled = await asyncio.to_thread(drive_mirror.pull_from_drive_to_cache)
                     if pulled.get("ok"):
-                        await asyncio.to_thread(data_engine.sync_lan_folders, False)
                         await asyncio.to_thread(sop_engine.reload_if_changed)
+                        await asyncio.to_thread(data_engine.sync_lan_folders, False)
             except Exception:
                 pass
 
@@ -148,16 +167,17 @@ async def lifespan(app: FastAPI):
     skill_registry.ensure_builtin_skills()
     # Xuất địa chỉ LAN Server & bộ mở nhanh ra 04-KHO\KhoAI + đồng bộ LAN / Google Drive Cloud & Google Sheets bất đồng bộ
     async def _startup_drive_or_lan_sync() -> None:
-        has_lan = Path(r"Z:\04-KHO").exists() or Path(r"\\172.18.100.60\working ddcvt\04-KHO").exists()
-        if has_lan:
+        if _has_office_lan():
             await asyncio.to_thread(data_engine.sync_lan_folders, False)
             await asyncio.to_thread(sop_engine.reload_if_changed)
             await asyncio.to_thread(push_lan_snapshot_to_cloud, data_engine, sop_engine, False)
         else:
-            await asyncio.to_thread(drive_mirror.pull_from_drive_to_cache)
-            await asyncio.to_thread(data_engine.sync_lan_folders, False)
-            await asyncio.to_thread(sop_engine.reload_if_changed)
+            # 1. Nạp ngay bản sao lưu nén từ AI_CloudCache (~0.3s -> có ngay Nhân sự + v_cham_cong_van_tay + 14 SOP/ISO)
             await asyncio.to_thread(pull_lan_snapshot_from_cloud, data_engine, sop_engine, False)
+            # 2. Sau đó mới đồng bộ nền Google Drive Cache (chỉ 3 thư mục thiết yếu)
+            await asyncio.to_thread(drive_mirror.pull_from_drive_to_cache)
+            await asyncio.to_thread(sop_engine.reload_if_changed)
+            await asyncio.to_thread(data_engine.sync_lan_folders, False)
 
     asyncio.create_task(asyncio.to_thread(publish_lan_server_info, 8000))
     asyncio.create_task(asyncio.to_thread(ai_agent.warm_up))
@@ -178,7 +198,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.1.5",
+    version="2.1.6",
     lifespan=lifespan,
 )
 
