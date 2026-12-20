@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.2.1",
+  "version": "2.2.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.2.1: Sua loi dinh tuyen nham sang SOP/PDF khi hoi cham cong theo ngay (ke ca go tat/sai chinh ta nhu 'di la'), tra ve day du danh sach di lam + vang mat/nghi che do trong ngay."
+  "notes": "KhoAI v2.2.2: Nhan dien chinh xac ten 1 chu (Hai, Kiet, Duc, Huy, Luong...), nang cap query_overtime() doc truc tiep v_tang_ca song song 2 cot, va tu dong ghep luot tang ca xuyen dem (00:00-04:59) ve ngay hom truoc."
 }

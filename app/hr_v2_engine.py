@@ -71,6 +71,9 @@ def _parse_time_to_min(val: Any) -> int | None:
 def _fmt_min(m: int | None) -> str:
     if m is None:
         return ""
+    if m >= 24 * 60:
+        m2 = m - 24 * 60
+        return f"{m2 // 60:02d}:{m2 % 60:02d} (+1)"
     return f"{m // 60:02d}:{m % 60:02d}"
 
 
@@ -667,6 +670,28 @@ def parse_bang_cong_van_tay_dir(
                     wb.close()
         except Exception:
             continue
+
+    # Nối lượt quẹt tăng ca xuyên đêm (00:00-04:59 của ngày D khi ngày D-1 thiếu checkout chiều) về ngày D-1 dưới dạng m + 1440
+    for (ma_nv, ngay_iso) in sorted(list(raw_by_key.keys()), key=lambda x: (x[0], x[1])):
+        p_mins, fname = raw_by_key[(ma_nv, ngay_iso)]
+        early_overnight = [m for m in p_mins if m < 5 * 60]
+        if not early_overnight:
+            continue
+        try:
+            prev_iso = (dt.date.fromisoformat(ngay_iso) - dt.timedelta(days=1)).strftime("%Y-%m-%d")
+        except ValueError:
+            continue
+        prev_entry = raw_by_key.get((ma_nv, prev_iso))
+        if not prev_entry:
+            continue
+        prev_mins, prev_fname = prev_entry
+        # Chỉ nối nếu ngày D-1 chưa có lượt checkout chiều (>= 16:00)
+        if prev_mins and max(prev_mins) < 16 * 60:
+            moved = [m + 24 * 60 for m in early_overnight]
+            remaining = [m for m in p_mins if m >= 5 * 60]
+            raw_by_key[(ma_nv, prev_iso)] = (prev_mins + moved, prev_fname)
+            if remaining:
+                raw_by_key[(ma_nv, ngay_iso)] = (remaining, fname)
 
     results: list[dict[str, Any]] = []
     for (ma_nv, ngay_iso), (p_mins, fname) in sorted(raw_by_key.items(), key=lambda x: (x[0][1], x[0][0])):

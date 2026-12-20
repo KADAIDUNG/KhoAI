@@ -3748,48 +3748,96 @@ class WarehouseDataEngine:
         year: int | None = None,
         limit: int = 80,
     ) -> dict[str, Any]:
-        """Tra cứu nhanh & chính xác lịch sử tăng ca (người tăng ca, khung giờ, số giờ, lý do/nội dung) trên tất cả các bảng tăng ca (Google Sheets & LAN)."""
-        catalog = self.get_catalog()
-        # Ưu tiên các bảng chi tiết có lý do/nội dung (nhap_lieu, lich_su) trước, sau đó mới tới bảng ma trận chấm công LAN
-        ot_tables = [
-            t for t in catalog
-            if any(k in t["table_name"] for k in ("tang_ca", "tangca", "overtime"))
-            and not t["table_name"].endswith(("van_tay", "data_kho", "phieu_dktc", "nhan_su_kho"))
-        ]
-        ot_tables.sort(
-            key=lambda t: (
-                0 if "nhap_lieu" in t["table_name"] else (1 if "lich_su" in t["table_name"] else 2),
-                t["table_name"],
-            )
-        )
-
-        # Xây dựng tập mẫu ngày linh hoạt: '2026-12-04', '04/12/2026', '4/12/2026', '04/12', '4/12'
-        date_patterns: list[str] = []
-        matrix_date_col = ""
-        if date_iso:
-            m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", date_iso.strip())
-            if m:
-                yy, mm, dd = int(m.group(1)), int(m.group(2)), int(m.group(3))
-                date_patterns = [
-                    f"{yy:04d}-{mm:02d}-{dd:02d}%",
-                    f"{dd:02d}/{mm:02d}/{yy:04d}%",
-                    f"{dd}/{mm}/{yy:04d}%",
-                    f"{dd:02d}/{mm:02d}",
-                ]
-                matrix_date_col = f"ngay_{yy:04d}_{mm:02d}_{dd:02d}"
-        elif month:
-            yy = year or dt.date.today().year
-            date_patterns = [
-                f"{yy:04d}-{month:02d}-%",
-                f"%/{month:02d}/{yy:04d}%",
-                f"%/{month}/{yy:04d}%",
-            ]
-
+        """Tra cứu nhanh & chính xác lịch sử tăng ca (song song 2 cột Giờ ĐK & Giờ Thực tế vân tay) ưu tiên từ view v_tang_ca."""
         staff_norm = strip_accents(staff_keyword).strip() if staff_keyword else ""
         conn = self._connect(readonly=True)
         sources_matched: list[dict[str, Any]] = []
         total_records = 0
         try:
+            has_v_tang_ca = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='view' AND name='v_tang_ca'"
+            ).fetchone()
+            if has_v_tang_ca:
+                where_parts: list[str] = []
+                params: list[Any] = []
+                if date_iso:
+                    where_parts.append("ngay = ?")
+                    params.append(date_iso.strip()[:10])
+                elif month:
+                    yy = year or dt.date.today().year
+                    where_parts.append("ngay LIKE ?")
+                    params.append(f"{yy:04d}-{int(month):02d}-%")
+                if staff_norm:
+                    toks = [tk for tk in staff_norm.split() if tk]
+                    for tk in toks:
+                        where_parts.append("(vn_norm(ho_ten) LIKE ? OR ma_nv LIKE ? OR _search_norm LIKE ?)")
+                        params.extend([f"%{tk}%", f"%{tk}%", f"%{tk}%"])
+                where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+                sql = f"""
+                    SELECT ngay, ma_nv, ho_ten, bo_phan, vi_tri, nhom_cham_cong,
+                        so_phieu, khung_tc_dk, ly_do, check_in, check_out, cac_luot_quet,
+                        gio_tc_dk, gio_tc_thuc_te, chenh_lech_tc,
+                        trang_thai_tang_ca, trang_thai_cham_cong, nguon_du_lieu
+                    FROM v_tang_ca
+                    {where_sql}
+                    ORDER BY ngay ASC, ma_nv ASC
+                    LIMIT ?
+                """
+                rows = [dict(r) for r in conn.execute(sql, params + [max(limit, 120)]).fetchall()]
+                tong_dk = round(sum(float(r.get("gio_tc_dk") or 0.0) for r in rows), 2)
+                tong_tt = round(sum(float(r.get("gio_tc_thuc_te") or 0.0) for r in rows), 2)
+                return {
+                    "date_iso": date_iso,
+                    "month": month,
+                    "year": year,
+                    "staff_keyword": staff_keyword,
+                    "total_records": len(rows),
+                    "tong_gio_tc_dk": tong_dk,
+                    "tong_gio_tc_thuc_te": tong_tt,
+                    "sources": [
+                        {
+                            "table": "v_tang_ca",
+                            "sheet": "Tổng hợp Tăng ca (Song song Giờ ĐK & Giờ Thực tế vân tay)",
+                            "matched_count": len(rows),
+                            "rows": rows,
+                        }
+                    ] if rows else [],
+                }
+
+            catalog = self.get_catalog()
+            # Fallback cho bản cũ chưa có view v_tang_ca
+            ot_tables = [
+                t for t in catalog
+                if any(k in t["table_name"] for k in ("tang_ca", "tangca", "overtime"))
+                and not t["table_name"].endswith(("van_tay", "data_kho", "phieu_dktc", "nhan_su_kho"))
+            ]
+            ot_tables.sort(
+                key=lambda t: (
+                    0 if "nhap_lieu" in t["table_name"] else (1 if "lich_su" in t["table_name"] else 2),
+                    t["table_name"],
+                )
+            )
+
+            date_patterns: list[str] = []
+            matrix_date_col = ""
+            if date_iso:
+                m = re.match(r"^(\d{4})-(\d{2})-(\d{2})$", date_iso.strip())
+                if m:
+                    yy, mm, dd = int(m.group(1)), int(m.group(2)), int(m.group(3))
+                    date_patterns = [
+                        f"{yy:04d}-{mm:02d}-{dd:02d}%",
+                        f"{dd:02d}/{mm:02d}/{yy:04d}%",
+                        f"{dd}/{mm}/{yy:04d}%",
+                        f"{dd:02d}/{mm:02d}",
+                    ]
+                    matrix_date_col = f"ngay_{yy:04d}_{mm:02d}_{dd:02d}"
+            elif month:
+                yy = year or dt.date.today().year
+                date_patterns = [
+                    f"{yy:04d}-{month:02d}-%",
+                    f"%/{month:02d}/{yy:04d}%",
+                    f"%/{month}/{yy:04d}%",
+                ]
             for t in ot_tables:
                 tname = t["table_name"]
                 col_names = [c["name"] for c in t["columns"]]

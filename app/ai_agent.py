@@ -1380,48 +1380,91 @@ Ngày hệ thống hiện tại: **{today_str}**.
         except Exception:
             return False
 
-    def _get_pk_staff_names(self) -> list[str]:
-        """Lấy & cache danh sách tên chuẩn hóa (không dấu) từ bảng `hr_nhan_su` (24 nhân sự Phòng Kho)."""
+    _NON_NAME_PHRASES_RE = re.compile(
+        r"\b(?:thu hai|hai kho|hai thang|hai ngay|so luong|tong luong|khoi luong|ly do|quan ly|phong kho|van phong|phong ban|chuc vu|canh bao|huong dan|dat hang|dat muc|ghi nho|nho nhat|hien tai|tai lieu|tai sao|anh huong|hinh anh|link anh|file anh|chung tu anh)\b"
+    )
+
+    def _get_pk_staff_records(self) -> list[tuple[str, str]]:
+        """Lấy & cache danh sách (ho_ten_norm, ho_ten_lower_accented) từ bảng `hr_nhan_su` (24 nhân sự Phòng Kho)."""
         if not any(t.get("table_name") == "hr_nhan_su" for t in self.data_engine.get_catalog()):
-            self._pk_staff_names_cache = None
+            self._pk_staff_records_cache = None
             return []
-        cached = getattr(self, "_pk_staff_names_cache", None)
+        cached = getattr(self, "_pk_staff_records_cache", None)
         if cached is not None:
             return cached
-        names: list[str] = []
+        recs: list[tuple[str, str]] = []
+        seen: set[str] = set()
         try:
             res = self.data_engine.execute_readonly_sql("SELECT ho_ten FROM hr_nhan_su WHERE ho_ten IS NOT NULL AND TRIM(ho_ten) != ''")
             for row in res.get("rows") or []:
-                nm = re.sub(r"\s+", " ", strip_accents(str(row.get("ho_ten", "")))).strip()
-                if nm and nm not in names:
-                    names.append(nm)
+                raw = re.sub(r"\s+", " ", str(row.get("ho_ten", ""))).strip()
+                nm = strip_accents(raw).strip()
+                if nm and nm not in seen:
+                    seen.add(nm)
+                    recs.append((nm, raw.lower()))
         except Exception:
             pass
-        self._pk_staff_names_cache = names
-        return names
+        self._pk_staff_records_cache = recs
+        return recs
 
-    def _match_pk_staff_name(self, norm: str) -> str:
-        """Khớp tên nhân sự PHÒNG KHO từ câu hỏi (ưu tiên họ tên đầy đủ -> 3 từ cuối -> 2 từ cuối), tránh cắt nhầm 'Anh'/'Thế'/'Minh'."""
+    def _get_pk_staff_names(self) -> list[str]:
+        return [r[0] for r in self._get_pk_staff_records()]
+
+    def _match_pk_staff_names(self, norm: str, raw_message: str = "", allow_single_token: bool = False) -> list[str]:
+        """Khớp 1 hoặc nhiều nhân sự PHÒNG KHO từ câu hỏi (ưu tiên họ tên đầy đủ -> 3 từ cuối -> 2 từ cuối -> tên gọi 1 từ như 'Hải', 'Kiệt', 'Huy', 'Đức')."""
         clean = re.sub(r"[?,!:;()\"'\[\]]+", " ", norm)
         clean = re.sub(r"\s+", " ", clean).strip()
         if not clean:
-            return ""
-        names = self._get_pk_staff_names()
-        if not names:
-            return ""
+            return []
+        recs = self._get_pk_staff_records()
+        if not recs:
+            return []
+
         # 1) Khớp họ tên đầy đủ (ưu tiên dài nhất)
-        for nm in sorted(names, key=len, reverse=True):
+        for nm, _ in sorted(recs, key=lambda x: len(x[0]), reverse=True):
             if re.search(rf"(?<![a-z0-9]){re.escape(nm)}(?![a-z0-9])", clean):
-                return nm
+                return [nm]
         # 2) Khớp 3 từ cuối hoặc 2 từ cuối (VD: "ngoc the anh", "the anh", "anh kiet", "tuan anh", "van hung", "cam ly", "nhu y")
         for tail_len in (3, 2):
-            for nm in sorted(names, key=len, reverse=True):
+            for nm, _ in sorted(recs, key=lambda x: len(x[0]), reverse=True):
                 parts = nm.split()
                 if len(parts) >= tail_len:
                     sub = " ".join(parts[-tail_len:])
                     if re.search(rf"(?<![a-z0-9]){re.escape(sub)}(?![a-z0-9])", clean):
-                        return nm
-        return ""
+                        return [nm]
+
+        if not allow_single_token:
+            return []
+
+        # 3) Khớp tên gọi 1 từ trong ngữ cảnh nhân sự/chấm công/tăng ca/kế hoạch tuần (VD: "của Hải", "anh Kiệt", "chị Ly", "Đức")
+        # Ưu tiên khớp CÓ DẤU trên câu gốc (tránh nhầm 'Hải' vs 'hai', 'Lương' vs 'lượng', 'Đạt' vs 'đặt', 'Vũ' vs 'vụ')
+        raw_clean = re.sub(r"[?,!:;()\"'\[\]]+", " ", (raw_message or "").lower())
+        raw_clean = re.sub(r"\s+", " ", raw_clean).strip()
+        accented_matches: list[str] = []
+        if raw_clean:
+            for nm, raw_nm in recs:
+                raw_given = raw_nm.split()[-1]
+                if len(raw_given) >= 2 and raw_given != "anh":
+                    if re.search(rf"(?<!\w){re.escape(raw_given)}(?!\w)", raw_clean):
+                        accented_matches.append(nm)
+        if accented_matches:
+            return accented_matches
+
+        # Fallback không dấu (đã loại bỏ các cụm từ dễ nhầm như 'thứ hai', 'số lượng', 'lý do', 'phòng kho', 'hướng dẫn'...)
+        clean_safe = self._NON_NAME_PHRASES_RE.sub(" ", clean)
+        clean_safe = re.sub(r"\s+", " ", clean_safe).strip()
+        unaccented_matches: list[str] = []
+        for nm, _ in recs:
+            given = nm.split()[-1]
+            if len(given) >= 2 and given != "anh":
+                if re.search(rf"(?<![a-z0-9]){re.escape(given)}(?![a-z0-9])", clean_safe):
+                    unaccented_matches.append(nm)
+        return unaccented_matches
+
+    def _match_pk_staff_name(self, norm: str, raw_message: str = "", allow_single_token: bool = False) -> str:
+        """Khớp 1 tên nhân sự PHÒNG KHO từ câu hỏi."""
+        matches = self._match_pk_staff_names(norm, raw_message=raw_message, allow_single_token=allow_single_token)
+        return matches[0] if len(matches) == 1 else ""
 
     def _fast_prefetch_context(self, message: str) -> tuple[str, list[dict[str, Any]]]:
         """Định tuyến & trích xuất trước dữ liệu kho từ SQLite/SOP trong ~3ms để AI trả lời ngay ở lượt đầu tiên (cắt bỏ vòng lặp gọi hàm thừa)."""
@@ -1596,14 +1639,20 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 traces.append({"tool": "query_gas_debt", "label": TOOL_LABELS_VN["query_gas_debt"], "arguments": gd_args, "summary": f"⚡ {brief_gd}"})
                 blocks.append(f"[Dữ liệu Công nợ Vỏ Khí Nhà máy Vũng Tàu (số dương = đang nợ vỏ NCC, số âm = đã trả dư vỏ trong tháng; dòng TỔNG = lũy kế hiện tại)]:\n{self._dump_compact(res_gd, max_list=40)}")
 
-        # Khớp tên nhân sự PHÒNG KHO một lần dùng chung cho Tăng ca / Vân tay / Nghỉ phép / BC Công nhân / Hồ sơ NS
-        matched_pk_staff = self._match_pk_staff_name(norm)
+        # Khớp tên nhân sự PHÒNG KHO một lần dùng chung cho Tăng ca / Vân tay / Kế hoạch tuần / Hồ sơ NS
+        # Bật nhận diện tên gọi 1 từ (VD: "Hải", "Kiệt", "Huy", "Đức") khi câu hỏi thuộc ngữ cảnh nhân sự/chấm công/tăng ca/kế hoạch tuần!
+        matched_pk_staff_list = self._match_pk_staff_names(
+            norm,
+            raw_message=message,
+            allow_single_token=is_hr_attendance_intent,
+        )
+        matched_pk_staff = matched_pk_staff_list[0] if len(matched_pk_staff_list) == 1 else ""
 
         # 3. Lịch sử Tăng ca & Đối chiếu ĐK vs Thực tế (View v_tang_ca) -> trích xuất tức thì < 5ms
         if (any(k in norm for k in ("tang ca", "lam them gio", "overtime")) or re.search(r"\bot\b", norm)) and self._has_sqlite_object("v_tang_ca"):
             where_ot = ["1=1"]
             m_dmy_ot = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
-            ot_limit = 40
+            ot_limit = 60 if matched_pk_staff_list else 40
             m_ndays_ot = re.search(r"\b(\d{1,2})\s*ngay\s*(?:gan day|qua|vua qua|gan nhat)\b", norm)
             if m_dmy_ot:
                 dd_o, mm_o = int(m_dmy_ot.group(1)), int(m_dmy_ot.group(2))
@@ -1638,9 +1687,9 @@ Ngày hệ thống hiện tại: **{today_str}**.
             elif any(k in norm for k in ("truc tiep", "cong nhan", "phu kho", "xe nang")):
                 where_ot.append("nhom_cham_cong = 'truc_tiep'")
 
-            if matched_pk_staff:
-                safe_st = matched_pk_staff.replace("'", "''")
-                where_ot.append(f"vn_norm(ho_ten) LIKE '%{safe_st}%'")
+            if matched_pk_staff_list:
+                or_clause = " OR ".join(f"vn_norm(ho_ten) LIKE '%{st.replace(chr(39), chr(39)*2)}%'" for st in matched_pk_staff_list)
+                where_ot.append(f"({or_clause})")
 
             ot_sql = (
                 "SELECT ngay, ma_nv, ho_ten, vi_tri, nhom_cham_cong, so_phieu, khung_tc_dk, ly_do, "
@@ -1654,12 +1703,12 @@ Ngày hệ thống hiện tại: **{today_str}**.
                     traces.append({
                         "tool": "query_overtime",
                         "label": "⏰ Đối chiếu Tăng ca ĐK & Thực tế (v_tang_ca)",
-                        "arguments": {"view": "v_tang_ca", "staff": matched_pk_staff},
+                        "arguments": {"view": "v_tang_ca", "staff": ", ".join(matched_pk_staff_list)},
                         "summary": f"⚡ Tăng ca (v_tang_ca): {ot_res.get('returned_rows', 0)} lượt",
                     })
                     blocks.append(
                         "[Dữ liệu Tăng ca PHÒNG KHO từ `v_tang_ca` — BẮT BUỘC hiển thị SONG SONG 2 cột `Giờ TC ĐK` (`gio_tc_dk`) và `Giờ TC Thực tế` (`gio_tc_thuc_te`) kèm `trang_thai_tang_ca` & `ly_do`]:\n"
-                        f"{self._dump_compact(ot_res.get('rows', []), max_list=40)}"
+                        f"{self._dump_compact(ot_res.get('rows', []), max_list=60)}"
                     )
             except Exception:
                 pass
@@ -1713,10 +1762,10 @@ Ngày hệ thống hiện tại: **{today_str}**.
             elif any(k in norm for k in ("truc tiep", "cong nhan", "phu kho", "xe nang")):
                 where_vt.append("nhom_cham_cong = 'truc_tiep'")
 
-            if matched_pk_staff:
-                vt_name_kw = matched_pk_staff
-                safe_st = matched_pk_staff.replace("'", "''")
-                where_vt.append(f"vn_norm(ho_ten) LIKE '%{safe_st}%'")
+            if matched_pk_staff_list:
+                vt_name_kw = ", ".join(matched_pk_staff_list)
+                or_clause = " OR ".join(f"vn_norm(ho_ten) LIKE '%{st.replace(chr(39), chr(39)*2)}%'" for st in matched_pk_staff_list)
+                where_vt.append(f"({or_clause})")
             else:
                 vt_name_kw = ""
 
