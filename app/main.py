@@ -160,7 +160,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.1.2",
+    version="2.1.3",
     lifespan=lifespan,
 )
 
@@ -603,6 +603,10 @@ async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
         skill_slug=req.skill_slug,
     )
     try:
+        res_traces = res.get("tool_traces") or res.get("traces") or []
+        res_elapsed_sec = res.get("elapsed_sec")
+        if res_elapsed_sec is None and res.get("elapsed_ms") is not None:
+            res_elapsed_sec = round(float(res["elapsed_ms"]) / 1000.0, 2)
         chat_history.append_turn(
             session_id=sid,
             user_text=msg,
@@ -610,8 +614,11 @@ async def chat_endpoint(req: ChatRequest) -> dict[str, Any]:
             meta={
                 "model": res.get("model"),
                 "mode": res.get("mode"),
-                "traces": res.get("traces") or [],
+                "traces": res_traces,
+                "tool_traces": res_traces,
+                "elapsed_sec": res_elapsed_sec,
                 "elapsed_ms": res.get("elapsed_ms"),
+                "suggested_followups": res.get("suggested_followups") or [],
             },
         )
     except Exception:
@@ -634,29 +641,67 @@ async def chat_stream_endpoint(req: ChatRequest):
     )
 
     def event_gen():
-        for evt in ai_agent.chat_stream(
-            message=msg,
-            session_id=sid,
-            model_override=req.model,
-            workspace_context=ws_ctx,
-            skill_slug=req.skill_slug,
-        ):
-            if isinstance(evt, dict) and evt.get("type") == "done":
-                try:
-                    chat_history.append_turn(
-                        session_id=sid,
-                        user_text=msg,
-                        assistant_text=str(evt.get("answer") or ""),
-                        meta={
-                            "model": evt.get("model"),
-                            "mode": evt.get("mode"),
-                            "traces": evt.get("traces") or [],
-                            "elapsed_ms": evt.get("elapsed_ms"),
-                        },
-                    )
-                except Exception:
-                    pass
-            yield json.dumps(evt, ensure_ascii=False, default=str) + "\n"
+        streamed_parts: list[str] = []
+        streamed_traces: list[dict[str, Any]] = []
+        saved_turn = False
+        try:
+            for evt in ai_agent.chat_stream(
+                message=msg,
+                session_id=sid,
+                model_override=req.model,
+                workspace_context=ws_ctx,
+                skill_slug=req.skill_slug,
+            ):
+                if isinstance(evt, dict):
+                    evt_type = evt.get("type")
+                    if evt_type == "delta":
+                        streamed_parts.append(str(evt.get("text") or ""))
+                    elif evt_type == "replace":
+                        streamed_parts = [str(evt.get("text") or "")]
+                    elif evt_type == "trace" and isinstance(evt.get("trace"), dict):
+                        streamed_traces.append(evt["trace"])
+                    elif evt_type == "done":
+                        full_answer = str(evt.get("answer") or "".join(streamed_parts)).strip()
+                        all_traces = evt.get("tool_traces") or evt.get("traces") or streamed_traces
+                        elapsed_sec = evt.get("elapsed_sec")
+                        if elapsed_sec is None and evt.get("elapsed_ms") is not None:
+                            elapsed_sec = round(float(evt["elapsed_ms"]) / 1000.0, 2)
+                        try:
+                            chat_history.append_turn(
+                                session_id=sid,
+                                user_text=msg,
+                                assistant_text=full_answer,
+                                meta={
+                                    "model": evt.get("model"),
+                                    "mode": evt.get("mode"),
+                                    "traces": all_traces,
+                                    "tool_traces": all_traces,
+                                    "elapsed_sec": elapsed_sec,
+                                    "elapsed_ms": evt.get("elapsed_ms"),
+                                    "suggested_followups": evt.get("suggested_followups") or [],
+                                },
+                            )
+                            saved_turn = True
+                        except Exception:
+                            pass
+                yield json.dumps(evt, ensure_ascii=False, default=str) + "\n"
+        finally:
+            if not saved_turn:
+                partial = "".join(streamed_parts).strip()
+                if partial:
+                    try:
+                        chat_history.append_turn(
+                            session_id=sid,
+                            user_text=msg,
+                            assistant_text=partial,
+                            meta={
+                                "traces": streamed_traces,
+                                "tool_traces": streamed_traces,
+                                "partial": True,
+                            },
+                        )
+                    except Exception:
+                        pass
 
     return StreamingResponse(event_gen(), media_type="application/x-ndjson")
 

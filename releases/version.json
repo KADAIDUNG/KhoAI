@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.1.2",
+  "version": "2.1.3",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.1.2: Ho tro cap nhat 1 cham ngay tren ban Mobile/Cloud (Render/Android APK tu tai code moi tu GitHub, xoa cache PWA va tu lam moi trong 3 giay) + dong bo KhoAI.exe v2.1.2."
+  "notes": "KhoAI v2.1.3: Sua triet de loi mat cau tra loi AI khi mo lai Lich su tro chuyen (luu day du noi dung stream delta/replace, tool_traces va thoi gian phan hoi tren ca PC va Mobile)."
 }

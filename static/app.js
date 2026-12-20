@@ -337,7 +337,14 @@ async function openHistorySession(sessionId) {
         appendUserMessage(m.content || "");
       } else {
         const meta = m.meta || {};
-        appendAssistantMessage(m.content || "", meta.tool_traces || [], [], meta.elapsed_sec);
+        const traces = meta.tool_traces || meta.traces || [];
+        const elapsed =
+          meta.elapsed_sec != null
+            ? meta.elapsed_sec
+            : meta.elapsed_ms != null
+              ? +(meta.elapsed_ms / 1000).toFixed(2)
+              : null;
+        appendAssistantMessage(m.content || "", traces, meta.suggested_followups || [], elapsed);
       }
     });
 
