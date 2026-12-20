@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.2.2",
+  "version": "2.2.3",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.2.2: Nhan dien chinh xac ten 1 chu (Hai, Kiet, Duc, Huy, Luong...), nang cap query_overtime() doc truc tiep v_tang_ca song song 2 cot, va tu dong ghep luot tang ca xuyen dem (00:00-04:59) ve ngay hom truoc."
+  "notes": "KhoAI v2.2.3 (Chien dich 10 trieu cau test): Va 10 loi edge-case NLP (ten trung dau Hung/Hung, chi Y, chan nham Canh bao/Ghi nho, danh sach 24 nhan su, tu khoa hien con), bao mat xuat Excel (chong Formula Injection & loi XML, cot Gio DK/Thuc te dang so SUM duoc) va badge trang thai HR/Tang ca."
 }

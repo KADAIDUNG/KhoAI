@@ -1482,10 +1482,10 @@ function escapeHtml(str) {
 
 function decorateWarehouseStatus(cellHtml) {
   const rules = [
-    { re: /\b(Cần nhập gấp|Lệch thiếu)\b/gi, cls: "badge-red" },
-    { re: /\b(Sắp hết hàng|Sắp hết &amp; Cận date|Cận date|Tạm hoãn|Chờ duyệt)\b/gi, cls: "badge-amber" },
-    { re: /\b(Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc)\b/gi, cls: "badge-green" },
-    { re: /\b(Đang xử lý|Đang kiểm QC|Đang nhặt hàng)\b/gi, cls: "badge-blue" },
+    { re: /\b(Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép)\b/gi, cls: "badge-red" },
+    { re: /\b(Sắp hết hàng|Sắp hết &amp; Cận date|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Nghỉ phép)\b/gi, cls: "badge-amber" },
+    { re: /\b(Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ)\b/gi, cls: "badge-green" },
+    { re: /\b(Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm)\b/gi, cls: "badge-blue" },
   ];
   let out = cellHtml;
   rules.forEach(({ re, cls }) => {
@@ -1536,7 +1536,7 @@ function formatInline(text) {
   return s;
 }
 
-const NUMERIC_CELL_RE = /^[-+−]?\(?[\d.,\s]*\d[\d.,\s]*\)?\s*(%|đ|₫|kg|m|m2|m²|t|tấn|cái|bộ|cuộn|lít|l|pcs|ea)?$/i;
+const NUMERIC_CELL_RE = /^[-+−]?\(?[\d.,\s]*\d[\d.,\s]*\)?\s*(%|đ|₫|kg|m|m2|m²|t|tấn|cái|bộ|cuộn|lít|l|pcs|ea|h|giờ)?$/i;
 
 function renderMarkdown(md) {
   if (!md) return "";

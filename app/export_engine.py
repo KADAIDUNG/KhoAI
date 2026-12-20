@@ -32,21 +32,29 @@ RE_MD_BOLD = re.compile(r"\*\*(.+?)\*\*|__(.+?)__")
 RE_MD_ITALIC = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)")
 RE_MD_CODE = re.compile(r"`([^`]+)`")
 RE_FORBIDDEN_SHEET = re.compile(r"[\[\]:*?/\\]")
+RE_ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
-# Column name hints that should stay as TEXT (IDs, codes, dates, phone numbers)
+# Column name hints that should stay as TEXT (IDs, codes, dates, phone numbers, clock timestamps)
 TEXT_COL_HINTS = (
     "ma ", "ma_", "msnv", "batch", "lo ", "so phieu", "so po", "so ib",
-    "ngay", "date", "sdt", "dien thoai", "phone", "gio", "thoi gian",
+    "ngay", "date", "sdt", "dien thoai", "phone", "gio vao", "gio ra", "gio quet", "thoi gian",
 )
 
 
 def _clean_cell_markdown(raw: str) -> str:
-    s = str(raw or "").strip()
+    s = RE_ILLEGAL_XML.sub("", str(raw or "")).strip()
     s = RE_MD_LINK.sub(r"\1", s)
     s = RE_MD_BOLD.sub(lambda m: m.group(1) or m.group(2) or "", s)
     s = RE_MD_ITALIC.sub(r"\1", s)
     s = RE_MD_CODE.sub(r"\1", s)
     return s.strip()
+
+
+def _safe_excel_text(val: Any) -> Any:
+    """Chống Excel Formula Injection (=, +, -, @) khi giá trị là chuỗi văn bản."""
+    if isinstance(val, str) and val and val[0] in ("=", "+", "-", "@", "\t", "\r"):
+        return "'" + val
+    return val
 
 
 def _split_pipe_row(line: str) -> list[str]:
@@ -200,7 +208,7 @@ def _style_table_sheet(ws: Any, headers: list[str], rows: list[list[str]]) -> No
     # Row 1: Styled Header
     ws.row_dimensions[1].height = 26
     for c_idx, h in enumerate(headers, start=1):
-        cell = ws.cell(row=1, column=c_idx, value=h)
+        cell = ws.cell(row=1, column=c_idx, value=_safe_excel_text(h))
         cell.fill = HEADER_FILL
         cell.font = HEADER_FONT
         cell.alignment = Alignment(horizontal="center", vertical="center", wrap_text=True)
@@ -213,7 +221,8 @@ def _style_table_sheet(ws: Any, headers: list[str], rows: list[list[str]]) -> No
         ws.row_dimensions[r_num].height = 20
         for c_idx, raw_val in enumerate(row_vals, start=1):
             parsed_val, num_fmt = _parse_numeric(raw_val, force_text=text_flags[c_idx - 1])
-            cell = ws.cell(row=r_num, column=c_idx, value=parsed_val)
+            safe_val = parsed_val if num_fmt else _safe_excel_text(parsed_val)
+            cell = ws.cell(row=r_num, column=c_idx, value=safe_val)
             cell.fill = row_fill
             cell.font = DATA_FONT
             cell.border = CELL_BORDER

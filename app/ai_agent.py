@@ -1102,7 +1102,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
     _KW_STOPWORDS = (
         "xu huong", "bien dong", "tinh hinh nhap", "thong tin", "chi tiet", "tuan nay", "tuan truoc", "thang nay", "thang truoc", "gan day", "vua qua", "tuan", "so lieu", "du lieu", "tong hop", "cap nhat", "cho biet", "toan bo", "tat ca", "moi nhat",
         "trong ngay", "nhap xuat", "xuat nhap", "ket qua", "bang", "cac kho", "tat ca kho",
-        "phan tich", "giup", "toi", "minh", "tinh hinh", "co nen", "nen", "nhap them", "khong", "hien nay", "hien tai",
+        "phan tich", "giup", "toi", "minh", "tinh hinh", "co nen", "nen", "nhap them", "khong", "hien nay", "hien tai", "hien",
         "bao nhieu", "con", "the nao", "ra sao", "cho", "xem", "voi", "tra cuu", "kiem tra", "tim", "liet ke", "check",
         "bao cao", "zmm07", "ton kho", "thuc te", "vat tu", "o dau", "kho", "cam ly", "vtp luong", "danh sach",
         "nhan xet", "danh gia", "de xuat", "goi y", "tu van", "tai sao", "vi sao", "du bao", "lich su", "giao dich",
@@ -1383,6 +1383,9 @@ Ngày hệ thống hiện tại: **{today_str}**.
     _NON_NAME_PHRASES_RE = re.compile(
         r"\b(?:thu hai|hai kho|hai thang|hai ngay|so luong|tong luong|khoi luong|ly do|quan ly|phong kho|van phong|phong ban|chuc vu|canh bao|huong dan|dat hang|dat muc|ghi nho|nho nhat|hien tai|tai lieu|tai sao|anh huong|hinh anh|link anh|file anh|chung tu anh)\b"
     )
+    _NON_NAME_ACCENTED_RE = re.compile(
+        r"(?<!\w)(?:thứ hai|hai kho|hai tháng|hai ngày|số lượng|tổng lượng|khối lượng|lý do|quản lý|phòng kho|văn phòng|phòng ban|chức vụ|cảnh báo|hướng dẫn|đặt hàng|đạt mức|ghi nhớ|nhỏ nhất|hiện tại|tài liệu|tại sao|ảnh hưởng|hình ảnh|link ảnh|file ảnh|chứng từ ảnh)(?!\w)"
+    )
 
     def _get_pk_staff_records(self) -> list[tuple[str, str]]:
         """Lấy & cache danh sách (ho_ten_norm, ho_ten_lower_accented) từ bảng `hr_nhan_su` (24 nhân sự Phòng Kho)."""
@@ -1420,32 +1423,57 @@ Ngày hệ thống hiện tại: **{today_str}**.
         if not recs:
             return []
 
-        # 1) Khớp họ tên đầy đủ (ưu tiên dài nhất)
-        for nm, _ in sorted(recs, key=lambda x: len(x[0]), reverse=True):
+        raw_clean = re.sub(r"[?,!:;()\"'\[\]]+", " ", (raw_message or "").lower())
+        raw_clean = re.sub(r"\s+", " ", raw_clean).strip()
+
+        # 1) Khớp họ tên đầy đủ (ưu tiên dài nhất; nếu trùng không dấu thì ưu tiên khớp có dấu)
+        full_hits: list[tuple[str, str]] = []
+        for nm, raw_nm in sorted(recs, key=lambda x: len(x[0]), reverse=True):
             if re.search(rf"(?<![a-z0-9]){re.escape(nm)}(?![a-z0-9])", clean):
-                return [nm]
-        # 2) Khớp 3 từ cuối hoặc 2 từ cuối (VD: "ngoc the anh", "the anh", "anh kiet", "tuan anh", "van hung", "cam ly", "nhu y")
+                full_hits.append((nm, raw_nm))
+        if full_hits:
+            if len(full_hits) > 1 and raw_clean:
+                acc_full = [nm for nm, raw_nm in full_hits if re.search(rf"(?<!\w){re.escape(raw_nm)}(?!\w)", raw_clean)]
+                if acc_full:
+                    return acc_full
+            return [nm for nm, _ in full_hits]
+
+        # 2) Khớp 3 từ cuối hoặc 2 từ cuối (VD: "ngoc the anh", "the anh", "anh kiet", "tuan anh", "văn hùng" vs "văn hưng")
         for tail_len in (3, 2):
-            for nm, _ in sorted(recs, key=lambda x: len(x[0]), reverse=True):
+            sub_hits: list[tuple[str, str]] = []
+            for nm, raw_nm in sorted(recs, key=lambda x: len(x[0]), reverse=True):
                 parts = nm.split()
-                if len(parts) >= tail_len:
+                raw_parts = raw_nm.split()
+                if len(parts) >= tail_len and len(raw_parts) >= tail_len:
                     sub = " ".join(parts[-tail_len:])
                     if re.search(rf"(?<![a-z0-9]){re.escape(sub)}(?![a-z0-9])", clean):
-                        return [nm]
+                        sub_hits.append((nm, " ".join(raw_parts[-tail_len:])))
+            if sub_hits:
+                if len(sub_hits) > 1 and raw_clean:
+                    acc_sub = [nm for nm, raw_sub in sub_hits if re.search(rf"(?<!\w){re.escape(raw_sub)}(?!\w)", raw_clean)]
+                    if acc_sub:
+                        return acc_sub
+                return [nm for nm, _ in sub_hits]
 
         if not allow_single_token:
             return []
 
-        # 3) Khớp tên gọi 1 từ trong ngữ cảnh nhân sự/chấm công/tăng ca/kế hoạch tuần (VD: "của Hải", "anh Kiệt", "chị Ly", "Đức")
-        # Ưu tiên khớp CÓ DẤU trên câu gốc (tránh nhầm 'Hải' vs 'hai', 'Lương' vs 'lượng', 'Đạt' vs 'đặt', 'Vũ' vs 'vụ')
-        raw_clean = re.sub(r"[?,!:;()\"'\[\]]+", " ", (raw_message or "").lower())
-        raw_clean = re.sub(r"\s+", " ", raw_clean).strip()
+        # 3) Khớp tên gọi 1 từ trong ngữ cảnh nhân sự/chấm công/tăng ca/kế hoạch tuần (VD: "của Hải", "anh Kiệt", "chị Ý", "Đức")
+        # Loại bỏ cụm từ thông dụng trước khi khớp CÓ DẤU (tránh 'cảnh báo' -> Cảnh, 'ghi nhớ' -> Nhớ)
         accented_matches: list[str] = []
         if raw_clean:
+            raw_safe = self._NON_NAME_ACCENTED_RE.sub(" ", raw_clean)
+            raw_safe = re.sub(r"\s+", " ", raw_safe).strip()
             for nm, raw_nm in recs:
                 raw_given = raw_nm.split()[-1]
-                if len(raw_given) >= 2 and raw_given != "anh":
-                    if re.search(rf"(?<!\w){re.escape(raw_given)}(?!\w)", raw_clean):
+                if raw_given == "anh":
+                    continue
+                if len(raw_given) >= 2:
+                    if re.search(rf"(?<!\w){re.escape(raw_given)}(?!\w)", raw_safe):
+                        accented_matches.append(nm)
+                elif len(raw_given) == 1 and raw_given != strip_accents(raw_given):
+                    # Tên 1 chữ có dấu (VD: "Ý") -> chỉ khớp khi đi sau danh xưng / "của" (VD: "chị Ý", "của Ý", "bạn Ý")
+                    if re.search(rf"(?<!\w)(?:chị|cô|bạn|em|của)\s+{re.escape(raw_given)}(?!\w)", raw_safe):
                         accented_matches.append(nm)
         if accented_matches:
             return accented_matches
@@ -1718,12 +1746,12 @@ Ngày hệ thống hiện tại: **{today_str}**.
             k in norm for k in ("van tay", "cham cong", "di lam", "di tre", "ve som", "co mat", "vang", "khong di")
         )
         is_attendance_direct_q = any(
-            k in norm for k in ("van tay", "quet the", "check in", "check out", "checkin", "checkout", "di lam", "di tre", "ve som", "cham cong", "co mat", "vang mat", "ai vang", "ai nghi", "khong di lam", "nghi khong di")
+            k in norm for k in ("van tay", "quet the", "check in", "check out", "checkin", "checkout", "di lam", "di tre", "ve som", "cham cong", "co mat", "vang mat", "ai vang", "ai nghi", "ai ngi", "khong di lam", "nghi khong di")
         ) or bool(re.search(r"\bdi la\b", norm))
         is_date_staff_presence_q = (
             has_date_or_month
             and not is_overtime_only_q
-            and any(k in norm for k in ("nhan vien", "nhan su", "bao nhieu nguoi", "gom nhung ai", "vang", "nghi"))
+            and any(k in norm for k in ("nhan vien", "nhan su", "bao nhieu nguoi", "gom nhung ai", "vang", "nghi", "ngi"))
         )
         if (is_attendance_direct_q or is_date_staff_presence_q) and self._has_sqlite_object("v_cham_cong_van_tay"):
             where_vt = ["1=1"]
@@ -1858,7 +1886,14 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 pass
 
         # 3b. Hồ sơ nhân sự Phòng Kho (`hr_nhan_su` — 24 nhân sự, đã loại bỏ CCCD & BHXH)
-        is_timesheet_calc = is_hr_attendance_intent or any(k in norm for k in ("bang cong", "ca dem", "ngoai troi", "handkey"))
+        # Chỉ chặn khi câu hỏi thực sự hỏi chấm công/tăng ca/vân tay/kế hoạch tuần (KHÔNG chặn câu hỏi "Danh sách 24 nhân sự phòng kho"!)
+        is_timesheet_calc = (
+            is_attendance_direct_q
+            or is_date_staff_presence_q
+            or is_weekly_plan_q
+            or any(k in norm for k in ("tang ca", "lam them gio", "overtime", "bang cong", "ca dem", "ngoai troi", "handkey", "nghi phep"))
+            or bool(re.search(r"\bot\b", norm))
+        )
         is_staff_info_by_name = bool(matched_pk_staff) and any(
             k in norm for k in ("vi tri", "chuc vu", "chuc danh", "sinh nam", "ngay sinh", "ngay vao", "tham nien", "phong ban", "bo phan", "la ai", "lam gi", "sdt", "so dien thoai", "email", "hop dong", "thu viec", "trang thai")
         )
