@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.2.5",
+  "version": "2.2.6",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.2.5 (Tong kiem thu 100 trieu cau hoi): Va loi bang dong chiem quyen luong nhan su/JD, khoi phuc fast-path tong quan kho hom nay, va sua regex Unicode hien thi badge mau cho tieng Viet co dau."
+  "notes": "KhoAI v2.2.6: Tach bach 2 che do — Chuyen gia Kho & Nhan su (phan tich sau 4 phan + bang chi tiet) va Tro ly AI Da nang tu nhien nhu Gemini/ChatGPT cho cau hoi ngoai data kho (toan, Excel, dich thuat, kien thuc chung — khong tu y tra DB kho)."
 }

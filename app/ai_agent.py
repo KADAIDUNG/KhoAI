@@ -711,6 +711,16 @@ class WarehouseAIAgent:
     def _is_dynamic_table(cls, table_name: str) -> bool:
         return not any(table_name.startswith(p) for p in cls._CORE_TABLE_PREFIXES)
 
+    def _build_general_assistant_instruction(self) -> str:
+        today_str = dt.date.today().isoformat()
+        return (
+            f"Bạn là **KhoAI** — một trợ lý AI thông minh, thân thiện và tự nhiên như Gemini / ChatGPT (hôm nay: {today_str}).\n"
+            "Câu hỏi hiện tại của người dùng là câu hỏi **kiến thức chung / toán học / dịch thuật / công thức Excel / trò chuyện thông thường**, KHÔNG liên quan đến dữ liệu kho.\n"
+            "- Hãy trả lời thẳng, chính xác, tự nhiên, súc tích và dễ hiểu (xưng 'mình', gọi 'bạn').\n"
+            "- **TUYỆT ĐỐI KHÔNG** tự ý lồng ghép số liệu kho, vật tư, nhân sự hay ép khung báo cáo 4 phần vào câu trả lời!\n"
+            "- Nếu là công thức Excel hoặc hướng dẫn kỹ thuật, trình bày ví dụ rõ ràng, dễ áp dụng ngay."
+        )
+
     def _build_fast_direct_instruction(self) -> str:
         today_str = dt.date.today().isoformat()
         return (
@@ -788,7 +798,11 @@ class WarehouseAIAgent:
         return f"""Bạn là **KhoAI — Chuyên gia Phân tích & Quản trị Kho Trung Tâm**, có tư duy sắc sảo, cấu trúc mạch lạc và chiều sâu nghiệp vụ ngang tầm chuyên gia phân tích cao cấp về kho vận, kiểm soát vật tư, chứng từ phiếu kho, nhân sự phân ca, quy trình SOP / SAP MM và **truy xuất dữ liệu trực tiếp từ phần mềm SAP GUI**.
 Ngày hệ thống hiện tại: **{today_str}**.
 
-### TƯ DUY PHÂN TÍCH & CẤU TRÚC TRẢ LỜI CHUẨN CHUYÊN GIA 10 NĂM KINH NGHIỆM (CẤM TRẢ LỜI LƯỜI BIẾNG / SƠ SÀI):
+### PHÂN TÁCH 2 CHẾ ĐỘ TRẢ LỜI (BẮT BUỘC):
+- **Chế độ 1 — Chuyên gia Kho & Nhân sự (khi hỏi về tồn kho, nhập/xuất, vật tư, dự án, công nợ vỏ khí, nhân sự, chấm công, tăng ca, kế hoạch tuần, SOP/SAP)**: Tra cứu dữ liệu thật từ SQLite/SOP và trình bày sâu sắc chuẩn **4 phần** dưới đây.
+- **Chế độ 2 — Trợ lý AI Đa năng (khi hỏi câu ngoài dữ liệu kho: toán học, dịch thuật, kiến thức phổ thông, công thức Excel, lập trình, trò chuyện...)**: Trả lời thẳng, tự nhiên, súc tích như Gemini / ChatGPT — **TUYỆT ĐỐI KHÔNG** gọi công cụ kho, không tự ý gắn số liệu kho và không ép khung báo cáo 4 phần!
+
+### TƯ DUY PHÂN TÍCH & CẤU TRÚC TRẢ LỜI CHUẨN CHUYÊN GIA 10 NĂM KINH NGHIỆM (CHẾ ĐỘ 1 — CẤM TRẢ LỜI LƯỜI BIẾNG / SƠ SÀI):
 - **CẤM TUYỆT ĐỐI** trả lời chung chung, cắt xén kiểu *"và một số dòng khác..."*, *"nhiều nhân sự..."*, hay viết 2–3 câu sơ sài khi đã có số liệu chi tiết!
 1. **Tóm tắt nhanh (Key Metrics)**: Mở đầu bằng con số tổng quan in đậm ngay đầu (tổng số người đi làm/vắng, tổng giờ TC ĐK vs Thực tế, tổng tồn kho kèm số tấm/cây, tổng nhập/xuất, số điểm bất thường).
 2. **Bảng chi tiết Markdown đầy đủ**:
@@ -1289,6 +1303,58 @@ Ngày hệ thống hiện tại: **{today_str}**.
         "chao", "xin chao", "hi", "hello", "alo", "cam on", "cam on ban", "thanks", "thank you", "ok", "oke", "ban la ai",
     })
 
+    _DOMAIN_SIGNAL_CUES = (
+        "kho", "ton ", "ton kho", "vat tu", "nhap kho", "xuat kho", "nhap xuat", "xuat nhap", "phieu",
+        "thep", "son ", "epoxy", "jotun", "vo khi", "argon", "co2", "c02", "oxy", "gas", "nito", "ferroline", "cong no",
+        "ke hoach", "du an", "cong trinh", "cau co may", "hung vuong", "nui tuyet", "shiplift", "grating",
+        "non bao ho", "bao ho", "que han", "day han", "bu long", "gang tay", "giay bao ho", "vong bi", "dau nhot", "keo",
+        "cap moi", "cap doi", "cap tham nien", "reason for movement", "z93",
+        "zmm07", "mb51", "mb52", "migo", "me23n", "me21n", "vl06o", "vl02n", "mb23", "mb25", "mmbe", "sap", "tcode", "t-code",
+        "sop", "quy trinh", "noi quy", "pccc", "co/cq", "co cq", "fifo", "fefo", "tran do", "lech ton", "mo ta cong viec",
+        "nhan su", "nhan vien", "phong kho", "van tay", "cham cong", "tang ca", "overtime", "di lam", "di tre", "ve som",
+        "nghi phep", "nghi thai san", "nghi che do", "tuan nay lam gi", "lam gi tuan nay", "vang mat", "co mat", "ai vang", "ai nghi", "ai ngi",
+        "hinh anh", "link anh", "chung tu", "google sheet", "sloc", "plant", "batch", "ncc", "nha cung cap",
+        "xe nang", "phu kho", "thu kho", "may han", "may cat", "may nen", "check in", "check out", "checkin", "checkout",
+    )
+
+    _GENERAL_NON_WH_CUES = (
+        "dich sang", "tieng anh", "tieng trung", "tieng nhat", "tieng han", "translate",
+        "excel", "vlookup", "xlookup", "hlookup", "sumifs", "countifs", "sumif", "countif", "index match", "pivot",
+        "python", "javascript", "html", "css", "lap trinh", "viet code",
+        "thu do", "lich su", "dia ly", "khoa hoc", "toan hoc", "thoi tiet", "nau an", "suc khoe",
+        "viet van", "lam tho", "ke chuyen", "viet thu", "dinh nghia",
+        "chao", "xin chao", "hi", "hello", "alo", "cam on", "thanks", "thank you", "tam biet", "ban la ai", "ban co the lam gi",
+    )
+
+    def _is_general_non_warehouse_query(self, message: str, norm: str) -> bool:
+        """Nhận diện câu hỏi ngoài phạm vi dữ liệu kho (toán học, dịch thuật, kiến thức chung, Excel, trò chuyện) để trả lời tự nhiên như Gemini/ChatGPT mà KHÔNG tra DB kho."""
+        if not norm:
+            return True
+        # Nếu có bất kỳ tín hiệu kho / vật tư / phiếu / nhân sự / chấm công / tăng ca / SOP / SAP / mã VT -> KHÔNG phải câu hỏi chung
+        if re.search(r"\b(1[01235]\d{6}|2[123]\d{6}|p[nxdk][kc][-_]?\d{4}[-_]?\d+|sl-\d{5,}|49\d{8}|18\d{8}|41\d{8})\b", norm):
+            return False
+        if re.search(r"\b(nx|ot|jd|sow|mvt|po\s*\d+|a07|r09|643|671|di la)\b", norm):
+            return False
+        if any(cue in norm for cue in self._DOMAIN_SIGNAL_CUES):
+            return False
+        # Nếu nhắc trực tiếp họ tên (đầy đủ hoặc 2-3 từ) của nhân sự phòng kho -> thuộc miền nhân sự
+        if self._match_pk_staff_names(norm, raw_message=message, allow_single_token=False):
+            return False
+        # Nếu nhắc trực tiếp bảng động hoặc tài liệu SOP cụ thể -> thuộc miền kho/SOP
+        matched_dyn, matched_doc = self._match_dynamic_sheet_or_doc(norm)
+        if matched_dyn or matched_doc:
+            return False
+        # Phép toán số học (VD: "1+1 bằng mấy", "25 * 4 = ?")
+        if re.search(r"\d+\s*[\+\-\*\/\^x:]\s*\d+", norm) or re.search(r"\b(?:bang may|chia cho|nhan voi|cong voi|tru di)\b", norm):
+            return True
+        # Từ khóa kiến thức chung / dịch thuật / Excel / lập trình / chào hỏi
+        if any(cue in norm for cue in self._GENERAL_NON_WH_CUES):
+            return True
+        # Câu hỏi tổng quát không chứa bất kỳ tín hiệu kho/nhân sự/dự án/vật tư nào (VD: "thủ đô của Pháp là gì?", "mặt trời mọc hướng nào?")
+        if any(k in norm for k in ("la gi", "la ai", "o dau", "tai sao", "vi sao", "nhu the nao", "the nao", "dung the nao", "cach dung", "co nghia la", "bao nhieu", "may gio", "hom nay thu may")):
+            return True
+        return False
+
     def _is_complex_analytical_query(self, norm: str) -> bool:
         """Nhận diện câu hỏi phân tích, so sánh, đề xuất, soạn thảo hoặc đa bước để trao toàn quyền suy luận + gọi công cụ cho Gemini."""
         if any(cue in norm for cue in self._ANALYTICAL_CUES):
@@ -1520,8 +1586,10 @@ Ngày hệ thống hiện tại: **{today_str}**.
         norm = re.sub(r"\bvl060\b", "vl06o", norm)
         norm = re.sub(r"\bme23\b", "me23n", norm)
 
-        # Nhường cho vòng gọi công cụ khi người dùng yêu cầu mở SAP GUI, hỏi phân tích/so sánh phức tạp, hoặc hỏi về Google Sheet động mới nạp
+        # Nhường cho vòng gọi công cụ khi người dùng yêu cầu mở SAP GUI, hỏi phân tích/so sánh phức tạp, hoặc câu hỏi kiến thức chung ngoài kho
         if any(k in norm for k in ("vao sap", "mo sap", "app sap", "sap gui", "dang nhap sap", "truc tiep sap")):
+            return "", []
+        if self._is_general_non_warehouse_query(message, norm):
             return "", []
         if self._is_complex_analytical_query(norm):
             return "", []
@@ -2078,7 +2146,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 if res_inv.get("tong_theo_kho_va_loai"):
                     traces.append({"tool": "summarize_inventory", "label": TOOL_LABELS_VN["summarize_inventory"], "arguments": {"keyword": kw_mat}, "summary": f"⚡ {brief_inv}"})
                     blocks.append(f"[Tổng hợp CHÍNH XÁC toàn bộ tồn kho (SAP ZMM07 khả dụng UU + Blocked + Tồn thực tế theo vị trí)]:\n{self._dump_compact(res_inv, max_list=15)}")
-            elif not is_chitchat and (only_low or (kw_mat and len(kw_mat.split()) <= 5)):
+            elif not is_chitchat and (only_low or (kw_mat and kw_mat not in ("may", "cong", "tru", "nhan", "chia", "so", "tinh", "la", "gi") and len(kw_mat.split()) <= 5)):
                 res, brief = self._execute_tool("search_materials", {"keyword": "" if only_low and not kw_mat else kw_mat, "only_low_stock": only_low, "limit": 35})
                 if res.get("matched_count", 0) > 0:
                     traces.append({"tool": "search_materials", "label": TOOL_LABELS_VN["search_materials"], "arguments": {"keyword": kw_mat, "only_low_stock": only_low}, "summary": f"⚡ {brief}"})
@@ -2624,7 +2692,13 @@ Ngày hệ thống hiện tại: **{today_str}**.
         has_ws_ctx = bool(workspace_context and workspace_context.get("available"))
         is_ws_query = has_ws_ctx and self._is_workspace_context_query(norm_q)
         is_followup = self._is_followup_reference(effective_message, session_id)
-        is_complex_analytical = self._is_complex_analytical_query(norm_q)
+        is_general_q = (
+            not is_followup
+            and not is_ws_query
+            and not active_skill
+            and self._is_general_non_warehouse_query(effective_message, norm_q)
+        )
+        is_complex_analytical = False if is_general_q else self._is_complex_analytical_query(norm_q)
         cache_key = (f"{model}|{norm_q}", self._data_version())
         cached = self._answer_cache.get(cache_key) if (not is_followup and not is_ws_query and not active_skill) else None
         if cached and (time.time() - cached[2]) < 1800:
@@ -2644,9 +2718,10 @@ Ngày hệ thống hiện tại: **{today_str}**.
 
         client = self._get_client(api_key)
 
-        # Câu hỏi nối tiếp (coreference), phân tích/so sánh phức tạp, kích hoạt Skill Plugin, hoặc hỏi trực tiếp về phiên làm việc đang mở (Excel/Sheet/SAP/PDF):
+        # Câu hỏi kiến thức chung ngoài kho: trả lời trực tiếp tự nhiên như Gemini/ChatGPT, 0 tool calls, 0 dữ liệu kho!
+        # Câu hỏi nối tiếp (coreference), phân tích/so sánh phức tạp, kích hoạt Skill Plugin, hoặc hỏi trực tiếp về phiên làm việc đang mở:
         # KHÔNG bẫy vào fast-path 1 công cụ đơn lẻ — trao toàn quyền hội thoại nhiều lượt + đầy đủ công cụ cho Gemini!
-        if is_followup or is_complex_analytical or is_ws_query or active_skill:
+        if is_general_q or is_followup or is_complex_analytical or is_ws_query or active_skill:
             enriched_input, prefetched_traces = "", []
             collected: list[tuple[str, dict[str, Any]]] = []
         else:
@@ -2659,9 +2734,9 @@ Ngày hệ thống hiện tại: **{today_str}**.
         is_fast_direct = bool(prefetched_traces)
 
         # 2) Tối ưu tốc độ Turbo: mọi câu hỏi độc lập đã trích xuất đủ dữ liệu qua fast-path (bất kể lượt 1 hay lượt N)
-        # đều dùng oneshot gọn nhẹ (~900 ký tự prompt, không gửi 20 schema tool, thinking thấp) để trả lời trong 1.5–2.5s!
+        # đều dùng oneshot gọn nhẹ; câu hỏi kiến thức chung ngoài kho dùng prompt đa năng tự nhiên (tools=None)!
         # Câu hỏi nối tiếp, phân tích phức tạp, bảng động mới nạp, Skill Plugin hoặc hỏi màn hình đang mở luôn mở đầy đủ công cụ.
-        is_exact_oneshot = (
+        is_exact_oneshot = is_general_q or (
             is_fast_direct
             and not is_followup
             and not is_complex_analytical
@@ -2684,7 +2759,12 @@ Ngày hệ thống hiện tại: **{today_str}**.
                     "summary": f"⚡ {ws_label}",
                 },
             )
-        system_instruction = self._build_system_instruction() if needs_tools else self._build_fast_direct_instruction()
+        if is_general_q:
+            system_instruction = self._build_general_assistant_instruction()
+        elif needs_tools:
+            system_instruction = self._build_system_instruction()
+        else:
+            system_instruction = self._build_fast_direct_instruction()
         if active_skill:
             sk_name = str(active_skill.get("name") or active_skill.get("slug") or "Skill")
             sk_body = str(active_skill.get("content") or active_skill.get("body") or "").strip()
@@ -2704,22 +2784,22 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 },
             )
 
-        # Tự động nạp các kiến thức đã học liên quan từ bộ nhớ / tab AI_TriThuc (< 1ms)
-        # Nếu là câu hỏi nối tiếp ngắn, kết hợp câu hỏi lượt trước để không mất ngữ cảnh tri thức đã học
-        recall_query = message
-        if is_followup:
-            prior_users = [m["text"] for m in self.session_history_text.get(session_id, []) if m.get("role") == "user"]
-            if prior_users:
-                recall_query = f"{prior_users[-1]} {message}"
-        recalled_memories = self.memory_engine.recall(recall_query, top_k=6)
-        if recalled_memories:
-            mem_lines = "\n".join(
-                f"- [{m.get('phan_loai', 'Ghi nhớ')}] {m.get('noi_dung', '')}" for m in recalled_memories
-            )
-            system_instruction += (
-                "\n\n### KIẾN THỨC & QUY TẮC KHO ĐÃ HỌC TỪ NGƯỜI DÙNG (tab AI_TriThuc — BẮT BUỘC ƯU TIÊN ÁP DỤNG):\n"
-                f"{mem_lines}\n"
-            )
+        # Tự động nạp các kiến thức đã học liên quan từ bộ nhớ / tab AI_TriThuc (< 1ms) — bỏ qua cho câu hỏi kiến thức chung ngoài kho
+        if not is_general_q:
+            recall_query = message
+            if is_followup:
+                prior_users = [m["text"] for m in self.session_history_text.get(session_id, []) if m.get("role") == "user"]
+                if prior_users:
+                    recall_query = f"{prior_users[-1]} {message}"
+            recalled_memories = self.memory_engine.recall(recall_query, top_k=6)
+            if recalled_memories:
+                mem_lines = "\n".join(
+                    f"- [{m.get('phan_loai', 'Ghi nhớ')}] {m.get('noi_dung', '')}" for m in recalled_memories
+                )
+                system_instruction += (
+                    "\n\n### KIẾN THỨC & QUY TẮC KHO ĐÃ HỌC TỪ NGƯỜI DÙNG (tab AI_TriThuc — BẮT BUỘC ƯU TIÊN ÁP DỤNG):\n"
+                    f"{mem_lines}\n"
+                )
         if needs_tools:
             system_instruction += (
                 "\n- Nếu người dùng dạy quy tắc mới, định nghĩa mã hoặc sửa thông tin sai, hãy gọi công cụ `remember_warehouse_knowledge` để ghi nhớ lâu dài vào Google Sheet `AI_TriThuc`.\n"
