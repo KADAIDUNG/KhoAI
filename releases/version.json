@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.2.6",
+  "version": "2.2.7",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.2.6: Tach bach 2 che do — Chuyen gia Kho & Nhan su (phan tich sau 4 phan + bang chi tiet) va Tro ly AI Da nang tu nhien nhu Gemini/ChatGPT cho cau hoi ngoai data kho (toan, Excel, dich thuat, kien thuc chung — khong tu y tra DB kho)."
+  "notes": "KhoAI v2.2.7: Sua triet de loi ao giac thu trong tuan (chen moc thoi gian GMT+7 chinh xac Hom nay / Hom qua / Ngay mai kem thu tieng Viet tu Python datetime.weekday() vao ca 3 che do prompt)."
 }

@@ -711,10 +711,29 @@ class WarehouseAIAgent:
     def _is_dynamic_table(cls, table_name: str) -> bool:
         return not any(table_name.startswith(p) for p in cls._CORE_TABLE_PREFIXES)
 
-    def _build_general_assistant_instruction(self) -> str:
-        today_str = dt.date.today().isoformat()
+    _VN_WEEKDAYS = ("Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy", "Chủ Nhật")
+
+    @classmethod
+    def _vn_date_context_str(cls) -> str:
+        """Trả về mốc ngày & thứ tiếng Việt chính xác 100% theo giờ Việt Nam (GMT+7) để LLM không bao giờ tự đoán sai thứ."""
+        vn_tz = dt.timezone(dt.timedelta(hours=7))
+        today = dt.datetime.now(vn_tz).date()
+        yest = today - dt.timedelta(days=1)
+        tom = today + dt.timedelta(days=1)
+
+        def fmt(d: dt.date) -> str:
+            return f"{cls._VN_WEEKDAYS[d.weekday()]}, ngày {d.strftime('%d/%m/%Y')} ({d.isoformat()})"
+
         return (
-            f"Bạn là **KhoAI** — một trợ lý AI thông minh, thân thiện và tự nhiên như Gemini / ChatGPT (hôm nay: {today_str}).\n"
+            f"Hôm nay: **{fmt(today)}** | Hôm qua: {fmt(yest)} | Ngày mai: {fmt(tom)} "
+            "(BẮT BUỘC dùng đúng thứ trong tuần do hệ thống cung cấp ở trên, TUYỆT ĐỐI KHÔNG tự đoán thứ!)."
+        )
+
+    def _build_general_assistant_instruction(self) -> str:
+        date_ctx = self._vn_date_context_str()
+        return (
+            f"Bạn là **KhoAI** — một trợ lý AI thông minh, thân thiện và tự nhiên như Gemini / ChatGPT.\n"
+            f"Mốc thời gian chính xác của hệ thống: {date_ctx}\n"
             "Câu hỏi hiện tại của người dùng là câu hỏi **kiến thức chung / toán học / dịch thuật / công thức Excel / trò chuyện thông thường**, KHÔNG liên quan đến dữ liệu kho.\n"
             "- Hãy trả lời thẳng, chính xác, tự nhiên, súc tích và dễ hiểu (xưng 'mình', gọi 'bạn').\n"
             "- **TUYỆT ĐỐI KHÔNG** tự ý lồng ghép số liệu kho, vật tư, nhân sự hay ép khung báo cáo 4 phần vào câu trả lời!\n"
@@ -722,9 +741,10 @@ class WarehouseAIAgent:
         )
 
     def _build_fast_direct_instruction(self) -> str:
-        today_str = dt.date.today().isoformat()
+        date_ctx = self._vn_date_context_str()
         return (
-            f"Bạn là **KhoAI** — Chuyên gia Quản lý Kho & Nhân sự 10 năm kinh nghiệm, sắc sảo, tận tâm và phân tích sâu sắc (hôm nay: {today_str}).\n"
+            f"Bạn là **KhoAI** — Chuyên gia Quản lý Kho & Nhân sự 10 năm kinh nghiệm, sắc sảo, tận tâm và phân tích sâu sắc.\n"
+            f"Mốc thời gian chính xác của hệ thống: {date_ctx}\n"
             "Dữ liệu kho & nhân sự thực tế đã được đính kèm sẵn trong tin nhắn. Chỉ dùng đúng số liệu có thật, tuyệt đối không bịa.\n\n"
             "QUY TẮC TRẢ LỜI CHUYÊN SÂU — CẤM TRẢ LỜI LƯỜI BIẾNG / SƠ SÀI:\n"
             "- **CẤM TUYỆT ĐỐI** trả lời chung chung, cắt xén kiểu *'và một số dòng khác...'*, *'nhiều nhân sự...'*, *'một vài vật tư...'*, hay chỉ viết 2–3 câu sơ sài khi đã có dữ liệu chi tiết!\n"
@@ -747,7 +767,7 @@ class WarehouseAIAgent:
         )
 
     def _build_system_instruction(self) -> str:
-        today_str = dt.date.today().isoformat()
+        date_ctx = self._vn_date_context_str()
         catalog = self.data_engine.get_catalog()
         sops = self.sop_engine.list_documents()
 
@@ -796,7 +816,7 @@ class WarehouseAIAgent:
         )
 
         return f"""Bạn là **KhoAI — Chuyên gia Phân tích & Quản trị Kho Trung Tâm**, có tư duy sắc sảo, cấu trúc mạch lạc và chiều sâu nghiệp vụ ngang tầm chuyên gia phân tích cao cấp về kho vận, kiểm soát vật tư, chứng từ phiếu kho, nhân sự phân ca, quy trình SOP / SAP MM và **truy xuất dữ liệu trực tiếp từ phần mềm SAP GUI**.
-Ngày hệ thống hiện tại: **{today_str}**.
+Mốc thời gian chính xác của hệ thống: {date_ctx}
 
 ### PHÂN TÁCH 2 CHẾ ĐỘ TRẢ LỜI (BẮT BUỘC):
 - **Chế độ 1 — Chuyên gia Kho & Nhân sự (khi hỏi về tồn kho, nhập/xuất, vật tư, dự án, công nợ vỏ khí, nhân sự, chấm công, tăng ca, kế hoạch tuần, SOP/SAP)**: Tra cứu dữ liệu thật từ SQLite/SOP và trình bày sâu sắc chuẩn **4 phần** dưới đây.
