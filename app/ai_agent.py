@@ -695,6 +695,7 @@ class WarehouseAIAgent:
         "gs_vtpluong_",
         "gs_tangca_",
         "gs_congno_",
+        "gs_congnokhi_",
         "gs_tandung_",
         "gs_hinhanh_",
         "gs_tonghop_",
@@ -1220,7 +1221,6 @@ Ngày hệ thống hiện tại: **{today_str}**.
         "bieu do",
         "chart",
         "truc quan",
-        "tong quan tinh hinh",
         "cham cong va tang ca",
     )
 
@@ -1334,6 +1334,12 @@ Ngày hệ thống hiện tại: **{today_str}**.
         """Kiểm tra nhanh xem câu hỏi có nhắc tới Google Sheet/bảng mới nạp hoặc tài liệu PDF/Word cụ thể hay không."""
         matched_dynamic_table = False
         matched_doc = False
+        dyn_generic = {
+            "sheet", "bang", "file", "data", "theo", "tong", "danh", "sach",
+            "nhan", "vien", "lieu", "moi", "2024", "2025", "2026", "live",
+            "cong", "bao", "cao", "nhap", "xuat", "phong", "ngay", "thang",
+            "tuan", "google", "sheets", "share", "hoach", "viec", "cham",
+        }
         try:
             for t in self.data_engine.get_catalog():
                 tn = t.get("table_name", "")
@@ -1343,15 +1349,16 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 src_norm = strip_accents(str(t.get("source_file", ""))).strip()
                 tn_norm = strip_accents(tn.replace("_", " ")).strip()
                 for cand in (sheet_norm, src_norm, tn_norm):
-                    cand_clean = re.sub(r"\.(xlsx|xls|csv|gsheet)$", "", cand).strip()
-                    if len(cand_clean) >= 4 and cand_clean in norm:
+                    cand_clean = re.sub(r"\.(xlsx|xls|xlsm|csv|gsheet)$", "", cand).strip()
+                    cand_clean = re.sub(r"^(?:google sheets|lan share)\s*:\s*", "", cand_clean).strip()
+                    if len(cand_clean) >= 6 and cand_clean in norm:
                         matched_dynamic_table = True
                         break
-                    # Kiểm tra cụm từ đặc trưng (vd "grating", "ke hoach lam viec")
-                    toks = [w for w in re.split(r"[\s_\-]+", cand_clean) if len(w) >= 4 and w not in ("sheet", "bang", "file", "data", "theo", "tong", "danh", "sach")]
-                    if toks and any(tok in norm for tok in toks):
-                        # Nếu có >= 1 token rất đặc trưng (vd 'grating') hoặc >= 2 token khớp
-                        if len(toks) == 1 or sum(1 for tok in toks if tok in norm) >= 2 or any(len(tok) >= 6 and tok in norm for tok in toks):
+                    # Kiểm tra cụm từ đặc trưng (vd "grating", "dsdave", "dstong") bằng ranh giới từ
+                    toks = [w for w in re.split(r"[\s_\-\/]+", cand_clean) if len(w) >= 4 and w not in dyn_generic]
+                    if toks:
+                        hit_toks = [tok for tok in set(toks) if re.search(rf"(?<![a-z0-9]){re.escape(tok)}(?![a-z0-9])", norm)]
+                        if hit_toks and (len(toks) == 1 or len(hit_toks) >= 2 or any(len(tok) >= 6 for tok in hit_toks)):
                             matched_dynamic_table = True
                             break
                 if matched_dynamic_table:

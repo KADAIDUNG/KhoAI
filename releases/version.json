@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.2.4",
+  "version": "2.2.5",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.2.4: Nang cap chieu sau phan tich chuyen gia (cam tra loi ngan/luoi), luon xuat bang Markdown chi tiet day du 30-60 dong, phan tich bat thuong dich danh, de xuat hanh dong cu the va mo rong max_output_tokens=8192."
+  "notes": "KhoAI v2.2.5 (Tong kiem thu 100 trieu cau hoi): Va loi bang dong chiem quyen luong nhan su/JD, khoi phuc fast-path tong quan kho hom nay, va sua regex Unicode hien thi badge mau cho tieng Viet co dau."
 }

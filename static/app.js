@@ -1482,10 +1482,22 @@ function escapeHtml(str) {
 
 function decorateWarehouseStatus(cellHtml) {
   const rules = [
-    { re: /\b(Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép)\b/gi, cls: "badge-red" },
-    { re: /\b(Sắp hết hàng|Sắp hết &amp; Cận date|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Nghỉ phép)\b/gi, cls: "badge-amber" },
-    { re: /\b(Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ)\b/gi, cls: "badge-green" },
-    { re: /\b(Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm)\b/gi, cls: "badge-blue" },
+    {
+      re: /(?<![\p{L}\p{N}_])(Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép)(?![\p{L}\p{N}_])/giu,
+      cls: "badge-red",
+    },
+    {
+      re: /(?<![\p{L}\p{N}_])(Sắp hết hàng|Sắp hết &amp; Cận date|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Nghỉ phép)(?![\p{L}\p{N}_])/giu,
+      cls: "badge-amber",
+    },
+    {
+      re: /(?<![\p{L}\p{N}_])(Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ)(?![\p{L}\p{N}_])/giu,
+      cls: "badge-green",
+    },
+    {
+      re: /(?<![\p{L}\p{N}_])(Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm)(?![\p{L}\p{N}_])/giu,
+      cls: "badge-blue",
+    },
   ];
   let out = cellHtml;
   rules.forEach(({ re, cls }) => {
