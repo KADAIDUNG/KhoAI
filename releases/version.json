@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.2.3",
+  "version": "2.2.4",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.2.3 (Chien dich 10 trieu cau test): Va 10 loi edge-case NLP (ten trung dau Hung/Hung, chi Y, chan nham Canh bao/Ghi nho, danh sach 24 nhan su, tu khoa hien con), bao mat xuat Excel (chong Formula Injection & loi XML, cot Gio DK/Thuc te dang so SUM duoc) va badge trang thai HR/Tang ca."
+  "notes": "KhoAI v2.2.4: Nang cap chieu sau phan tich chuyen gia (cam tra loi ngan/luoi), luon xuat bang Markdown chi tiet day du 30-60 dong, phan tich bat thuong dich danh, de xuat hanh dong cu the va mo rong max_output_tokens=8192."
 }

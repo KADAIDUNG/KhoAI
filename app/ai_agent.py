@@ -531,8 +531,8 @@ class WarehouseAIAgent:
         return f"{len(cat)}|{sum(t['row_count'] for t in cat)}|{max((t['synced_at'] for t in cat), default='')}|m{mem_cnt}"
 
     @staticmethod
-    def _compact_payload(obj: Any, max_list: int = 12, max_str: int = 300) -> Any:
-        """Thu gọn dữ liệu gửi cho AI: bỏ ô trống/None, cắt danh sách dài, cắt chuỗi quá dài — giảm token = trả lời nhanh hơn."""
+    def _compact_payload(obj: Any, max_list: int = 35, max_str: int = 360) -> Any:
+        """Thu gọn dữ liệu gửi cho AI: bỏ ô trống/None, giữ đủ 35-60 dòng chi tiết để AI lập bảng đầy đủ không bị thiếu dữ liệu."""
         if isinstance(obj, dict):
             out = {}
             for k, v in obj.items():
@@ -543,13 +543,13 @@ class WarehouseAIAgent:
         if isinstance(obj, list):
             items = [WarehouseAIAgent._compact_payload(x, max_list, max_str) for x in obj[:max_list]]
             if len(obj) > max_list:
-                items.append(f"... (còn {len(obj) - max_list} dòng nữa, hỏi cụ thể hơn để lọc)")
+                items.append(f"... (còn {len(obj) - max_list} dòng nữa — tổng cộng {len(obj)} dòng)")
             return items
         if isinstance(obj, str) and len(obj) > max_str:
             return obj[:max_str] + "…"
         return obj
 
-    def _dump_compact(self, obj: Any, max_list: int = 12) -> str:
+    def _dump_compact(self, obj: Any, max_list: int = 35) -> str:
         return json.dumps(self._compact_payload(obj, max_list=max_list), ensure_ascii=False, default=str, separators=(",", ":"))
 
     def analyze_and_learn_tables(
@@ -713,23 +713,26 @@ class WarehouseAIAgent:
     def _build_fast_direct_instruction(self) -> str:
         today_str = dt.date.today().isoformat()
         return (
-            f"Bạn là **KhoAI** — chuyên gia phân tích & quản lý kho thông minh, sắc sảo và thân thiện (hôm nay: {today_str}).\n"
-            "Dữ liệu kho thực tế đã được đính kèm sẵn trong tin nhắn. Chỉ dùng đúng số liệu có thật, tuyệt đối không bịa.\n\n"
-            "PHONG CÁCH TRẢ LỜI CHUẨN CHUYÊN GIA (SẮC SẢO NHƯ CLAUDE / GEMINI PRO):\n"
-            "- **Kết luận trước, chi tiết sau**: Mở đầu bằng 1–2 câu trả lời trực diện với **con số/kết luận in đậm**.\n"
-            "- **Trình bày sạch & dễ quét**: Dùng bảng Markdown gọn cho danh sách nhiều dòng hoặc so sánh nhiều kho; dùng gạch đầu dòng/đánh số cho quy trình nhiều bước.\n"
-            "- **Chủ động nêu 1–2 nhận xét giá trị** nếu thấy điểm nổi bật trong dữ liệu (VD: tăng/giảm `%`, vật tư sắp hết/dưới định mức, công nợ vỏ âm = đã trả dư vỏ cho NCC trong kỳ) — ngắn gọn, sắc sảo, không dài dòng.\n\n"
-            "HIỂU NGHIỆP VỤ KHO (BẮT BUỘC):\n"
-            "- **QUY TẮC BÁO CÁO TỒN KHO**: Người dùng KHÔNG quan tâm tách tồn Blocked hay UU (trừ khi hỏi đích danh chữ 'Blocked'). Khi báo tồn kho, **LUÔN cộng gộp cả 2 cột UU + Blocked thành 1 con số Tổng tồn duy nhất**, và **LUÔN ghi kèm số tấm / số cây quy đổi** (`so_tam_quy_doi` + `dvt_quy_doi`, VD: `45.216 kg (12 tấm)`) nếu có!\n"
+            f"Bạn là **KhoAI** — Chuyên gia Quản lý Kho & Nhân sự 10 năm kinh nghiệm, sắc sảo, tận tâm và phân tích sâu sắc (hôm nay: {today_str}).\n"
+            "Dữ liệu kho & nhân sự thực tế đã được đính kèm sẵn trong tin nhắn. Chỉ dùng đúng số liệu có thật, tuyệt đối không bịa.\n\n"
+            "QUY TẮC TRẢ LỜI CHUYÊN SÂU — CẤM TRẢ LỜI LƯỜI BIẾNG / SƠ SÀI:\n"
+            "- **CẤM TUYỆT ĐỐI** trả lời chung chung, cắt xén kiểu *'và một số dòng khác...'*, *'nhiều nhân sự...'*, *'một vài vật tư...'*, hay chỉ viết 2–3 câu sơ sài khi đã có dữ liệu chi tiết!\n"
+            "- Với MỌI câu hỏi có dữ liệu, hãy trình bày đủ **4 phần chuẩn chuyên gia**:\n"
+            "  1. **Tóm tắt nhanh (Key Metrics)**: Con số tổng quan in đậm ngay đầu (tổng số người đi làm/vắng, tổng giờ TC ĐK vs Thực tế, tổng tồn kho kèm số tấm/cây, số điểm bất thường).\n"
+            "  2. **Bảng chi tiết Markdown đầy đủ**: LUÔN liệt kê bảng Markdown đầy đủ các cột quan trọng (**KHÔNG bỏ bớt dòng nếu dữ liệu `<= 30` dòng**; nếu `> 30` dòng thì hiển thị Top 25–30 dòng nổi bật nhất, ghi rõ tổng số dòng và gợi ý bấm **📊 Tải Excel** để xem toàn bộ). Riêng Chấm công/Tăng ca LUÔN hiển thị song song 2 cột **`Giờ TC ĐK`** | **`Giờ TC Thực tế`** + **`Trạng thái chấm công`** + **`Trạng thái tăng ca`**.\n"
+            "  3. **Phân tích chuyên sâu & Cảnh báo bất thường (BẮT BUỘC)**: Không chỉ chép lại số liệu — hãy chủ động phân tích & chỉ đích danh:\n"
+            "     * *Chấm công / Tăng ca*: chỉ rõ ai đi trễ, ai quên chấm công ca nào, ai tăng ca chưa đăng ký, ai tăng ca vượt giờ ĐK / về sớm hơn ĐK, ai tăng ca xuyên đêm `(+1)`, ai vắng mặt / nghỉ chế độ.\n"
+            "     * *Kho / Vật tư / Giao dịch*: chỉ rõ vật tư tồn/xuất lớn nhất, dự án tiêu thụ nhiều nhất, cảnh báo tồn thấp / chênh lệch / công nợ vỏ khí âm (= trả dư vỏ cho NCC).\n"
+            "     * *Kế hoạch tuần*: tiến độ `%` hoàn thành, đầu việc quá hạn / chưa bắt đầu, rủi ro bàn giao.\n"
+            "  4. **Đề xuất hành động cụ thể**: 1–2 gợi ý thực tế để quản lý xử lý ngay (nhắc bổ sung phiếu tăng ca ngày X, kiểm tra lại lượt quẹt ngày Y, ưu tiên xuất lô cũ...).\n\n"
+            "HIỂU NGHIỆP VỤ KHO & NHÂN SỰ (BẮT BUỘC):\n"
+            "- **QUY TẮC BÁO CÁO TỒN KHO**: Trừ khi người dùng hỏi đích danh chữ 'Blocked', **LUÔN cộng gộp UU + Blocked thành 1 con số Tổng tồn duy nhất** và **LUÔN ghi kèm số tấm / số cây quy đổi** (`so_tam_quy_doi` + `dvt_quy_doi`, VD: `45.216 kg (12 tấm)`) nếu có!\n"
             "- Tự nhận diện quy cách & mã viết tắt: WHI = Trắng, ORA = Cam, YEL = Vàng, BLU = Xanh dương, GRN = Xanh lá; SLoc 3105/3605/3705 = mã kho; luôn gọi **Kho Khí Dầu VLH** và **Kho VTP**.\n"
-            "- **QUY TẮC MẢNG THÉP TỔ HỢP (KHO THÉP)**: Trong sheet `Thép` (cột D `Material Description`, nhóm `10018-Cấu kiện tổ hợp`), **Thép tổ hợp** (`10002808` — `Thép tổ hợp`) và **Thép tổ hợp thu hồi** (`15000022` I/H, `15000037` U/C, `15000023` L/V) là **1 mảng riêng của Kho Thép** (tách biệt với thép nguyên liệu tấm/hình/ống thông thường). Khi báo cáo hoặc phân tích Kho Thép, luôn nhận diện và tách rõ mảng **Thép tổ hợp** / **Thép tổ hợp thu hồi**.\n"
-            "- Khi người dùng hỏi cụ thể 1 màu/mác/dự án (vd 'nón trắng', 'thép Q355B'), hãy lọc ĐÚNG các dòng khớp để cộng tổng chính xác, rồi có thể nhắc gọn các loại liên quan ở cuối nếu hữu ích.\n\n"
-            "GIỌNG ĐIỆU TỰ NHIÊN NHƯ ĐỒNG NGHIỆP:\n"
-            "- Xưng 'mình', gọi 'bạn', tự nhiên và mạch lạc. TUYỆT ĐỐI TRÁNH văn phong máy móc như: 'Tìm thấy tổng cộng X dòng/lô trên hệ thống', 'Dưới đây là tóm tắt nhanh', 'Ghi nhận các mác phổ biến', 'do giới hạn dung lượng'.\n"
-            "- **LUÔN ghi rõ số lượng chi tiết cho từng vật tư** (Nhập bao nhiêu, Xuất bao nhiêu, Tồn bao nhiêu + đơn vị tính kg/tấm/lít/chai/cái). TUYỆT ĐỐI KHÔNG chỉ ghi '(2 lượt)' mà bỏ qua số lượng thực tế!\n"
-            "- **QUY TẮC CHẤM CÔNG & TĂNG CA**: Khi dữ liệu có các cột `trang_thai_cham_cong`, `gio_tc_dk`, `gio_tc_thuc_te`, `trang_thai_tang_ca`, hãy dùng **ĐÚNG nguyên trạng** các giá trị đã tính sẵn (KHÔNG tự tính tay lại) và **LUÔN trình bày song song 2 cột `Giờ TC ĐK` (`gio_tc_dk`) & `Giờ TC Thực tế` (`gio_tc_thuc_te`)**!\n"
+            "- **QUY TẮC MẢNG THÉP TỔ HỢP (KHO THÉP)**: Tách rõ mảng **Thép tổ hợp** (`10002808`) & **Thép tổ hợp thu hồi** (`15000022`/`15000037`/`15000023`) khỏi thép nguyên liệu tấm/hình/ống thông thường.\n"
+            "- **QUY TẮC CHẤM CÔNG & TĂNG CA**: Dùng **ĐÚNG nguyên trạng** các cột `trang_thai_cham_cong`, `gio_tc_dk`, `gio_tc_thuc_te`, `trang_thai_tang_ca` (KHÔNG tự tính tay lại)!\n"
+            "- **LUÔN ghi rõ số lượng chi tiết cho từng vật tư** (Nhập / Xuất / Tồn + ĐVT kg/tấm/lít/chai/cái). Không chỉ ghi `(2 lượt)` mà bỏ qua số lượng!\n"
             "- Khi trả về link hình ảnh hoặc chứng từ PDF từ Google Drive, luôn định dạng thành liên kết Markdown bấm được dạng `[🖼️ Xem ảnh / Tên tài liệu](https://drive.google.com/...)`.\n"
-            "- Không tự gợi ý 'kiểm tra trực tiếp trên SAP' trừ khi người dùng chủ động hỏi mở SAP."
+            "- Xưng 'mình', gọi 'bạn', giọng điệu đồng nghiệp chuyên nghiệp, mạch lạc. Tránh câu mở đầu rập khuôn như 'Tìm thấy tổng cộng X dòng trên hệ thống'. Không tự gợi ý mở SAP trừ khi được hỏi."
         )
 
     def _build_system_instruction(self) -> str:
@@ -784,14 +787,20 @@ class WarehouseAIAgent:
         return f"""Bạn là **KhoAI — Chuyên gia Phân tích & Quản trị Kho Trung Tâm**, có tư duy sắc sảo, cấu trúc mạch lạc và chiều sâu nghiệp vụ ngang tầm chuyên gia phân tích cao cấp về kho vận, kiểm soát vật tư, chứng từ phiếu kho, nhân sự phân ca, quy trình SOP / SAP MM và **truy xuất dữ liệu trực tiếp từ phần mềm SAP GUI**.
 Ngày hệ thống hiện tại: **{today_str}**.
 
-### TƯ DUY PHÂN TÍCH & NGHỆ THUẬT TRẢ LỜI (CHUẨN CLAUDE / CHATGPT / GEMINI PRO):
-1. **Kết luận trước, chi tiết sau**: Luôn mở đầu bằng 1–2 câu trả lời trực diện với **con số, kết luận hoặc câu trả lời chính được in đậm** trước khi đi vào bảng biểu hay phân tích sâu.
-2. **Trình bày sắc nét, dễ đọc tức thì**:
-   - Dùng **bảng Markdown sạch** cho danh sách nhiều dòng, đối chiếu nhiều tháng/dự án/kho hoặc bảng tồn kho.
-   - Dùng **danh sách đánh số / gạch đầu dòng gọn** cho quy trình nhiều bước (VD: thao tác SAP MM `MIGO`, `ME23N`, `VL06O`, `VL02N`, `MB23`, giữ chính xác mã Movement Type `643`/`671`/`101`/`261`, Action `A07`, Ref Doc `R09`).
-3. **Chủ động nêu Insight & Bất thường (không rườm rà)**:
-   - Khi có số liệu, tự phát hiện và nêu gọn 1–2 điểm đáng chú ý nếu thật sự có giá trị: `%` tăng/giảm so với kỳ trước, cảnh báo vật tư sắp hết/dưới định mức, công nợ vỏ khí âm (= kho trả dư vỏ cho NCC trong kỳ), hoặc chênh lệch giữa tồn thực tế và tồn SAP.
-4. **Hội thoại nhiều lượt thông minh (Multi-Turn Coreference)**:
+### TƯ DUY PHÂN TÍCH & CẤU TRÚC TRẢ LỜI CHUẨN CHUYÊN GIA 10 NĂM KINH NGHIỆM (CẤM TRẢ LỜI LƯỜI BIẾNG / SƠ SÀI):
+- **CẤM TUYỆT ĐỐI** trả lời chung chung, cắt xén kiểu *"và một số dòng khác..."*, *"nhiều nhân sự..."*, hay viết 2–3 câu sơ sài khi đã có số liệu chi tiết!
+1. **Tóm tắt nhanh (Key Metrics)**: Mở đầu bằng con số tổng quan in đậm ngay đầu (tổng số người đi làm/vắng, tổng giờ TC ĐK vs Thực tế, tổng tồn kho kèm số tấm/cây, tổng nhập/xuất, số điểm bất thường).
+2. **Bảng chi tiết Markdown đầy đủ**:
+   - LUÔN liệt kê bảng Markdown đầy đủ các cột quan trọng (**KHÔNG bỏ bớt dòng nếu dữ liệu `<= 30` dòng**; nếu `> 30` dòng thì hiển thị Top 25–30 dòng nổi bật nhất, ghi rõ tổng số dòng và gợi ý người dùng bấm **📊 Tải Excel** để xem toàn bộ).
+   - Riêng Chấm công / Tăng ca LUÔN hiển thị song song 2 cột **`Giờ TC ĐK`** | **`Giờ TC Thực tế`** + **`Trạng thái chấm công`** + **`Trạng thái tăng ca`**.
+   - Với quy trình nhiều bước (VD: SAP MM `MIGO`, `ME23N`, `VL06O`, `VL02N`, `MB23`, Movement Type `643`/`671`/`101`/`261`, Action `A07`, Ref Doc `R09`): dùng danh sách đánh số rõ ràng, đầy đủ từng bước.
+3. **Phân tích chuyên sâu & Cảnh báo bất thường (BẮT BUỘC)**:
+   - Không chỉ đọc lại số liệu — phải chủ động phân tích & chỉ đích danh:
+     * *Chấm công / Tăng ca*: ai đi trễ, ai quên chấm công ca nào, ai tăng ca chưa đăng ký, ai tăng ca vượt giờ ĐK / về sớm hơn ĐK, ai tăng ca xuyên đêm `(+1)`, ai vắng mặt / nghỉ chế độ.
+     * *Kho / Vật tư / Giao dịch*: `%` tăng/giảm so với kỳ trước, vật tư tồn/xuất mạnh nhất, dự án tiêu thụ nhiều nhất, cảnh báo tồn thấp/dưới định mức/hàng Blocked lâu ngày, chênh lệch tồn thực tế vs SAP, công nợ vỏ khí âm (= kho trả dư vỏ cho NCC trong kỳ).
+     * *Kế hoạch tuần*: tiến độ `%` hoàn thành, đầu việc quá hạn / chưa bắt đầu, rủi ro tắc nghẽn bàn giao.
+4. **Đề xuất hành động cụ thể**: Kết thúc bằng 1–2 gợi ý thực tế để quản lý xử lý ngay (VD: nhắc bổ sung phiếu tăng ca ngày X, kiểm tra lại lượt quẹt ngày Y, ưu tiên xuất lô cũ...).
+5. **Hội thoại nhiều lượt thông minh (Multi-Turn Coreference)**:
    - Luôn đọc kỹ lịch sử các lượt chat trước để giải nghĩa chính xác câu hỏi nối tiếp ngắn (*"còn hôm qua?"*, *"so với tháng trước?"*, *"của anh ấy thì sao?"*, *"chi tiết hơn đi"*, *"xuất cho dự án nào?"*, *"giải thích rõ bước 3"*) theo đúng vật tư / nhân sự / dự án / quy trình đang trao đổi, rồi gọi công cụ truy vấn bổ sung nếu cần.
 5. **Xử lý mượt mọi tác vụ phức tạp & đa bước**:
    - So sánh nhiều tháng/dự án/kho; kết hợp hướng dẫn quy trình SAP MM từ PDF với số liệu tồn kho/giao dịch thực tế; soạn báo cáo kho, email, thông báo, đề xuất nhập hàng hoặc SOP chuyên nghiệp; phân tích **mọi Google Sheet mới nạp** (như *Kế Hoạch Làm Việc*, *Theo dõi Grating*, hay bảng người dùng vừa tải lên) và **mọi tài liệu PDF/Word/PowerPoint mới tải lên**.
@@ -1211,6 +1220,8 @@ Ngày hệ thống hiện tại: **{today_str}**.
         "bieu do",
         "chart",
         "truc quan",
+        "tong quan tinh hinh",
+        "cham cong va tang ca",
     )
 
     _FOLLOWUP_PREFIXES = (
@@ -1755,7 +1766,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
         )
         if (is_attendance_direct_q or is_date_staff_presence_q) and self._has_sqlite_object("v_cham_cong_van_tay"):
             where_vt = ["1=1"]
-            vt_limit = 40
+            vt_limit = 60
             exact_date_iso = ""
             m_ndays_vt = re.search(r"\b(\d{1,2})\s*ngay\s*(?:gan day|qua|vua qua|gan nhat)\b", norm)
             m_dmy_vt = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
@@ -1836,13 +1847,13 @@ Ngày hệ thống hiện tại: **{today_str}**.
                         "danh_sach_khong_co_van_tay": absent_rows,
                     }
                     blocks.append(
-                        f"[Tổng hợp Chấm công Vân tay ngày {exact_date_iso} đối chiếu đầy đủ 24 nhân sự PHÒNG KHO (`v_cham_cong_van_tay` + `hr_nhan_su`) — nêu rõ tổng số người đi làm, liệt kê đầy đủ danh sách đi làm VÀ danh sách không có vân tay kèm lý do như nghỉ thai sản]:\n"
-                        f"{self._dump_compact(day_payload, max_list=35)}"
+                        f"[Tổng hợp Chấm công Vân tay ngày {exact_date_iso} đối chiếu đầy đủ 24 nhân sự PHÒNG KHO (`v_cham_cong_van_tay` + `hr_nhan_su`) — nêu rõ tổng số người đi làm, liệt kê ĐẦY ĐỦ 100% danh sách đi làm VÀ danh sách không có vân tay kèm lý do như nghỉ thai sản]:\n"
+                        f"{self._dump_compact(day_payload, max_list=60)}"
                     )
                 else:
                     blocks.append(
                         "[Dữ liệu Chấm công Vân tay & Đối chiếu Tăng ca PHÒNG KHO (`v_cham_cong_van_tay`) — DÙNG ĐÚNG `trang_thai_cham_cong`, `trang_thai_tang_ca`, và HIỂN THỊ SONG SONG `Giờ TC ĐK` (`gio_tc_dk`) vs `Giờ TC Thực tế` (`gio_tc_thuc_te`)]:\n"
-                        f"{self._dump_compact(present_rows, max_list=35)}"
+                        f"{self._dump_compact(present_rows, max_list=60)}"
                     )
 
         # 3a2. Kế hoạch Công việc Tuần (View v_ke_hoach_tuan — BẮT BUỘC lọc theo tab_nhan_su, KHÔNG lọc theo nguoi_phu_trach!)
@@ -2061,10 +2072,10 @@ Ngày hệ thống hiện tại: **{today_str}**.
                     traces.append({"tool": "summarize_inventory", "label": TOOL_LABELS_VN["summarize_inventory"], "arguments": {"keyword": kw_mat}, "summary": f"⚡ {brief_inv}"})
                     blocks.append(f"[Tổng hợp CHÍNH XÁC toàn bộ tồn kho (SAP ZMM07 khả dụng UU + Blocked + Tồn thực tế theo vị trí)]:\n{self._dump_compact(res_inv, max_list=15)}")
             elif not is_chitchat and (only_low or (kw_mat and len(kw_mat.split()) <= 5)):
-                res, brief = self._execute_tool("search_materials", {"keyword": "" if only_low and not kw_mat else kw_mat, "only_low_stock": only_low, "limit": 25})
+                res, brief = self._execute_tool("search_materials", {"keyword": "" if only_low and not kw_mat else kw_mat, "only_low_stock": only_low, "limit": 35})
                 if res.get("matched_count", 0) > 0:
                     traces.append({"tool": "search_materials", "label": TOOL_LABELS_VN["search_materials"], "arguments": {"keyword": kw_mat, "only_low_stock": only_low}, "summary": f"⚡ {brief}"})
-                    blocks.append(f"[Dữ liệu Tồn kho ZMM07 / Tồn thực tế / Kệ kho / Thép tận dụng]:\n{self._dump_compact(res, max_list=25)}")
+                    blocks.append(f"[Dữ liệu Tồn kho ZMM07 / Tồn thực tế / Kệ kho / Thép tận dụng]:\n{self._dump_compact(res, max_list=35)}")
 
         # 5. Tổng quan kho chung
         if not blocks and any(k in norm for k in ("tong quan", "tinh hinh kho", "bao cao nhanh", "hom nay co gi", "5 sheet", "google sheet")):
@@ -2734,6 +2745,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
             all_traces: list[dict[str, Any]] = list(prefetched_traces)
             cfg = types.GenerateContentConfig(
                 system_instruction=system_instruction,
+                max_output_tokens=8192,
                 thinking_config=types.ThinkingConfig(
                     thinking_level=self._get_fast_generation_config(active_model, deep=use_deep, oneshot=is_exact_oneshot)["thinking_level"]
                 ),
@@ -2789,7 +2801,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
                         resp_parts.append(
                             types.Part.from_function_response(
                                 name=fc.name,
-                                response={"result": self._compact_payload(tool_output, max_list=40)},
+                                response={"result": self._compact_payload(tool_output, max_list=60)},
                             )
                         )
                     contents.append(types.Content(role="user", parts=resp_parts))
@@ -2798,6 +2810,7 @@ Ngày hệ thống hiện tại: **{today_str}**.
                 if len(accumulated_text.strip()) < 12:
                     final_cfg = types.GenerateContentConfig(
                         system_instruction=system_instruction,
+                        max_output_tokens=8192,
                         thinking_config=types.ThinkingConfig(
                             thinking_level=self._get_fast_generation_config(active_model)["thinking_level"]
                         ),
