@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.3.1",
+  "version": "2.4.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.3.1: Go bo hoan toan tinh nang Bao cao sang Phu kho theo yeu cau; giu nguyen 100% tinh nang hien thi Nguon du lieu thuc te o cuoi moi cau tra loi du lieu kho/nhan su/SOP va 7 semantic views chuan."
+  "notes": "KhoAI v2.4.0: Dai tu tinh gon System Prompt giam 66% (con 9.2K ky tu, an toan bo bang tho noi bo de chong query nham), luat thep ton kho 100% tu v_ton_kho, va che do 'Hoi gi tra loi DUNG cai do' (gon sac net khi hoi thang, du bang chi tiet khi tra cuu nhieu dong, giu nguyen Nguon du lieu)."
 }
