@@ -29,6 +29,7 @@ from pydantic import BaseModel
 from app.ai_agent import WarehouseAIAgent
 from app.chat_history import ChatHistoryStore
 from app.cloud_lan_bridge import pull_lan_snapshot_from_cloud, push_lan_snapshot_to_cloud
+from app.daily_report_engine import ingest_phu_kho_report, looks_like_phu_kho_report, sync_phu_kho_reports_into_sqlite
 from app.config import APP_VERSION, BASE_DIR, ENV_PATH, EXCEL_DIR, GSHEETS_DIR, SOP_DIR, ensure_directories, get_settings, reload_env, update_settings
 from app.data_engine import WarehouseDataEngine
 from app.doc_reader import SUPPORTED_DOC_EXTS
@@ -174,6 +175,7 @@ async def lifespan(app: FastAPI):
         else:
             # 1. Nạp ngay bản sao lưu nén từ AI_CloudCache (~0.3s -> có ngay Nhân sự + v_cham_cong_van_tay + 14 SOP/ISO)
             await asyncio.to_thread(pull_lan_snapshot_from_cloud, data_engine, sop_engine, False)
+            await asyncio.to_thread(sync_phu_kho_reports_into_sqlite, data_engine, True)
             # 2. Sau đó mới đồng bộ nền Google Drive Cache (chỉ 3 thư mục thiết yếu)
             await asyncio.to_thread(drive_mirror.pull_from_drive_to_cache)
             await asyncio.to_thread(sop_engine.reload_if_changed)
@@ -198,7 +200,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.2.7",
+    version="2.3.0",
     lifespan=lifespan,
 )
 
@@ -227,7 +229,7 @@ def _is_local_request(request: Request) -> bool:
 @app.middleware("http")
 async def _mobile_pin_guard_middleware(request: Request, call_next):
     path = request.url.path
-    if path.startswith("/api/") and not path.startswith("/api/auth/") and path != "/api/system/check-update":
+    if path.startswith("/api/") and not path.startswith("/api/auth/") and path not in {"/api/system/check-update", "/api/hr/daily-report/ingest"}:
         pin = _get_access_pin()
         if pin and not _is_local_request(request):
             provided = (request.headers.get("x-khoai-pin") or request.cookies.get("khoai_pin") or "").strip()
@@ -1698,6 +1700,117 @@ def open_full_ui_window(request: Request):
         return {"ok": True, "url": base}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+@app.post("/api/hr/daily-report/ingest")
+async def ingest_daily_phu_kho_report_endpoint(request: Request):
+    """Nhận báo cáo sáng Phụ kho tự động từ MacroDroid (Zalo KHO DD SHIPYARD — Phạm Tài) hoặc nhập tay."""
+    ctype = (request.headers.get("content-type") or "").lower()
+    payload: dict[str, Any] = {}
+    if "application/json" in ctype:
+        try:
+            raw_json = await request.json()
+            if isinstance(raw_json, dict):
+                payload = raw_json
+        except Exception:
+            payload = {}
+    else:
+        try:
+            form = await request.form()
+            payload = {k: str(v) for k, v in form.items()}
+        except Exception:
+            raw_body = (await request.body()).decode("utf-8", errors="ignore").strip()
+            if raw_body.startswith("{"):
+                try:
+                    payload = json.loads(raw_body)
+                except Exception:
+                    payload = {"text": raw_body}
+            else:
+                payload = {"text": raw_body}
+
+    # Xác thực PIN/token nhẹ cho MacroDroid khi server có đặt KHOAI_ACCESS_PIN
+    pin = _get_access_pin()
+    if pin and not _is_local_request(request):
+        provided = (
+            str(payload.get("token") or "").strip()
+            or (request.headers.get("x-khoai-pin") or "").strip()
+            or (request.cookies.get("khoai_pin") or "").strip()
+        )
+        if provided != pin:
+            raise HTTPException(status_code=401, detail="Thiếu hoặc sai mã token/PIN Phòng Kho.")
+
+    text = str(payload.get("text") or payload.get("message") or payload.get("body") or "").strip()
+    title = str(payload.get("title") or "").strip()
+    sender = str(payload.get("sender") or "").strip()
+    default_date = str(payload.get("date") or "").strip() or None
+
+    if not text:
+        raise HTTPException(status_code=400, detail="Thiếu nội dung báo cáo (text).")
+
+    # Nếu gọi từ MacroDroid có truyền title/sender -> lọc đúng nhóm KHO DD SHIPYARD hoặc Phạm Tài
+    if title or sender:
+        meta_norm = strip_accents(f"{title} {sender} {text[:80]}")
+        is_target_group = any(
+            k in meta_norm
+            for k in ("kho dd shipyard", "pham tai", "pham quoc tai")
+        )
+        if not is_target_group:
+            return {"ok": False, "ignored": True, "reason": "Không phải tin nhắn từ nhóm KHO DD SHIPYARD / Phạm Tài."}
+    else:
+        if not looks_like_phu_kho_report(text):
+            return {"ok": False, "ignored": True, "reason": "Nội dung không khớp mẫu báo cáo sáng Phụ kho."}
+
+    nguon = f"Zalo {title}" if title else "Zalo KHO DD SHIPYARD"
+    nguoi_bc = sender or "Phạm Quốc Tài"
+    res = await asyncio.to_thread(
+        ingest_phu_kho_report,
+        data_engine,
+        text,
+        default_date,
+        nguoi_bc,
+        nguon,
+        True,
+    )
+    return res
+
+
+@app.get("/api/hr/daily-report")
+def get_daily_phu_kho_report_endpoint(date: str = Query(default="")):
+    """Trả về báo cáo sáng Phụ kho mới nhất hoặc theo ngày ?date=YYYY-MM-DD (kèm đối chiếu vân tay)."""
+    conn = data_engine._connect(readonly=True)
+    try:
+        has_view = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='view' AND name='v_bao_cao_phu_kho'"
+        ).fetchone()
+        if not has_view:
+            return {"ok": True, "date": date, "total_records": 0, "so_nghi": 0, "so_di_lam": 0, "records": []}
+
+        target_date = date.strip()[:10]
+        if not target_date:
+            row_max = conn.execute("SELECT MAX(ngay) FROM v_bao_cao_phu_kho").fetchone()
+            target_date = str(row_max[0] or "") if row_max else ""
+        if not target_date:
+            return {"ok": True, "date": "", "total_records": 0, "so_nghi": 0, "so_di_lam": 0, "records": []}
+
+        rows = [
+            {k: v for k, v in dict(r).items() if k != "_search_norm"}
+            for r in conn.execute(
+                "SELECT * FROM v_bao_cao_phu_kho WHERE ngay = ? ORDER BY trang_thai DESC, ho_ten ASC",
+                (target_date,),
+            ).fetchall()
+        ]
+        so_nghi = sum(1 for r in rows if r.get("trang_thai") == "Nghỉ")
+        so_di_lam = sum(1 for r in rows if r.get("trang_thai") == "Đi làm")
+        return {
+            "ok": True,
+            "date": target_date,
+            "total_records": len(rows),
+            "so_nghi": so_nghi,
+            "so_di_lam": so_di_lam,
+            "records": rows,
+        }
+    finally:
+        conn.close()
 
 
 # -------------------- STATIC FRONTEND --------------------

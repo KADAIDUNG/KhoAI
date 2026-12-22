@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.2.7",
+  "version": "2.3.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.2.7: Sua triet de loi ao giac thu trong tuan (chen moc thoi gian GMT+7 chinh xac Hom nay / Hom qua / Ngay mai kem thu tieng Viet tu Python datetime.weekday() vao ca 3 che do prompt)."
+  "notes": "KhoAI v2.3.0: Thu thap tu dong Bao cao sang Phu kho (Zalo KHO DD SHIPYARD - Pham Tai) qua MacroDroid / dan truc tiep vao chat, dong bo 2 chieu AI_TriThuc + view v_bao_cao_phu_kho doi chieu van tay, va tu dong gan block Nguon du lieu thuc te o cuoi moi cau tra loi du lieu."
 }

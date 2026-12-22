@@ -13,6 +13,7 @@ from google.genai import types
 from google.genai.types import HttpOptions, HttpRetryOptions
 
 from app.config import VALID_MODEL_IDS, get_settings
+from app.daily_report_engine import ingest_phu_kho_report, looks_like_phu_kho_report
 from app.data_engine import WarehouseDataEngine
 from app.instant_answer import needs_reasoning, render_instant_answer
 from app.memory_engine import WarehouseMemoryEngine
@@ -851,7 +852,7 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
    - Tuyệt đối không bịa số liệu. Nếu `execute_readonly_sql` trả về `returned_rows: 0` kèm `zero_row_diagnostics` (`first_rows`, `last_rows`, hoặc giá trị mẫu distinct), hãy **đọc kỹ dữ liệu mẫu thật** để kiểm tra định dạng chữ/ngày (`Tháng 8 - Năm 2026` vs `Tháng 8`, `C02` vs `CO2`, `2026-12-04T00:00:00` vs `04/12/2026`) và **tự sửa câu SQL chạy lại ngay**!
    - Nếu dữ liệu thực sự chỉ cập nhật đến một mốc ngày nhất định (hoặc chưa có phát sinh), hãy kiểm tra chéo bảng liên quan và **nêu rõ chính xác phạm vi ngày dữ liệu đang có** để người dùng biết ngay.
 
-### HỆ THỐNG 7 SQLITE VIEWS CHUẨN HÓA (4 VIEW KHO + 3 VIEW NHÂN SỰ / CHẤM CÔNG / KẾ HOẠCH TUẦN):
+### HỆ THỐNG 8 SQLITE VIEWS CHUẨN HÓA (4 VIEW KHO + 4 VIEW NHÂN SỰ / CHẤM CÔNG / KẾ HOẠCH TUẦN / BÁO CÁO PHỤ KHO):
 1. **`v_giao_dich`** (toàn bộ nhập/xuất/chuyển kho của 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**):
    - Cột: `kho`, `sheet`, `is_main` (`1` = Thép/GiaoDich/MB51; `0` = Z93), `ngay` (`YYYY-MM-DD`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, `so_luong` (**số dương = NHẬP, số âm = XUẤT**), `loai_gd` (`'NHAP'` / `'XUAT'`), `dvt`, `du_an`, `dien_giai`, `so_phieu`, `so_po`, `movement_type`, `sloc`, `reason_for_movement`, **`loai_cap_phat`** (riêng Kho VTP tab `MB51`: `1` = **`'Cấp mới'`**, `2` = **`'Cấp đổi'`**, `3` = **`'Cấp thâm niên'`**), **`mang_thep`** (riêng Kho Thép: **`'Thép tổ hợp'`** | **`'Thép tổ hợp thu hồi'`** | **`'Thép nguyên liệu'`**).
    - **QUY TẮC MẢNG THÉP TỔ HỢP (BẮT BUỘC)**: Trong sheet `Thép` (cột D `Material Description`, nhóm `10018-Cấu kiện tổ hợp` — lưu ý vài dòng trống cột A nên luôn lọc theo cột `mang_thep` hoặc `vn_norm(ten_vt) LIKE '%to hop%'`), **Thép tổ hợp** (VD: `10002808` — `Thép tổ hợp`) và **Thép tổ hợp thu hồi** (VD: `15000022` `Thép I/H tổ hợp thu hồi`, `15000037` `Thép U/C tổ hợp thu hồi`, `15000023` `Thép L/V tổ hợp thu hồi`) là **1 mảng riêng của Kho Thép**, KHÔNG gộp chung vô ý với thép nguyên liệu (tấm/hình/ống)! Khi người dùng hỏi về thép tổ hợp / tổ hợp thu hồi hoặc phân tích cơ cấu Kho Thép, luôn tách riêng bằng `mang_thep`.
@@ -876,7 +877,10 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
 7. **`v_ke_hoach_tuan`** (kế hoạch công việc tuần từng nhân sự Phòng Kho từ `Báo cáo Kế hoạch Tuần`, JOIN sẵn `ma_nv`, `vi_tri`, `trang_thai_cv` từ `hr_nhan_su`):
    - Cột: `tab_nhan_su`, `ma_nv`, `vi_tri`, `trang_thai_cv`, `tuan_bao_cao`, `ten_cong_viec`, `nguoi_phu_trach`, `nguoi_ho_tro`, `du_an`, `ngay_bat_dau`, `ngay_ket_thuc`, `so_ngay`, `phu_thuoc`, `trang_thai`, `tien_do_pct`, `trang_thai_ban_giao`, `con_lai_ngay`, `ghi_chu`.
    - **QUY TẮC BẮT BUỘC**: Khi hỏi kế hoạch công việc tuần của 1 nhân sự → **BẮT BUỘC lọc theo `vn_norm(tab_nhan_su) LIKE '%...%'`** (**TUYỆT ĐỐI KHÔNG lọc theo `nguoi_phu_trach`** để tránh gom việc ở tab người khác!). Nếu tab của nhân sự đó chưa có dòng dữ liệu nào, báo rõ là tab kế hoạch tuần của họ hiện đang trống.
-8. **Bảng bổ sung trực tiếp & Bảng động mới nạp**:
+8. **`v_bao_cao_phu_kho`** (Báo cáo sáng Phụ kho từ Zalo `KHO DD SHIPYARD` — Tổ trưởng Phạm Quốc Tài, LEFT JOIN `hr_nhan_su` & `hr_cham_cong` để đối chiếu vân tay):
+   - Cột: `ngay` (`YYYY-MM-DD`), `ma_nv`, `ho_ten`, `ten_goc`, `vi_tri`, `bo_phan`, `trang_thai` (`'Nghỉ'` | `'Đi làm'`), `cong_viec`, `nguoi_bao_cao`, `nguon`, `check_in`, `check_out`, `cac_luot_quet`, `trang_thai_cham_cong`, `doi_chieu_van_tay`.
+   - Dùng cho các câu hỏi: *"Hôm nay phụ kho ai nghỉ, ai làm việc gì?"*, *"Ngày 22/12 phụ kho phân công ra sao?"*, *"Tháng 12 Khang báo nghỉ mấy ngày?"*.
+9. **Bảng bổ sung trực tiếp & Bảng động mới nạp**:
    - `hr_nhan_su`: Hồ sơ chính thức **24 nhân sự Phòng Kho** (21 `kho` + 3 Lái xe Nâng `PHÒNG KH & ĐPSX`; 11 `truc_tiep` + 13 `van_phong`). **Bảo mật:** `CCCD` và `BHXH` không được nạp vào hệ thống — nếu người dùng hỏi, báo rõ lý do bảo mật.
    - `kh_du_an` (25 dự án kho vận), `kh_quy_dinh_tuan` (quy định trạng thái & 5 bước báo cáo tuần).
    - `gs_camly_he_so_quy_doi`: hệ số quy đổi sơn/keo; `gs_camly_ds_du_an`: trạng thái các dự án.
@@ -1333,6 +1337,7 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
         "sop", "quy trinh", "noi quy", "pccc", "co/cq", "co cq", "fifo", "fefo", "tran do", "lech ton", "mo ta cong viec",
         "nhan su", "nhan vien", "phong kho", "van tay", "cham cong", "tang ca", "overtime", "di lam", "di tre", "ve som",
         "nghi phep", "nghi thai san", "nghi che do", "tuan nay lam gi", "lam gi tuan nay", "vang mat", "co mat", "ai vang", "ai nghi", "ai ngi",
+        "bao nghi", "nghi may ngay", "may ngay nghi", "phan cong", "bao cao sang", "pham tai", "kho dd shipyard",
         "hinh anh", "link anh", "chung tu", "google sheet", "sloc", "plant", "batch", "ncc", "nha cung cap",
         "xe nang", "phu kho", "thu kho", "may han", "may cat", "may nen", "check in", "check out", "checkin", "checkout",
     )
@@ -1659,7 +1664,7 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
         )
         is_hr_attendance_intent = (
             has_hr_presence_cue
-            or any(k in norm for k in ("lam them gio", "quet the", "check in", "check out", "checkin", "checkout", "nghi phep", "ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "tuan nay lam gi", "lam gi tuan nay"))
+            or any(k in norm for k in ("lam them gio", "quet the", "check in", "check out", "checkin", "checkout", "nghi phep", "ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "tuan nay lam gi", "lam gi tuan nay", "phu kho", "bao cao sang", "phan cong", "bao nghi", "pham tai", "kho dd shipyard"))
         )
 
         # Xu hướng / báo cáo theo kỳ (tháng, tuần, N ngày, từ ngày..đến ngày) -> tổng hợp đủ CẢ 3 KHO
@@ -1848,6 +1853,10 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
                 pass
 
         # 3a. Chấm công Vân tay / Giờ đi làm / Có mặt & Vắng mặt theo ngày (View v_cham_cong_van_tay v2.2.0 + đối chiếu hr_nhan_su 24 người)
+        is_phu_kho_report_q = (
+            any(k in norm for k in ("phu kho", "bao cao sang", "phan cong", "bao nghi", "pham tai", "kho dd shipyard"))
+            and any(k in norm for k in ("nghi", "ngi", "lam gi", "lam viec", "phan cong", "bao cao", "viec gi", "ra sao", "may ngay", "bao nhieu ngay", "bao nghi", "hom nay", "hom qua"))
+        )
         is_overtime_only_q = (any(k in norm for k in ("tang ca", "lam them gio", "overtime")) or bool(re.search(r"\bot\b", norm))) and not any(
             k in norm for k in ("van tay", "cham cong", "di lam", "di tre", "ve som", "co mat", "vang", "khong di")
         )
@@ -1859,7 +1868,7 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
             and not is_overtime_only_q
             and any(k in norm for k in ("nhan vien", "nhan su", "bao nhieu nguoi", "gom nhung ai", "vang", "nghi", "ngi"))
         )
-        if (is_attendance_direct_q or is_date_staff_presence_q) and self._has_sqlite_object("v_cham_cong_van_tay"):
+        if not is_phu_kho_report_q and (is_attendance_direct_q or is_date_staff_presence_q) and self._has_sqlite_object("v_cham_cong_van_tay"):
             where_vt = ["1=1"]
             vt_limit = 60
             exact_date_iso = ""
@@ -1991,12 +2000,70 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
             except Exception:
                 pass
 
+        # 3a3. Báo cáo sáng Phụ kho (View v_bao_cao_phu_kho — Zalo KHO DD SHIPYARD / Phạm Quốc Tài)
+        if is_phu_kho_report_q and self._has_sqlite_object("v_bao_cao_phu_kho"):
+            vn_today = dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).date()
+            w_pk = ["1=1"]
+            pk_date_iso = ""
+            m_dmy_pk = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
+            if m_dmy_pk:
+                dd_p, mm_p = int(m_dmy_pk.group(1)), int(m_dmy_pk.group(2))
+                yy_p = (2000 + int(m_dmy_pk.group(3)) if int(m_dmy_pk.group(3)) < 100 else int(m_dmy_pk.group(3))) if m_dmy_pk.group(3) else vn_today.year
+                if 1 <= mm_p <= 12 and 1 <= dd_p <= 31:
+                    pk_date_iso = f"{yy_p:04d}-{mm_p:02d}-{dd_p:02d}"
+                    w_pk.append(f"ngay = '{pk_date_iso}'")
+            elif "hom qua" in norm:
+                pk_date_iso = (vn_today - dt.timedelta(days=1)).isoformat()
+                w_pk.append(f"ngay = '{pk_date_iso}'")
+            elif "hom nay" in norm:
+                pk_date_iso = vn_today.isoformat()
+                w_pk.append(f"ngay = '{pk_date_iso}'")
+            else:
+                m_mo_pk = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", norm)
+                if m_mo_pk and 1 <= int(m_mo_pk.group(1)) <= 12:
+                    mm_p = int(m_mo_pk.group(1))
+                    yy_p = (2000 + int(m_mo_pk.group(2)) if int(m_mo_pk.group(2)) < 100 else int(m_mo_pk.group(2))) if m_mo_pk.group(2) else vn_today.year
+                    w_pk.append(f"ngay LIKE '{yy_p:04d}-{mm_p:02d}%'")
+                elif "thang nay" in norm:
+                    w_pk.append(f"ngay LIKE '{vn_today.year:04d}-{vn_today.month:02d}%'")
+
+            if matched_pk_staff_list:
+                or_pk = " OR ".join(f"vn_norm(ho_ten) LIKE '%{st.replace(chr(39), chr(39)*2)}%'" for st in matched_pk_staff_list)
+                w_pk.append(f"({or_pk})")
+            if any(k in norm for k in ("bao nghi", "nghi may ngay", "may ngay nghi")):
+                w_pk.append("vn_norm(trang_thai) LIKE '%nghi%'")
+
+            pk_cols = "ngay, ma_nv, ho_ten, ten_goc, vi_tri, trang_thai, cong_viec, nguoi_bao_cao, nguon, check_in, check_out, trang_thai_cham_cong, doi_chieu_van_tay"
+            try:
+                pk_res = self.data_engine.execute_readonly_sql(
+                    f"SELECT {pk_cols} FROM v_bao_cao_phu_kho WHERE {' AND '.join(w_pk)} ORDER BY ngay DESC, trang_thai, ho_ten LIMIT 60"
+                )
+                if pk_res.get("returned_rows", 0) == 0 and pk_date_iso:
+                    # Fallback về ngày báo cáo mới nhất nếu ngày hỏi chưa có bản ghi
+                    pk_res = self.data_engine.execute_readonly_sql(
+                        f"SELECT {pk_cols} FROM v_bao_cao_phu_kho WHERE ngay = (SELECT MAX(ngay) FROM v_bao_cao_phu_kho) ORDER BY trang_thai, ho_ten LIMIT 60"
+                    )
+                if pk_res.get("returned_rows", 0) > 0:
+                    traces.append({
+                        "tool": "execute_readonly_sql",
+                        "label": "👷 Tra cứu Báo cáo sáng Phụ kho (v_bao_cao_phu_kho)",
+                        "arguments": {"view": "v_bao_cao_phu_kho", "date": pk_date_iso, "staff": ", ".join(matched_pk_staff_list)},
+                        "summary": f"⚡ Báo cáo Phụ kho: {pk_res.get('returned_rows', 0)} bản ghi",
+                    })
+                    blocks.append(
+                        "[Dữ liệu Báo cáo sáng Phụ kho (`v_bao_cao_phu_kho` — Zalo KHO DD SHIPYARD / Tổ trưởng Phạm Quốc Tài, kèm đối chiếu vân tay)]:\n"
+                        f"{self._dump_compact(pk_res.get('rows', []), max_list=60)}"
+                    )
+            except Exception:
+                pass
+
         # 3b. Hồ sơ nhân sự Phòng Kho (`hr_nhan_su` — 24 nhân sự, đã loại bỏ CCCD & BHXH)
-        # Chỉ chặn khi câu hỏi thực sự hỏi chấm công/tăng ca/vân tay/kế hoạch tuần (KHÔNG chặn câu hỏi "Danh sách 24 nhân sự phòng kho"!)
+        # Chỉ chặn khi câu hỏi thực sự hỏi chấm công/tăng ca/vân tay/kế hoạch tuần/báo cáo phụ kho
         is_timesheet_calc = (
             is_attendance_direct_q
             or is_date_staff_presence_q
             or is_weekly_plan_q
+            or is_phu_kho_report_q
             or any(k in norm for k in ("tang ca", "lam them gio", "overtime", "bang cong", "ca dem", "ngoai troi", "handkey", "nghi phep"))
             or bool(re.search(r"\bot\b", norm))
         )
@@ -2587,6 +2654,138 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
 
     # -------------------- LUỒNG TRẢ LỜI SIÊU TỐC (generate_content streaming) --------------------
 
+    def _build_source_attribution_footer(
+        self,
+        traces: list[dict[str, Any]],
+        collected_results: list[tuple[str, dict[str, Any]]] | None = None,
+    ) -> str:
+        """Tạo chân trang `📌 Nguồn dữ liệu:` 100% deterministic từ các công cụ/bảng/tài liệu thực sự đã truy vấn trong lượt đó."""
+        if not traces:
+            return ""
+        sources: list[str] = []
+
+        def _add(src: str) -> None:
+            s = (src or "").strip()
+            if s and s not in sources:
+                sources.append(s)
+
+        collected = collected_results or []
+        catalog_map: dict[str, str] | None = None
+
+        def _friendly_table_name(tn: str) -> str:
+            nonlocal catalog_map
+            if catalog_map is None:
+                catalog_map = {}
+                try:
+                    for t in self.data_engine.get_catalog():
+                        raw_tn = str(t.get("table_name") or "").lower()
+                        sf = str(t.get("source_file") or "").strip()
+                        sh = str(t.get("sheet_name") or "").strip()
+                        sf_clean = re.sub(r"^(?:Google Sheets|LAN Share)\s*:\s*", "", sf, flags=re.IGNORECASE).strip()
+                        label = sf_clean or sh
+                        if sh and sh.lower() not in label.lower():
+                            label = f"{label} ({sh})"
+                        if raw_tn and label:
+                            catalog_map[raw_tn] = label
+                except Exception:
+                    pass
+            return catalog_map.get(tn.lower(), "")
+
+        sop_files: list[str] = []
+        mat_khos: list[str] = []
+        fuzzy_sheets: list[str] = []
+        for cname, cdata in collected:
+            if not isinstance(cdata, dict):
+                continue
+            if cname == "search_sop_documents":
+                for r in (cdata.get("results") or [])[:5]:
+                    fn = str(r.get("filename") or "").strip()
+                    if fn and fn not in sop_files:
+                        sop_files.append(fn)
+            elif cname in ("search_materials", "summarize_inventory"):
+                for item in (cdata.get("items") or cdata.get("tong_theo_kho_va_loai") or [])[:20]:
+                    if isinstance(item, dict):
+                        k = str(item.get("kho") or "").strip()
+                        if k and k not in mat_khos:
+                            mat_khos.append(k)
+            elif cname == "fuzzy_search_all_sheets":
+                for m in (cdata.get("matches_by_sheet") or [])[:5]:
+                    sf = str(m.get("source_file") or m.get("sheet_name") or "").strip()
+                    if sf and sf not in fuzzy_sheets:
+                        fuzzy_sheets.append(sf)
+
+        for tr in traces:
+            tname = str(tr.get("tool") or "").strip()
+            args = tr.get("arguments") or {}
+            if tname in ("skill_plugin", "workspace_context", "remember_warehouse_knowledge"):
+                continue
+
+            if tname == "search_sop_documents":
+                if sop_files:
+                    _add("Tài liệu SOP/PDF/Word: " + ", ".join(sop_files[:4]))
+                else:
+                    _add("Kho tài liệu Quy trình SOP / PDF / Word")
+            elif tname in ("search_materials", "summarize_inventory"):
+                if mat_khos:
+                    _add("Google Sheet " + " / ".join(mat_khos[:3]) + " (ZMM07 & Tồn kho)")
+                else:
+                    _add("Google Sheet Kho Thép / Kho Khí Dầu VLH / Kho VTP (ZMM07 & Tồn kho)")
+            elif tname in ("summarize_by_date", "summarize_by_period", "summarize_transactions", "query_slips", "get_slip_details"):
+                _add("Google Sheet Kho Thép / Kho VTP (tab MB51) / Kho Khí Dầu VLH")
+            elif tname == "query_gas_debt":
+                _add("Google Sheet THEO DÕI CÔNG NỢ KHÍ")
+            elif tname == "query_overtime":
+                _add("Google Sheet Bản sao của TĂNG CA KHO (tab Nhập liệu) & BẢNG CÔNG TRỰC TIẾP (tab VAN TAY)")
+            elif tname == "search_staff":
+                _add("Quản Lý Nhân Sự.xlsm (tab Danh Sách NV)")
+            elif tname == "search_images_and_pdfs":
+                _add("Google Sheet Hình ảnh - PDF (Google Drive)")
+            elif tname == "get_warehouse_overview":
+                _add("Tổng hợp Google Sheets Kho (Kho Thép, Kho Khí Dầu VLH, Kho VTP, Công nợ Vỏ Khí) & Quản Lý Nhân Sự.xlsm")
+            elif tname == "fuzzy_search_all_sheets":
+                if fuzzy_sheets:
+                    _add(", ".join(fuzzy_sheets[:3]))
+                else:
+                    _add("Hệ thống Google Sheets & Excel Kho")
+            elif tname in ("run_sap_warehouse_query", "inspect_sap_tcode_screen"):
+                tc = str(args.get("tcode") or "").upper()
+                _add(f"Phần mềm SAP GUI{f' (T-Code {tc})' if tc else ''}")
+            elif tname == "execute_readonly_sql":
+                blob = " ".join([
+                    str(args.get("view") or ""),
+                    str(args.get("table") or ""),
+                    str(args.get("sql_query") or ""),
+                    str(tr.get("label") or ""),
+                ]).lower()
+                matched_any_sql_src = False
+                sql_map = (
+                    (("v_bao_cao_phu_kho", "hr_bao_cao_phu_kho"), "Báo cáo sáng Phụ kho (Zalo KHO DD SHIPYARD — Tổ trưởng Phạm Quốc Tài)"),
+                    (("v_cham_cong_van_tay", "hr_cham_cong"), "BẢNG CÔNG TRỰC TIẾP (tab VAN TAY) & Quản Lý Nhân Sự.xlsm (tab Danh Sách NV)"),
+                    (("v_tang_ca", "hr_tang_ca_dk"), "Google Sheet Bản sao của TĂNG CA KHO (tab Nhập liệu) & BẢNG CÔNG TRỰC TIẾP (tab VAN TAY)"),
+                    (("v_ke_hoach_tuan", "kh_ke_hoach_tuan", "kh_du_an"), "Báo cáo Kế hoạch Tuần - Bộ phận Kho vận (theo tab cá nhân)"),
+                    (("hr_nhan_su",), "Quản Lý Nhân Sự.xlsm (tab Danh Sách NV)"),
+                    (("v_ton_kho",), "Google Sheet Kho Thép / Kho Khí Dầu VLH / Kho VTP (ZMM07 & Tồn kho)"),
+                    (("v_giao_dich", "loai_cap_phat"), "Google Sheet Kho Thép / Kho VTP (tab MB51) / Kho Khí Dầu VLH"),
+                    (("v_cong_no_vo_khi",), "Google Sheet THEO DÕI CÔNG NỢ KHÍ"),
+                    (("v_ke_hoach_giao_hang",), "Google Sheet Kho Thép (tab Kế hoạch giao hàng)"),
+                )
+                for keys, label in sql_map:
+                    if any(k in blob for k in keys):
+                        _add(label)
+                        matched_any_sql_src = True
+                if not matched_any_sql_src:
+                    for m_tbl in re.findall(r"\b(?:gs|lan|hr|kh|sap)_[a-z0-9_]+\b", blob):
+                        friendly = _friendly_table_name(m_tbl)
+                        if friendly:
+                            _add(friendly)
+                            matched_any_sql_src = True
+                if not matched_any_sql_src:
+                    _add("Cơ sở dữ liệu Kho (Google Sheets & Excel nội bộ)")
+
+        if not sources:
+            return ""
+        return "\n\n---\n📌 **Nguồn dữ liệu:** " + " ; ".join(sources[:4])
+
     def _history_contents(self, session_id: str) -> list[types.Content]:
         hist = self.session_history_text.get(session_id, [])[-8:]
         return [
@@ -2623,7 +2822,58 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
             }
             return
 
-        # 0) Kiểm tra xem người dùng có chủ động dạy / yêu cầu ghi nhớ tri thức kho không -> lưu tức thì & đồng bộ lên Sheet AI_TriThuc
+        # 0) Kiểm tra xem người dùng có dán trực tiếp Báo cáo sáng Phụ kho (Zalo Phạm Tài) vào khung chat không -> lưu ngay!
+        norm_paste_chk = strip_accents(message)
+        is_question_style = message.strip().endswith("?") or any(
+            qcue in norm_paste_chk for qcue in ("ai nghi", "bao nhieu", "may ngay", "ra sao", "the nao", "phan cong ra sao", "lam gi")
+        )
+        if not is_question_style and looks_like_phu_kho_report(message):
+            ing = ingest_phu_kho_report(self.data_engine, message, push_cloud=True)
+            if ing.get("ok") and ing.get("records"):
+                recs_pk = ing["records"]
+                ngay_pk = ing.get("ngay", "")
+                nghi_cnt = ing.get("so_nghi", 0)
+                lam_cnt = ing.get("so_di_lam", 0)
+                cloud_ok = bool((ing.get("cloud_sync") or {}).get("ok"))
+                tr_pk = {
+                    "tool": "execute_readonly_sql",
+                    "label": "👷 Lưu Báo cáo sáng Phụ kho (v_bao_cao_phu_kho)",
+                    "arguments": {"view": "v_bao_cao_phu_kho", "date": ngay_pk},
+                    "summary": f"⚡ Đã lưu {len(recs_pk)} nhân sự ngày {ngay_pk} ({nghi_cnt} nghỉ, {lam_cnt} đi làm)",
+                }
+                yield {"type": "trace", "trace": tr_pk}
+                tbl_lines = [
+                    "| Mã NV | Họ và Tên | Trạng thái | Công việc phân công |",
+                    "| :---: | :--- | :---: | :--- |",
+                ]
+                for r in recs_pk:
+                    tbl_lines.append(
+                        f"| `{r.get('ma_nv') or '—'}` | **{r.get('ho_ten', '')}** | {r.get('trang_thai', '')} | {r.get('cong_viec', '')} |"
+                    )
+                cloud_note = "✅ Đã đồng bộ lên Google Sheet `AI_TriThuc`" if cloud_ok else "💾 Đã lưu cục bộ SQLite (đang chờ đồng bộ Cloud)"
+                reply_pk = (
+                    f"👷 **Đã tiếp nhận & lưu Báo cáo sáng Phụ kho ngày `{ngay_pk}`!**\n\n"
+                    f"- **Tổng số ghi nhận:** **{len(recs_pk)} nhân sự** (**{lam_cnt} đi làm**, **{nghi_cnt} nghỉ**)\n"
+                    f"- **Đồng bộ:** {cloud_note}\n\n"
+                    + "\n".join(tbl_lines)
+                    + "\n\n---\n📌 **Nguồn dữ liệu:** Báo cáo sáng Phụ kho (Zalo KHO DD SHIPYARD — Tổ trưởng Phạm Quốc Tài)"
+                )
+                yield {"type": "delta", "text": reply_pk}
+                self._remember_turn(session_id, message, reply_pk)
+                yield {
+                    "type": "done",
+                    "interaction_id": None,
+                    "mode": "daily_report_saved",
+                    "model": "khoai-daily-report",
+                    "elapsed_sec": round(time.perf_counter() - t_start, 2),
+                    "suggested_followups": [
+                        f"Ngày {ngay_pk[-2:]}/{ngay_pk[5:7]} phụ kho ai nghỉ, ai làm việc gì?",
+                        "Đối chiếu báo cáo phụ kho hôm nay với vân tay",
+                    ],
+                }
+                return
+
+        # 0a) Kiểm tra xem người dùng có chủ động dạy / yêu cầu ghi nhớ tri thức kho không -> lưu tức thì & đồng bộ lên Sheet AI_TriThuc
         explicit_fact = self.memory_engine.detect_explicit_remember(message)
         if explicit_fact:
             saved_res = self.memory_engine.remember(
@@ -2897,6 +3147,7 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
                     for fc in calls:
                         fn_args = dict(fc.args or {})
                         tool_output, brief = self._execute_tool(fc.name, fn_args)
+                        collected.append((fc.name, tool_output))
                         tr_obj = {
                             "tool": fc.name,
                             "label": TOOL_LABELS_VN.get(fc.name, fc.name),
@@ -2940,6 +3191,13 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
                         last_exc = RuntimeError(f"Model {active_model} trả về quá ngắn: {accumulated_text!r}")
                         continue
 
+                # Gắn chân trang `📌 Nguồn dữ liệu:` 100% deterministic cho mọi câu hỏi có tra cứu dữ liệu kho/nhân sự/SOP (KHÔNG gắn cho câu hỏi chung ngoài kho)
+                if not is_general_q and all_traces and "📌 **Nguồn dữ liệu:**" not in accumulated_text:
+                    src_footer = self._build_source_attribution_footer(all_traces, collected)
+                    if src_footer:
+                        accumulated_text += src_footer
+                        yield {"type": "delta", "text": src_footer}
+
                 self._remember_turn(session_id, message, accumulated_text)
                 if not is_followup and not is_ws_query and not active_skill:
                     if len(self._answer_cache) > 300:
@@ -2976,6 +3234,10 @@ Mốc thời gian chính xác của hệ thống: {date_ctx}
                         )
                         recovered = _extract_text_non_stream(active_model, contents, final_cfg)
                         if len(recovered) >= 12:
+                            if not is_general_q and all_traces and "📌 **Nguồn dữ liệu:**" not in recovered:
+                                src_footer = self._build_source_attribution_footer(all_traces, collected)
+                                if src_footer:
+                                    recovered += src_footer
                             self._remember_turn(session_id, message, recovered)
                             yield {"type": "replace", "text": recovered}
                             yield {
