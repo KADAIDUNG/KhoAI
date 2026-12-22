@@ -1208,15 +1208,6 @@ def sync_hr_v2_suite(data_engine: Any, download_tang_ca: bool = True) -> dict[st
         finally:
             conn.close()
 
-    # 4. Tự động đồng bộ Báo cáo sáng Phụ kho (Zalo KHO DD SHIPYARD qua AI_TriThuc + cache local)
-    try:
-        from app.daily_report_engine import sync_phu_kho_reports_into_sqlite
-        bcpk_res = sync_phu_kho_reports_into_sqlite(data_engine, pull_cloud=download_tang_ca)
-        if bcpk_res.get("ok"):
-            counts["hr_bao_cao_phu_kho"] = int(bcpk_res.get("total_records", 0))
-    except Exception:
-        pass
-
     return {
         "ok": True,
         "synced_at": now_iso,

@@ -1748,78 +1748,10 @@ class WarehouseDataEngine:
                 )
                 created.append("v_ke_hoach_tuan")
 
-            # 8. VIEW v_bao_cao_phu_kho (Báo cáo sáng Phụ kho Zalo KHO DD SHIPYARD + đối chiếu chéo vân tay)
-            conn.execute("DROP VIEW IF EXISTS v_bao_cao_phu_kho")
-            if "hr_bao_cao_phu_kho" in tables:
-                has_cc = "hr_cham_cong" in tables
-                has_hr = "hr_nhan_su" in tables
-                join_cc = 'LEFT JOIN "hr_cham_cong" cc ON bc.ma_nv != \'\' AND bc.ma_nv = cc.ma_nv AND bc.ngay = cc.ngay' if has_cc else ""
-                join_hr = 'LEFT JOIN "hr_nhan_su" ns ON bc.ma_nv != \'\' AND bc.ma_nv = ns.ma_nv' if has_hr else ""
-                sel_hr = "COALESCE(ns.vi_tri, '') AS vi_tri, COALESCE(ns.bo_phan, '') AS bo_phan" if has_hr else "'' AS vi_tri, '' AS bo_phan"
-                sel_cc = (
-                    "COALESCE(cc.check_in, '') AS check_in, COALESCE(cc.check_out, '') AS check_out, "
-                    "COALESCE(cc.cac_luot_quet, '') AS cac_luot_quet, COALESCE(cc.trang_thai_cham_cong, '') AS trang_thai_cham_cong, "
-                    "CASE "
-                    "WHEN bc.trang_thai = 'Nghỉ' AND (cc.check_in IS NULL OR cc.check_in = '') THEN 'Khớp (Báo nghỉ & không có vân tay)' "
-                    "WHEN bc.trang_thai = 'Nghỉ' AND cc.check_in IS NOT NULL AND cc.check_in != '' THEN 'Lệch (Báo nghỉ nhưng có quẹt vân tay)' "
-                    "WHEN bc.trang_thai = 'Đi làm' AND cc.check_in IS NOT NULL AND cc.check_in != '' THEN 'Khớp (Đi làm & có vân tay)' "
-                    "ELSE 'Chưa có dữ liệu vân tay' END AS doi_chieu_van_tay"
-                    if has_cc
-                    else "'' AS check_in, '' AS check_out, '' AS cac_luot_quet, '' AS trang_thai_cham_cong, 'Chưa có dữ liệu vân tay' AS doi_chieu_van_tay"
-                )
-                conn.execute(
-                    f"""
-                    CREATE VIEW v_bao_cao_phu_kho AS
-                    SELECT bc.ngay, bc.ma_nv, bc.ho_ten, bc.ten_goc,
-                        {sel_hr},
-                        bc.trang_thai, bc.cong_viec, bc.nguoi_bao_cao, bc.nguon,
-                        {sel_cc},
-                        bc._search_norm
-                    FROM "hr_bao_cao_phu_kho" bc
-                    {join_hr}
-                    {join_cc}
-                    """
-                )
-                created.append("v_bao_cao_phu_kho")
-
             if own_conn:
                 conn.commit()
             return created
         finally:
-            # 8. VIEW v_bao_cao_phu_kho (Báo cáo sáng Phụ kho Zalo KHO DD SHIPYARD + đối chiếu chéo vân tay)
-            conn.execute("DROP VIEW IF EXISTS v_bao_cao_phu_kho")
-            if "hr_bao_cao_phu_kho" in tables:
-                has_cc = "hr_cham_cong" in tables
-                has_hr = "hr_nhan_su" in tables
-                join_cc = 'LEFT JOIN "hr_cham_cong" cc ON bc.ma_nv != \'\' AND bc.ma_nv = cc.ma_nv AND bc.ngay = cc.ngay' if has_cc else ""
-                join_hr = 'LEFT JOIN "hr_nhan_su" ns ON bc.ma_nv != \'\' AND bc.ma_nv = ns.ma_nv' if has_hr else ""
-                sel_hr = "COALESCE(ns.vi_tri, '') AS vi_tri, COALESCE(ns.bo_phan, '') AS bo_phan" if has_hr else "'' AS vi_tri, '' AS bo_phan"
-                sel_cc = (
-                    "COALESCE(cc.check_in, '') AS check_in, COALESCE(cc.check_out, '') AS check_out, "
-                    "COALESCE(cc.cac_luot_quet, '') AS cac_luot_quet, COALESCE(cc.trang_thai_cham_cong, '') AS trang_thai_cham_cong, "
-                    "CASE "
-                    "WHEN bc.trang_thai = 'Nghỉ' AND (cc.check_in IS NULL OR cc.check_in = '') THEN 'Khớp (Báo nghỉ & không có vân tay)' "
-                    "WHEN bc.trang_thai = 'Nghỉ' AND cc.check_in IS NOT NULL AND cc.check_in != '' THEN 'Lệch (Báo nghỉ nhưng có quẹt vân tay)' "
-                    "WHEN bc.trang_thai = 'Đi làm' AND cc.check_in IS NOT NULL AND cc.check_in != '' THEN 'Khớp (Đi làm & có vân tay)' "
-                    "ELSE 'Chưa có dữ liệu vân tay' END AS doi_chieu_van_tay"
-                    if has_cc
-                    else "'' AS check_in, '' AS check_out, '' AS cac_luot_quet, '' AS trang_thai_cham_cong, 'Chưa có dữ liệu vân tay' AS doi_chieu_van_tay"
-                )
-                conn.execute(
-                    f"""
-                    CREATE VIEW v_bao_cao_phu_kho AS
-                    SELECT bc.ngay, bc.ma_nv, bc.ho_ten, bc.ten_goc,
-                        {sel_hr},
-                        bc.trang_thai, bc.cong_viec, bc.nguoi_bao_cao, bc.nguon,
-                        {sel_cc},
-                        bc._search_norm
-                    FROM "hr_bao_cao_phu_kho" bc
-                    {join_hr}
-                    {join_cc}
-                    """
-                )
-                created.append("v_bao_cao_phu_kho")
-
             if own_conn:
                 conn.close()
 
@@ -2321,7 +2253,7 @@ class WarehouseDataEngine:
             if item.get("slug")
         )
         core_lan_prefixes = ("lan_bc_", "lan_vp_")
-        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "hr_bao_cao_phu_kho", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
+        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
 
         def _is_core_table(tname: str) -> bool:
             if tname in core_exact:

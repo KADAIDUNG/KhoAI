@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.3.0",
+  "version": "2.3.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.3.0: Thu thap tu dong Bao cao sang Phu kho (Zalo KHO DD SHIPYARD - Pham Tai) qua MacroDroid / dan truc tiep vao chat, dong bo 2 chieu AI_TriThuc + view v_bao_cao_phu_kho doi chieu van tay, va tu dong gan block Nguon du lieu thuc te o cuoi moi cau tra loi du lieu."
+  "notes": "KhoAI v2.3.1: Go bo hoan toan tinh nang Bao cao sang Phu kho theo yeu cau; giu nguyen 100% tinh nang hien thi Nguon du lieu thuc te o cuoi moi cau tra loi du lieu kho/nhan su/SOP va 7 semantic views chuan."
 }
