@@ -1338,6 +1338,14 @@ class WarehouseDataEngine:
                     f"ELSE TRIM(COALESCE(CAST({col} AS TEXT), '')) END"
                 )
 
+            def _safe_qty(col: str) -> str:
+                return (
+                    f"CASE WHEN CAST({col} AS TEXT) LIKE '%T00:00:00%' "
+                    f"OR CAST({col} AS TEXT) LIKE '202_-__-__%' "
+                    f"OR CAST({col} AS TEXT) LIKE '201_-__-__%' "
+                    f"THEN 0.0 ELSE CAST(REPLACE(COALESCE(NULLIF(CAST({col} AS TEXT), ''), '0'), ',', '') AS REAL) END"
+                )
+
             # 1. VIEW v_giao_dich (tổng hợp trực tiếp từ 3 file gốc: Kho Thép, Kho Cẩm Ly, Kho VTP Lương)
             gd_parts: list[str] = []
             if "gs_thep_thep" in tables:
@@ -1346,10 +1354,10 @@ class WarehouseDataEngine:
                     SELECT 'Kho Thép' AS kho, 'Thép' AS sheet, 1 AS is_main,
                         substr(CAST(posting_date AS TEXT), 1, 10) AS ngay,
                         {_cid('material')} AS ma_vt, material_description AS ten_vt,
-                        phan_nhom_material_group AS nhom_vt, CAST(batch AS TEXT) AS batch,
-                        CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), '0'), ',', '') AS REAL) AS so_luong,
-                        CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
-                             WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
+                        phan_nhom_material_group AS nhom_vt, {_cid('batch')} AS batch,
+                        {_safe_qty('quantity')} AS so_luong,
+                        CASE WHEN {_safe_qty('quantity')} > 0 THEN 'NHAP'
+                             WHEN {_safe_qty('quantity')} < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
                         base_unit_of_measure AS dvt, project_name AS du_an, document_header_text AS dien_giai,
                         {_cid('material_document')} AS so_phieu, {_cid('purchase_order')} AS so_po,
                         '' AS movement_type, '' AS sloc, '' AS reason_for_movement, '' AS loai_cap_phat,
@@ -1361,6 +1369,7 @@ class WarehouseDataEngine:
                         _search_norm
                     FROM gs_thep_thep
                     WHERE COALESCE(CAST(posting_date AS TEXT), '') != 'Posting Date'
+                      AND COALESCE(CAST(quantity AS TEXT), '') != 'Quantity'
                     """
                 )
             if "gs_thep_z93" in tables:
@@ -1384,6 +1393,8 @@ class WarehouseDataEngine:
                         END AS mang_thep,
                         _search_norm
                     FROM gs_thep_z93
+                    WHERE COALESCE(CAST(posting_date AS TEXT), '') != 'Posting Date'
+                      AND COALESCE(CAST(quantity AS TEXT), '') != 'Quantity'
                     """
                 )
             if "gs_camly_giaodich" in tables:
@@ -1407,7 +1418,7 @@ class WarehouseDataEngine:
                     SELECT 'Kho Khí Dầu VLH' AS kho, 'Z93' AS sheet, 0 AS is_main,
                         substr(COALESCE(NULLIF(CAST(posting_date AS TEXT), ''), CAST(document_date AS TEXT)), 1, 10) AS ngay,
                         {_cid('material')} AS ma_vt, material_description AS ten_vt,
-                        phan_nhom_material_group AS nhom_vt, CAST(batch AS TEXT) AS batch,
+                        phan_nhom_material_group AS nhom_vt, {_cid('batch')} AS batch,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) AS so_luong,
                         CASE WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) > 0 THEN 'NHAP'
                              WHEN CAST(REPLACE(COALESCE(NULLIF(CAST(quantity AS TEXT), ''), CAST(qty_in_unit_of_entry AS TEXT), '0'), ',', '') AS REAL) < 0 THEN 'XUAT' ELSE 'KHAC' END AS loai_gd,
@@ -1416,6 +1427,7 @@ class WarehouseDataEngine:
                         CAST(movement_type_text AS TEXT) AS movement_type, {_cid('storage_location')} AS sloc,
                         '' AS reason_for_movement, '' AS loai_cap_phat, '' AS mang_thep, _search_norm
                     FROM gs_camly_z93
+                    WHERE COALESCE(CAST(posting_date AS TEXT), '') != 'Posting Date'
                     """
                 )
             if "gs_vtpluong_mb51" in tables:
@@ -1492,7 +1504,7 @@ class WarehouseDataEngine:
                         CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_kha_dung,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_blocked,
                         ROUND(CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) +
-                              CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL), 2) AS tong_ton,
+                              CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL), 3) AS tong_ton,
                         0.0 AS ton_thuc_te, don_vi_tinh_chinh_base_unit AS dvt,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
                         ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi, don_vi_tinh_quy_doi_alt_unit AS dvt_quy_doi,
@@ -1546,7 +1558,7 @@ class WarehouseDataEngine:
                         CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_kha_dung,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL) AS ton_blocked,
                         ROUND(CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_uu_unrestricted_used_sto AS TEXT), ''), '0'), ',', '') AS REAL) +
-                              CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL), 2) AS tong_ton,
+                              CAST(REPLACE(COALESCE(NULLIF(CAST(so_luong_ton_block_blocked_stock AS TEXT), ''), '0'), ',', '') AS REAL), 3) AS tong_ton,
                         0.0 AS ton_thuc_te, don_vi_tinh_chinh_base_unit AS dvt,
                         CAST(REPLACE(COALESCE(NULLIF(CAST(ton_quy_doi_theo_hsqd_qty_in_alt_unit AS TEXT), ''), '0'), ',', '') AS REAL) AS so_tam_quy_doi,
                         ton_quy_doi_theo_hsqd_qty_in_alt_unit AS ton_quy_doi, don_vi_tinh_quy_doi_alt_unit AS dvt_quy_doi,
@@ -3074,7 +3086,7 @@ class WarehouseDataEngine:
             where_sql = " AND ".join(clauses)
             rows = conn.execute(
                 f"""
-                SELECT kho, sheet, ma_vt, ten_vt, dien_giai, du_an, so_luong, dvt
+                SELECT kho, sheet, ma_vt, ten_vt, batch, dien_giai, du_an, so_luong, dvt
                 FROM v_giao_dich
                 WHERE {where_sql}
                 """,
@@ -3086,7 +3098,7 @@ class WarehouseDataEngine:
             if not rows and keyword.strip():
                 rows = conn.execute(
                     """
-                    SELECT kho, sheet, ma_vt, ten_vt, dien_giai, du_an, so_luong, dvt
+                    SELECT kho, sheet, ma_vt, ten_vt, batch, dien_giai, du_an, so_luong, dvt
                     FROM v_giao_dich
                     WHERE is_main = 1 AND ngay LIKE ?
                     """,
@@ -3120,23 +3132,28 @@ class WarehouseDataEngine:
                 if ma_vt.endswith(".0") and ma_vt[:-2].isdigit():
                     ma_vt = ma_vt[:-2]
                 ten_vt = str(r["ten_vt"] or "").strip()
-                mkey = (key[0], key[1], f"{ma_vt}|{ten_vt}|{unit}")
+                batch_val = str(r["batch"] or "").strip()
+                if batch_val.endswith(".0") and batch_val[:-2].isdigit():
+                    batch_val = batch_val[:-2]
+                target = str(r["du_an"] or "").strip()
+                mkey = (key[0], key[1], f"{ma_vt}|{ten_vt}|{batch_val}|{target}|{unit}")
                 mrec = by_mat.get(mkey)
                 if mrec is None:
                     mrec = {
                         "ma_vt": ma_vt,
                         "ten_vt": ten_vt,
+                        "batch": batch_val,
+                        "du_an": target,
                         "dvt": unit,
                         "tong_nhap": 0.0,
                         "luot_nhap": 0,
                         "tong_xuat": 0.0,
                         "luot_xuat": 0,
-                        "du_an_noi_nhan": [],
+                        "du_an_noi_nhan": [target] if target else [],
                     }
                     by_mat[mkey] = mrec
                     bucket["theo_vat_tu"].append(mrec)
 
-                target = str(r["du_an"] or "").strip()
                 if target and target not in mrec["du_an_noi_nhan"] and len(mrec["du_an_noi_nhan"]) < 5:
                     mrec["du_an_noi_nhan"].append(target)
 

@@ -1087,7 +1087,7 @@ Mốc thời gian chính xác: {date_ctx}
 
     def _clean_keyword(self, norm: str) -> str:
         s = re.sub(r"(--|/\*|\*/|;|\b(?:drop|delete|insert|update|select|alter|truncate|table|from|where|union|exec|v_\w+|gs_\w+|lan_\w+)\b)", " ", norm)
-        s = re.sub(r"[^\w\s\-./]", " ", s)
+        s = re.sub(r"[^\w\s\-./+]", " ", s)
         s = self._KW_STOPWORDS_RE.sub(" ", s)
         return re.sub(r"\s+", " ", s).strip()
 
@@ -1324,8 +1324,17 @@ Mốc thời gian chính xác: {date_ctx}
             return False
         words = norm.split()
         # Không xem là follow-up ngắn nếu câu dài rõ ràng chứa mã vật tư hoặc mã phiếu mới hoàn toàn và không có từ đối chiếu
-        has_explicit_code = bool(re.search(r"\b(1[01235]\d{6}|2[123]\d{6}|p[nxdk][kc][-_]?\d{4}[-_]?\d+)\b", norm))
-        if len(words) <= 10:
+        has_explicit_code = bool(re.search(r"\b((?!20[12]\d[01]\d[0-3]\d)[1-9]\d{7}|p[nxdk][kc][-_]?\d{4}[-_]?\d+)\b", norm))
+        if len(words) <= 18 and not has_explicit_code:
+            if any(norm.startswith(p) for p in self._FOLLOWUP_PREFIXES):
+                return True
+            if any(sub in norm for sub in self._FOLLOWUP_SUBSTRINGS):
+                return True
+            if re.search(r"\b(?:loai|day|thep|son|khi|ma|vat tu|lo|du an|cong trinh)\s+(?:\w+\s+)?(?:nay|do|kia|tren)\b", norm):
+                return True
+            if re.search(r"\b(?:buoc|muc|phan)\s*\d+\b", norm):
+                return True
+        elif len(words) <= 10:
             if any(norm.startswith(p) for p in self._FOLLOWUP_PREFIXES):
                 return True
             if any(sub in norm for sub in self._FOLLOWUP_SUBSTRINGS):
@@ -1595,7 +1604,7 @@ Mốc thời gian chính xác: {date_ctx}
             or bool(re.search(r"\bnx\b", norm))
         )
         if period and period_intent and "ton kho" not in norm and not (is_vtp_alloc_intent or is_gas_debt_intent or is_hr_attendance_intent or is_doc_intent):
-            m_code_p = re.search(r"\b(1[01235]\d{6}|2[123]\d{6})\b", norm)
+            m_code_p = re.search(r"\b((?!20[12]\d[01]\d[0-3]\d)[1-9]\d{7})\b", norm)
             kw_p = m_code_p.group(1) if m_code_p else self._clean_keyword(
                 re.sub(
                     r"(tu\s*(?:ngay\s*)?\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\s*(?:den|toi|-)\s*(?:ngay\s*)?\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?|(?:thang\s*|(?<![a-z0-9])t)\d{1,2}(?:\s*(?:[/-]|nam\s*)(?:20\d{2}|\d{2}))?|\d{1,3}\s*ngay\s*(?:qua|gan day|vua qua|gan nhat)|\bnx\b)",
@@ -1625,7 +1634,7 @@ Mốc thời gian chính xác: {date_ctx}
             and any(w in norm for w in agg_words)
             and "ton" not in norm.replace("tong", "")
         ):
-            m_code = re.search(r"\b(1[01235]\d{6}|2[123]\d{6})\b", norm)
+            m_code = re.search(r"\b((?!20[12]\d[01]\d[0-3]\d)[1-9]\d{7})\b", norm)
             m_month = re.search(r"thang\s*(\d{1,2})", norm)
             m_year = re.search(r"\b(20\d{2})\b", norm)
             kw = m_code.group(1) if m_code else re.sub(
@@ -2044,7 +2053,7 @@ Mốc thời gian chính xác: {date_ctx}
                 )
 
         # 4. Vật tư & Tồn kho thực tế / ZMM07 / Kệ kho / Thép tận dụng (hoặc lịch sử nhập/xuất nếu hỏi giao dịch)
-        mat_code_match = re.search(r"\b(1[01235]\d{6}|2[123]\d{6})\b", norm)
+        mat_code_match = re.search(r"\b((?!20[12]\d[01]\d[0-3]\d)[1-9]\d{7})\b", norm)
         # Chuẩn hóa ngày dạng DD/MM, DD.MM, DD/MM/YYYY, DD/MM/YY, "hôm nay", "hôm qua" -> YYYY-MM-DD
         m_dmy = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
         iso_date_hint = ""

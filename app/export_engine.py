@@ -34,10 +34,15 @@ RE_MD_CODE = re.compile(r"`([^`]+)`")
 RE_FORBIDDEN_SHEET = re.compile(r"[\[\]:*?/\\]")
 RE_ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
-# Column name hints that should stay as TEXT (IDs, codes, dates, phone numbers, clock timestamps)
-TEXT_COL_HINTS = (
-    "ma ", "ma_", "msnv", "batch", "lo ", "so phieu", "so po", "so ib",
-    "ngay", "date", "sdt", "dien thoai", "phone", "gio vao", "gio ra", "gio quet", "thoi gian",
+# Column name hints that should stay as TEXT (IDs, material codes, batches, WBS/PO, dates, phone numbers, clock timestamps)
+RE_TEXT_COL_HINT = re.compile(
+    r"(?:^|[\s_/(-])("
+    r"ma|ma vt|ma vat tu|ma hang|ma lo|material|sku|code|msnv|"
+    r"lo|so lo|lo hang|batch|"
+    r"wbs|po|so po|so phieu|so ib|chung tu|mvt|"
+    r"ngay|date|sdt|dien thoai|phone|gio vao|gio ra|gio quet|thoi gian"
+    r")(?:$|[\s_/):-])",
+    re.IGNORECASE,
 )
 
 
@@ -86,8 +91,8 @@ def _sanitize_sheet_name(raw_name: str, used: set[str], fallback: str) -> str:
 
 
 def _is_text_column(header: str) -> bool:
-    h_norm = strip_accents(header)
-    return any(hint in h_norm for hint in TEXT_COL_HINTS)
+    h_norm = strip_accents(header).strip()
+    return bool(RE_TEXT_COL_HINT.search(h_norm))
 
 
 def _parse_numeric(val: str, force_text: bool = False) -> tuple[Any, str | None]:
@@ -95,8 +100,8 @@ def _parse_numeric(val: str, force_text: bool = False) -> tuple[Any, str | None]
     s = val.strip()
     if not s or force_text:
         return s, None
-    # Preserve leading-zero codes/phones (e.g. '0912...', '0123')
-    if re.match(r"^0\d+$", s):
+    # Preserve leading-zero codes/phones (e.g. '0912...', '000123') and 12+ digit IDs (avoid Excel scientific notation)
+    if re.match(r"^0\d+$", s) or re.match(r"^\d{12,}$", s):
         return s, None
     # Preserve percentages as float with 0.0% format
     if s.endswith("%"):

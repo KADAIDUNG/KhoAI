@@ -1611,8 +1611,10 @@ function renderMarkdown(md) {
         rows.push(parseCells(lines[i]));
         i++;
       }
-      // Cột số: mọi ô không rỗng đều là số → căn phải
-      const numericCols = headers.map((_, idx) => {
+      // Cột số: mọi ô không rỗng đều là số → căn phải (KHÔNG áp dụng cho cột Mã VT / Lô / Batch / MSNV / Ngày)
+      const TEXT_CODE_HDR_RE = /(?:^|[\s_/(-])(mã|ma|material|lô|lo|batch|msnv|wbs|po|mvt|ngày|date)(?:$|[\s_/):-])/i;
+      const numericCols = headers.map((hdr, idx) => {
+        if (TEXT_CODE_HDR_RE.test(String(hdr || "").trim())) return false;
         const vals = rows.map((r) => (r[idx] || "").replace(/\*\*/g, "").trim()).filter((v) => v && v !== "-");
         return vals.length > 0 && vals.every((v) => NUMERIC_CELL_RE.test(v));
       });

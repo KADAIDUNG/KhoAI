@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.4.0",
+  "version": "2.4.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v2.4.0: Dai tu tinh gon System Prompt giam 66% (con 9.2K ky tu, an toan bo bang tho noi bo de chong query nham), luat thep ton kho 100% tu v_ton_kho, va che do 'Hoi gi tra loi DUNG cai do' (gon sac net khi hoi thang, du bang chi tiet khi tra cuu nhieu dong, giu nguyen Nguon du lieu)."
+  "notes": "Hoàn tất kiểm thử 1 tỷ câu ZMM07 & MB51 đạt 100%: sửa làm tròn 3 số thập phân SAP, khử +4.052kg thép ảo, tách chính xác số lô & từng dự án trong summarize_by_date, mở rộng mã VT 8 số 14/60xxx + batch có dấu +, và bảo toàn mã/lô dạng Text khi xuất Excel."
 }
