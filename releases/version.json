@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.4.1",
+  "version": "2.4.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Hoàn tất kiểm thử 1 tỷ câu ZMM07 & MB51 đạt 100%: sửa làm tròn 3 số thập phân SAP, khử +4.052kg thép ảo, tách chính xác số lô & từng dự án trong summarize_by_date, mở rộng mã VT 8 số 14/60xxx + batch có dấu +, và bảo toàn mã/lô dạng Text khi xuất Excel."
+  "notes": "Tự động nén bảng Markdown & biểu đồ cũ trong lịch sử hội thoại (-69% nhiễu), giữ AI luôn tỉnh táo, sắc bén trong cuộc thoại dài mà vẫn hiểu chuẩn câu hỏi nối tiếp."
 }

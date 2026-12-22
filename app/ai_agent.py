@@ -2652,12 +2652,107 @@ Mốc thời gian chính xác: {date_ctx}
             return ""
         return "\n\n---\n📌 **Nguồn dữ liệu:** " + " ; ".join(sources[:4])
 
+    @staticmethod
+    def _strip_source_footer(text: str) -> str:
+        """Loại bỏ dòng chân trang `📌 **Nguồn dữ liệu:**` và đường kẻ `---` ở cuối tin nhắn lịch sử."""
+        if not text:
+            return ""
+        cleaned = re.sub(r"\n*---\s*\n*📌\s*\*\*Nguồn dữ liệu:\*\*.*$", "", text, flags=re.DOTALL)
+        cleaned = re.sub(r"\n*📌\s*\*\*Nguồn dữ liệu:\*\*.*$", "", cleaned, flags=re.DOTALL)
+        return cleaned.strip()
+
+    @classmethod
+    def _compact_history_reply(cls, text: str, max_chars: int = 420) -> str:
+        """Nén câu trả lời cũ của model trong lịch sử hội thoại để tránh loãng ngữ cảnh ở cuộc thoại dài."""
+        s = cls._strip_source_footer(text)
+        if not s:
+            return ""
+        # Rút gọn khối biểu đồ chart-json cũ (nếu có)
+        s = re.sub(r"```chart-json\s*[\s\S]*?```", "[đã vẽ biểu đồ]", s)
+
+        # Nén các bảng Markdown dài: giữ header + separator + tối đa 2 dòng đầu (+ dòng Tổng nếu có)
+        lines = s.splitlines()
+        out_lines: list[str] = []
+        i = 0
+        n = len(lines)
+        while i < n:
+            ln = lines[i]
+            if ln.strip().startswith("|") and i + 1 < n and re.match(r"^\s*\|[\s:\-|]+\|\s*$", lines[i + 1]):
+                tbl_header = lines[i]
+                tbl_sep = lines[i + 1]
+                j = i + 2
+                data_rows: list[str] = []
+                while j < n and lines[j].strip().startswith("|"):
+                    data_rows.append(lines[j])
+                    j += 1
+                out_lines.append(tbl_header)
+                out_lines.append(tbl_sep)
+                if len(data_rows) <= 2:
+                    out_lines.extend(data_rows)
+                else:
+                    out_lines.extend(data_rows[:2])
+                    # Giữ thêm dòng Tổng cộng ở cuối bảng nếu có
+                    extra_rows = data_rows[2:]
+                    summary_rows = [
+                        r for r in extra_rows
+                        if re.search(r"\b(tong|tổng|total)\b", r, flags=re.IGNORECASE)
+                    ]
+                    if summary_rows:
+                        out_lines.append(summary_rows[-1])
+                        omitted = len(extra_rows) - 1
+                    else:
+                        omitted = len(extra_rows)
+                    if omitted > 0:
+                        out_lines.append(f"[... đã rút gọn {omitted} dòng bảng cũ]")
+                i = j
+            else:
+                if ln.strip() == "---":
+                    i += 1
+                    continue
+                out_lines.append(ln)
+                i += 1
+
+        compacted = re.sub(r"\n{3,}", "\n\n", "\n".join(out_lines)).strip()
+        if len(compacted) <= max_chars:
+            return compacted
+        # Cắt sạch ở ranh giới dòng hoặc khoảng trắng
+        cut = compacted[:max_chars]
+        nl_pos = cut.rfind("\n")
+        if nl_pos >= int(max_chars * 0.55):
+            cut = cut[:nl_pos]
+        else:
+            sp_pos = cut.rfind(" ")
+            if sp_pos >= int(max_chars * 0.7):
+                cut = cut[:sp_pos]
+        return cut.rstrip(" ,;:-") + "…"
+
     def _history_contents(self, session_id: str) -> list[types.Content]:
         hist = self.session_history_text.get(session_id, [])[-8:]
-        return [
-            types.Content(role="user" if m["role"] == "user" else "model", parts=[types.Part(text=m["text"])])
-            for m in hist
-        ]
+        if not hist:
+            return []
+        last_model_idx = -1
+        for idx, m in enumerate(hist):
+            if m.get("role") != "user":
+                last_model_idx = idx
+
+        contents: list[types.Content] = []
+        for idx, m in enumerate(hist):
+            raw_text = str(m.get("text") or "").strip()
+            if not raw_text:
+                continue
+            if m.get("role") == "user":
+                txt = raw_text[:600]
+                role = "user"
+            else:
+                role = "model"
+                if idx == last_model_idx:
+                    clean_latest = self._strip_source_footer(raw_text)
+                    txt = clean_latest[:1600] + ("…" if len(clean_latest) > 1600 else "")
+                else:
+                    txt = self._compact_history_reply(raw_text, max_chars=400)
+            if txt:
+                contents.append(types.Content(role=role, parts=[types.Part(text=txt)]))
+        return contents
 
     def chat_stream(
         self,
