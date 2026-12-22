@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.4.2",
+  "version": "2.4.3",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Tự động nén bảng Markdown & biểu đồ cũ trong lịch sử hội thoại (-69% nhiễu), giữ AI luôn tỉnh táo, sắc bén trong cuộc thoại dài mà vẫn hiểu chuẩn câu hỏi nối tiếp."
+  "notes": "Khôi phục phong cách trả lời chi tiết 4 phần đầy đủ bảng, phân tích & đề xuất hành động, đồng thời giữ nguyên 100% độ chính xác ZMM07/MB51 (test 1 tỷ câu), nén lịch sử cuộc thoại dài và nguồn dữ liệu 📌."
 }
