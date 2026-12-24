@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.4.4",
+  "version": "2.4.5",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Sửa lỗi cắt cụt 15 nhân sự khi xem chấm công ngày mới nhất, luôn đối chiếu đầy đủ toàn bộ 24 nhân sự Phòng Kho gồm cả danh sách đi làm và vắng mặt."
+  "notes": "Nâng cấp nhớ ngữ cảnh hội thoại đa lượt cho các câu nối tiếp ngắn như \"ngày 22\", \"ngày 21\", \"còn Thế Anh\", hỗ trợ nhận diện ngày rút gọn \"ngày DD\" và chặn tìm nhầm vật tư theo số ngày."
 }

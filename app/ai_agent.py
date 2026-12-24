@@ -1319,6 +1319,76 @@ Mốc thời gian chính xác: {date_ctx}
             return True
         return False
 
+    @staticmethod
+    def _extract_short_day_iso(norm: str) -> str:
+        """Nhận diện ngày rút gọn dạng 'ngày DD' (không có /MM, không phải 'N ngày gần đây') -> YYYY-MM-DD theo GMT+7."""
+        m = re.search(r"\bngay\s+(\d{1,2})\b(?!\s*(?:[./-]|gan day|qua|vua qua|gan nhat|toi|sau))", norm)
+        if not m:
+            return ""
+        dd = int(m.group(1))
+        vn_today = dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).date()
+        try:
+            return dt.date(vn_today.year, vn_today.month, dd).isoformat()
+        except ValueError:
+            return ""
+
+    def _inherit_followup_topic(self, message: str, session_id: str) -> str:
+        """Kế thừa chủ đề (chấm công, tăng ca, nhập xuất) từ lượt user trước cho câu nối tiếp ngắn chỉ gồm ngày/tháng hoặc tên nhân sự."""
+        hist = self.session_history_text.get(session_id, [])
+        if not hist:
+            return ""
+        norm = re.sub(r"\s+", " ", strip_accents(message)).strip(" ?.!,")
+        words = norm.split()
+        if not words or len(words) > 6:
+            return ""
+        # Nếu câu hiện tại đã tự nêu rõ chủ đề/hành động thì không cần kế thừa
+        explicit_topics = (
+            "cham cong", "van tay", "di lam", "di tre", "ve som", "vang mat", "ai nghi",
+            "tang ca", "lam them gio", "overtime", "ke hoach", "ton kho", "nhap xuat",
+            "xuat nhap", "xuat kho", "nhap kho", "giao dich", "mb51", "zmm07",
+            "cong no", "vo khi", "quy trinh", "sop", "sap",
+        )
+        if any(t in norm for t in explicit_topics) or re.search(r"\bot\b", norm):
+            return ""
+        has_time_only = bool(
+            re.search(r"\b(?:ngay\s+\d{1,2}|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|thang\s*\d{1,2}|t\d{1,2})\b", norm)
+            or any(k in norm for k in ("hom qua", "hom nay", "thang nay", "thang truoc", "tuan nay", "tuan truoc"))
+        )
+        has_staff_only = bool(self._match_pk_staff_names(norm, raw_message=message, allow_single_token=True))
+        if not (has_time_only or has_staff_only):
+            return ""
+
+        # Tìm lượt user gần nhất có nêu rõ chủ đề (bỏ qua các câu nối tiếp thuần ngày/tên trước đó như "ngày 22")
+        anchor_norm = ""
+        for item in reversed(hist):
+            if item.get("role") != "user":
+                continue
+            u_norm = re.sub(r"\s+", " ", strip_accents(str(item.get("text") or ""))).strip(" ?.!,")
+            if any(t in u_norm for t in explicit_topics) or re.search(r"\bot\b", u_norm):
+                anchor_norm = u_norm
+                break
+        if not anchor_norm:
+            return ""
+
+        # Giữ thêm tháng/năm từ câu gốc nếu câu nối tiếp chỉ đổi tên nhân sự (VD: "Check tăng ca Hải tháng 12" -> "còn Thế Anh thì sao")
+        inherited_period = ""
+        if has_staff_only and not has_time_only:
+            m_mo = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", anchor_norm)
+            if m_mo:
+                inherited_period = f" tháng {m_mo.group(1)}" + (f"/{m_mo.group(2)}" if m_mo.group(2) else "")
+            elif "thang nay" in anchor_norm:
+                inherited_period = " tháng này"
+            elif "thang truoc" in anchor_norm:
+                inherited_period = " tháng trước"
+
+        if any(k in anchor_norm for k in ("tang ca", "lam them gio", "overtime")) or re.search(r"\bot\b", anchor_norm):
+            return f"tăng ca {message}{inherited_period}".strip()
+        if any(k in anchor_norm for k in ("cham cong", "van tay", "di lam", "di tre", "ve som", "vang mat", "ai nghi", "co mat")):
+            return f"chấm công vân tay {message}{inherited_period}".strip()
+        if any(k in anchor_norm for k in ("nhap xuat", "xuat nhap", "xuat kho", "nhap kho", "giao dich", "mb51")) and has_time_only:
+            return f"nhập xuất kho {message}".strip()
+        return ""
+
     def _is_followup_reference(self, message: str, session_id: str) -> bool:
         """Phát hiện câu hỏi nối tiếp tham chiếu ngữ cảnh lượt trước (vd 'còn hôm qua?', 'so với tháng trước?', 'của anh ấy thì sao?', 'giải thích rõ bước 3')."""
         if not self.session_history_text.get(session_id):
@@ -1351,6 +1421,10 @@ Mốc thời gian chính xác: {date_ctx}
                 "o dau", "ke nao", "du an nao", "ai", "bao nhieu", "ra sao", "nhu the nao", "con bao nhieu",
             )
             if any(re.search(rf"(?<![a-z0-9]){re.escape(c)}(?![a-z0-9])", norm) for c in short_ref_cues):
+                return True
+            if re.search(r"\b(?:ngay\s+\d{1,2}|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|thang\s*\d{1,2}|t\d{1,2})\b", norm):
+                return True
+            if self._match_pk_staff_names(norm, raw_message=message, allow_single_token=True):
                 return True
         return False
 
@@ -1559,6 +1633,7 @@ Mốc thời gian chính xác: {date_ctx}
         # Nhận diện sớm ý định tài liệu / SOP / SAP MM & ý định chuyên biệt (VTP, Công nợ vỏ khí, HR/OT/Vân tay/Nghỉ phép/Kế hoạch tuần)
         has_date_or_month = bool(
             re.search(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\b", norm)
+            or re.search(r"\bngay\s+\d{1,2}\b", norm)
             or re.search(r"(?:thang\s*|(?<![a-z0-9])t)\d{1,2}\b", norm)
             or any(k in norm for k in ("hom nay", "hom qua", "tuan nay", "tuan truoc", "thang nay", "thang truoc"))
         )
@@ -1739,6 +1814,8 @@ Mốc thời gian chính xác: {date_ctx}
                 where_ot.append(f"ngay = '{(dt.date.today() - dt.timedelta(days=1)).isoformat()}'")
             elif "hom nay" in norm:
                 where_ot.append(f"ngay = '{dt.date.today().isoformat()}'")
+            elif self._extract_short_day_iso(norm):
+                where_ot.append(f"ngay = '{self._extract_short_day_iso(norm)}'")
             elif m_ndays_ot and matched_pk_staff:
                 ot_limit = max(1, min(31, int(m_ndays_ot.group(1))))
             else:
@@ -1814,6 +1891,9 @@ Mốc thời gian chính xác: {date_ctx}
                 where_vt.append(f"ngay = '{exact_date_iso}'")
             elif "hom nay" in norm:
                 exact_date_iso = dt.date.today().isoformat()
+                where_vt.append(f"ngay = '{exact_date_iso}'")
+            elif self._extract_short_day_iso(norm):
+                exact_date_iso = self._extract_short_day_iso(norm)
                 where_vt.append(f"ngay = '{exact_date_iso}'")
             elif m_ndays_vt and matched_pk_staff:
                 vt_limit = max(1, min(31, int(m_ndays_vt.group(1))))
@@ -2101,6 +2181,8 @@ Mốc thời gian chính xác: {date_ctx}
             iso_date_hint = (dt.date.today() - dt.timedelta(days=1)).isoformat()
         elif "hom nay" in norm:
             iso_date_hint = dt.date.today().isoformat()
+        elif self._extract_short_day_iso(norm):
+            iso_date_hint = self._extract_short_day_iso(norm)
 
         if is_tx_intent and not slip_match and not is_doc_intent:
             norm_no_dmy = re.sub(r"\b\d{1,2}[./-]\d{1,2}(?:[./-](?:20\d{2}|\d{2}))?\b", " ", norm)
@@ -2126,12 +2208,18 @@ Mốc thời gian chính xác: {date_ctx}
             is_chitchat = norm.strip() in ("chao", "xin chao", "hi", "hello", "alo", "cam on", "thanks", "ok", "oke", "ban la ai")
             # Nếu hỏi tồn kho tổng quát (vd "kiểm tra tồn kho thép hiện tại", "tồn kho sơn", "tồn kho hiện tại") -> dùng summarize_inventory tổng hợp TOÀN BỘ bảng thay vì chỉ lấy 25 dòng đầu!
             broad_inv_words = {"", "thep", "thep tam", "thep hinh", "thep ong", "son", "khi", "day han", "bao ho", "phu tung", "hoa chat"}
+            is_bare_number_or_date = bool(
+                kw_mat and (
+                    re.fullmatch(r"\d{1,4}", kw_mat)
+                    or re.fullmatch(r"(?:ngay\s*)?\d{1,2}(?:[./-]\d{1,2}(?:[./-]\d{2,4})?)?", kw_mat)
+                )
+            )
             if not is_chitchat and not only_low and not mat_code_match and "ton" in norm and kw_mat in broad_inv_words:
                 res_inv, brief_inv = self._execute_tool("summarize_inventory", {"keyword": kw_mat})
                 if res_inv.get("tong_theo_kho_va_loai"):
                     traces.append({"tool": "summarize_inventory", "label": TOOL_LABELS_VN["summarize_inventory"], "arguments": {"keyword": kw_mat}, "summary": f"⚡ {brief_inv}"})
                     blocks.append(f"[Tổng hợp CHÍNH XÁC toàn bộ tồn kho (SAP ZMM07 khả dụng UU + Blocked + Tồn thực tế theo vị trí)]:\n{self._dump_compact(res_inv, max_list=15)}")
-            elif not is_chitchat and (only_low or (kw_mat and kw_mat not in ("may", "cong", "tru", "nhan", "chia", "so", "tinh", "la", "gi") and len(kw_mat.split()) <= 5)):
+            elif not is_chitchat and (only_low or (kw_mat and not is_bare_number_or_date and kw_mat not in ("may", "cong", "tru", "nhan", "chia", "so", "tinh", "la", "gi") and len(kw_mat.split()) <= 5)):
                 res, brief = self._execute_tool("search_materials", {"keyword": "" if only_low and not kw_mat else kw_mat, "only_low_stock": only_low, "limit": 35})
                 if res.get("matched_count", 0) > 0:
                     traces.append({"tool": "search_materials", "label": TOOL_LABELS_VN["search_materials"], "arguments": {"keyword": kw_mat, "only_low_stock": only_low}, "summary": f"⚡ {brief}"})
@@ -2930,26 +3018,29 @@ Mốc thời gian chính xác: {date_ctx}
         client = self._get_client(api_key)
 
         # Câu hỏi kiến thức chung ngoài kho: trả lời trực tiếp tự nhiên như Gemini/ChatGPT, 0 tool calls, 0 dữ liệu kho!
-        # Câu hỏi nối tiếp (coreference), phân tích/so sánh phức tạp, kích hoạt Skill Plugin, hoặc hỏi trực tiếp về phiên làm việc đang mở:
-        # KHÔNG bẫy vào fast-path 1 công cụ đơn lẻ — trao toàn quyền hội thoại nhiều lượt + đầy đủ công cụ cho Gemini!
-        if is_general_q or is_followup or is_complex_analytical or is_ws_query or active_skill:
+        # Câu hỏi nối tiếp ngắn thuần ngày/tên (VD: "chấm công hôm nay" -> "ngày 22", "tăng ca Hải T12" -> "còn Thế Anh"):
+        # kế thừa chủ đề từ lượt trước để định tuyến tức thì 100% chính xác; các câu nối tiếp/phân tích phức tạp khác trao toàn quyền tool-calling cho Gemini!
+        inherited_fu_query = ""
+        if is_followup and not is_general_q and not is_complex_analytical and not is_ws_query and not active_skill:
+            inherited_fu_query = self._inherit_followup_topic(effective_message, session_id)
+        if is_general_q or (is_followup and not inherited_fu_query) or is_complex_analytical or is_ws_query or active_skill:
             enriched_input, prefetched_traces = "", []
             collected: list[tuple[str, dict[str, Any]]] = []
         else:
             self._tl.collect = []
             try:
-                enriched_input, prefetched_traces = self._fast_prefetch_context(effective_message)
+                enriched_input, prefetched_traces = self._fast_prefetch_context(inherited_fu_query or effective_message)
                 collected = list(self._tl.collect)
             finally:
                 self._tl.collect = None
         is_fast_direct = bool(prefetched_traces)
 
-        # 2) Tối ưu tốc độ Turbo: mọi câu hỏi độc lập đã trích xuất đủ dữ liệu qua fast-path (bất kể lượt 1 hay lượt N)
+        # 2) Tối ưu tốc độ Turbo: mọi câu hỏi độc lập hoặc câu nối tiếp ngắn đã kế thừa chủ đề và trích xuất đủ dữ liệu qua fast-path
         # đều dùng oneshot gọn nhẹ; câu hỏi kiến thức chung ngoài kho dùng prompt đa năng tự nhiên (tools=None)!
-        # Câu hỏi nối tiếp, phân tích phức tạp, bảng động mới nạp, Skill Plugin hoặc hỏi màn hình đang mở luôn mở đầy đủ công cụ.
+        # Câu hỏi nối tiếp phức tạp, phân tích, bảng động mới nạp, Skill Plugin hoặc hỏi màn hình đang mở luôn mở đầy đủ công cụ.
         is_exact_oneshot = is_general_q or (
             is_fast_direct
-            and not is_followup
+            and (not is_followup or bool(inherited_fu_query))
             and not is_complex_analytical
             and not is_ws_query
             and not active_skill
