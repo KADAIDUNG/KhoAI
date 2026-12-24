@@ -1847,32 +1847,59 @@ Mốc thời gian chính xác: {date_ctx}
             )
             vt_sql = f"SELECT {vt_cols} FROM v_cham_cong_van_tay WHERE {' AND '.join(where_vt)} ORDER BY ngay DESC, ho_ten LIMIT {vt_limit}"
             vt_res = self.data_engine.execute_readonly_sql(vt_sql)
-            # Nếu hỏi hôm qua/hôm nay mà chưa có dữ liệu máy quẹt ngày đó, lấy 15 dòng gần nhất để báo rõ ngày cập nhật mới nhất
+            # Nếu hỏi hôm qua/hôm nay mà chưa có dữ liệu máy quẹt ngày đó, fallback về ĐÚNG ngày cập nhật mới nhất (MAX(ngay)) và vẫn đối chiếu đủ 24 nhân sự!
             used_fallback_date = False
+            effective_date_iso = exact_date_iso
             if vt_res.get("returned_rows", 0) == 0 and len(where_vt) > 1:
                 used_fallback_date = True
                 fallback_w = [w for w in where_vt if not w.startswith("ngay =")]
-                vt_res = self.data_engine.execute_readonly_sql(
-                    f"SELECT {vt_cols} FROM v_cham_cong_van_tay WHERE {' AND '.join(fallback_w)} ORDER BY ngay DESC, ho_ten LIMIT 15"
-                )
+                if exact_date_iso and not matched_pk_staff:
+                    max_d_res = self.data_engine.execute_readonly_sql(
+                        f"SELECT MAX(ngay) AS max_ngay FROM v_cham_cong_van_tay WHERE {' AND '.join(fallback_w)}"
+                    )
+                    max_d_rows = max_d_res.get("rows", [])
+                    latest_ngay = str((max_d_rows[0] or {}).get("max_ngay") or "").strip() if max_d_rows else ""
+                    if latest_ngay:
+                        effective_date_iso = latest_ngay
+                        latest_cond = f"ngay = '{latest_ngay}'"
+                        vt_res = self.data_engine.execute_readonly_sql(
+                            f"SELECT {vt_cols} FROM v_cham_cong_van_tay WHERE {' AND '.join(fallback_w + [latest_cond])} ORDER BY ho_ten LIMIT 60"
+                        )
+                if vt_res.get("returned_rows", 0) == 0:
+                    vt_res = self.data_engine.execute_readonly_sql(
+                        f"SELECT {vt_cols} FROM v_cham_cong_van_tay WHERE {' AND '.join(fallback_w)} ORDER BY ngay DESC, ho_ten LIMIT 50"
+                    )
             if vt_res.get("returned_rows", 0) > 0:
                 present_rows = vt_res.get("rows", [])
                 absent_rows: list[dict[str, Any]] = []
-                if exact_date_iso and not used_fallback_date and not matched_pk_staff and self._has_sqlite_object("hr_nhan_su"):
+                is_full_dept_day = bool(effective_date_iso and not matched_pk_staff and self._has_sqlite_object("hr_nhan_su"))
+                if is_full_dept_day:
+                    abs_w = [f"ma_nv NOT IN (SELECT ma_nv FROM v_cham_cong_van_tay WHERE ngay = '{effective_date_iso}')"]
+                    if "nhom_cham_cong = 'van_phong'" in where_vt:
+                        abs_w.append("nhom_cham_cong = 'van_phong'")
+                    elif "nhom_cham_cong = 'truc_tiep'" in where_vt:
+                        abs_w.append("nhom_cham_cong = 'truc_tiep'")
                     abs_res = self.data_engine.execute_readonly_sql(
                         "SELECT ma_nv, ho_ten, bo_phan, vi_tri, nhom_cham_cong, trang_thai_cv, ly_do_nghi_viec "
-                        f"FROM hr_nhan_su WHERE ma_nv NOT IN (SELECT ma_nv FROM v_cham_cong_van_tay WHERE ngay = '{exact_date_iso}') ORDER BY stt"
+                        f"FROM hr_nhan_su WHERE {' AND '.join(abs_w)} ORDER BY stt LIMIT 50"
                     )
                     absent_rows = abs_res.get("rows", [])
                 traces.append({
                     "tool": "execute_readonly_sql",
                     "label": "🖐️ Tra cứu Chấm công Vân tay (v_cham_cong_van_tay)",
-                    "arguments": {"view": "v_cham_cong_van_tay", "staff": vt_name_kw, "date": exact_date_iso, "limit": vt_limit},
-                    "summary": f"⚡ Vân tay PHÒNG KHO: {len(present_rows)} lượt ngày" + (f" ({len(absent_rows)} không có vân tay)" if exact_date_iso and not used_fallback_date and not matched_pk_staff else ""),
+                    "arguments": {"view": "v_cham_cong_van_tay", "staff": vt_name_kw, "date": effective_date_iso, "requested_date": exact_date_iso, "limit": vt_limit},
+                    "summary": f"⚡ Vân tay PHÒNG KHO ({effective_date_iso or 'gần nhất'}): {len(present_rows)} có vân tay" + (f" / {len(absent_rows)} không có vân tay (tổng {len(present_rows) + len(absent_rows)} NV)" if is_full_dept_day else ""),
                 })
-                if exact_date_iso and not used_fallback_date and not matched_pk_staff:
+                if is_full_dept_day:
                     day_payload = {
-                        "ngay": exact_date_iso,
+                        "ngay_yeu_cau": exact_date_iso,
+                        "ngay": effective_date_iso,
+                        "da_chuyen_ve_ngay_moi_nhat": used_fallback_date,
+                        "ghi_chu_cap_nhat": (
+                            f"Chưa có dữ liệu máy quẹt vân tay cho ngày {exact_date_iso}; đang hiển thị đối chiếu ĐẦY ĐỦ toàn bộ {len(present_rows) + len(absent_rows)} nhân sự Phòng Kho của ngày cập nhật gần nhất ({effective_date_iso})."
+                            if used_fallback_date
+                            else f"Dữ liệu máy quẹt vân tay ngày {effective_date_iso} đối chiếu đầy đủ {len(present_rows) + len(absent_rows)} nhân sự Phòng Kho."
+                        ),
                         "tong_nhan_su_phong_kho": len(present_rows) + len(absent_rows),
                         "so_nguoi_co_van_tay": len(present_rows),
                         "so_nguoi_khong_co_van_tay": len(absent_rows),
@@ -1880,7 +1907,7 @@ Mốc thời gian chính xác: {date_ctx}
                         "danh_sach_khong_co_van_tay": absent_rows,
                     }
                     blocks.append(
-                        f"[Tổng hợp Chấm công Vân tay ngày {exact_date_iso} đối chiếu đầy đủ 24 nhân sự PHÒNG KHO (`v_cham_cong_van_tay` + `hr_nhan_su`) — nêu rõ tổng số người đi làm, liệt kê ĐẦY ĐỦ 100% danh sách đi làm VÀ danh sách không có vân tay kèm lý do như nghỉ thai sản]:\n"
+                        f"[Tổng hợp Chấm công Vân tay ngày {effective_date_iso} đối chiếu đầy đủ {len(present_rows) + len(absent_rows)} nhân sự PHÒNG KHO (`v_cham_cong_van_tay` + `hr_nhan_su`) — BẮT BUỘC nêu rõ nếu ngày {exact_date_iso} chưa có dữ liệu vân tay, báo đúng tổng {len(present_rows) + len(absent_rows)} nhân sự, liệt kê ĐẦY ĐỦ 100% {len(present_rows)} người đi làm VÀ {len(absent_rows)} người không có vân tay kèm lý do như nghỉ thai sản]:\n"
                         f"{self._dump_compact(day_payload, max_list=60)}"
                     )
                 else:
@@ -1961,7 +1988,7 @@ Mốc thời gian chính xác: {date_ctx}
             try:
                 hr_res = self.data_engine.execute_readonly_sql(
                     "SELECT ma_nv, ho_ten, bo_phan, vi_tri, cap_bac, nhom_cham_cong, trang_thai_cv, gioi_tinh, ngay_sinh, ngay_bat_dau, trang_thai_tv, loai_hd, het_han_hd, email, sdt, ly_do_nghi_viec "
-                    f"FROM hr_nhan_su WHERE {' AND '.join(w_hr)} ORDER BY stt LIMIT 30"
+                    f"FROM hr_nhan_su WHERE {' AND '.join(w_hr)} ORDER BY stt LIMIT 50"
                 )
                 if hr_res.get("returned_rows", 0) > 0:
                     traces.append({
@@ -1970,7 +1997,7 @@ Mốc thời gian chính xác: {date_ctx}
                         "arguments": {"table": "hr_nhan_su", "staff": matched_pk_staff},
                         "summary": f"⚡ Hồ sơ Nhân sự (hr_nhan_su): {hr_res.get('returned_rows', 0)} người",
                     })
-                    blocks.append(f"[Hồ sơ 24 Nhân sự PHÒNG KHO (`hr_nhan_su` — không lưu CCCD/BHXH)]:\n{self._dump_compact(hr_res.get('rows', []), max_list=30)}")
+                    blocks.append(f"[Hồ sơ 24 Nhân sự PHÒNG KHO (`hr_nhan_su` — không lưu CCCD/BHXH)]:\n{self._dump_compact(hr_res.get('rows', []), max_list=50)}")
             except Exception:
                 pass
 

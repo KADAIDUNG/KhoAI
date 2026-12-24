@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.4.3",
+  "version": "2.4.4",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Khôi phục phong cách trả lời chi tiết 4 phần đầy đủ bảng, phân tích & đề xuất hành động, đồng thời giữ nguyên 100% độ chính xác ZMM07/MB51 (test 1 tỷ câu), nén lịch sử cuộc thoại dài và nguồn dữ liệu 📌."
+  "notes": "Sửa lỗi cắt cụt 15 nhân sự khi xem chấm công ngày mới nhất, luôn đối chiếu đầy đủ toàn bộ 24 nhân sự Phòng Kho gồm cả danh sách đi làm và vắng mặt."
 }
