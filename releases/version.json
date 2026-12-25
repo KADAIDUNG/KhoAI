@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.4.5",
+  "version": "2.5.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Nâng cấp nhớ ngữ cảnh hội thoại đa lượt cho các câu nối tiếp ngắn như \"ngày 22\", \"ngày 21\", \"còn Thế Anh\", hỗ trợ nhận diện ngày rút gọn \"ngày DD\" và chặn tìm nhầm vật tư theo số ngày."
+  "notes": "Thêm Điểm danh hằng ngày từ Google Sheet (số người đi làm / nghỉ và công việc từng người), test 5 triệu câu."
 }

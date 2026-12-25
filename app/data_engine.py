@@ -6,6 +6,7 @@ import datetime as dt
 import hashlib
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -20,6 +21,11 @@ from openpyxl import Workbook, load_workbook
 
 from app.config import DATA_DIR, DB_PATH, EXCEL_DIR, GOOGLE_SHEETS_CONFIG_PATH, GSHEETS_DIR, ensure_directories
 from app.text_utils import sanitize_identifier, strip_accents, tokenize_vn
+
+logger = logging.getLogger(__name__)
+
+DIEM_DANH_SHEET_ID = "1LI2jJZ1DpeTGZWDEbCIH5UJsvzqszllbWurS3cBDe-8"
+DIEM_DANH_CHAMCONG_GID = "1084457137"
 
 LAN_FOLDERS_CONFIG_PATH = DATA_DIR / "lan_folders.json"
 DEFAULT_LAN_HR_FOLDER = r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO"
@@ -122,6 +128,15 @@ DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
         "url": "https://docs.google.com/spreadsheets/d/1o5QXVyuNtCuRC38TfOmWfreooB4YBUZ9I6_Vjul0yK4/edit",
         "filename": "gs_hinhanh.xlsx",
         "allowed_tabs": ["Hình Ảnh", "PDF"],
+        "enabled": True,
+    },
+    {
+        "sheet_id": DIEM_DANH_SHEET_ID,
+        "slug": "diem_danh",
+        "label": "Điểm danh hằng ngày",
+        "url": f"https://docs.google.com/spreadsheets/d/{DIEM_DANH_SHEET_ID}/edit?gid={DIEM_DANH_CHAMCONG_GID}#gid={DIEM_DANH_CHAMCONG_GID}",
+        "filename": "gs_diem_danh.xlsx",
+        "csv_tabs": [{"name": "ChamCong", "gid": DIEM_DANH_CHAMCONG_GID}],
         "enabled": True,
     },
 ]
@@ -1179,7 +1194,21 @@ class WarehouseDataEngine:
             return [dict(item) for item in DEFAULT_GOOGLE_SHEETS]
         try:
             items = json.loads(GOOGLE_SHEETS_CONFIG_PATH.read_text(encoding="utf-8"))
-            return items if isinstance(items, list) else [dict(x) for x in DEFAULT_GOOGLE_SHEETS]
+            if not isinstance(items, list):
+                return [dict(x) for x in DEFAULT_GOOGLE_SHEETS]
+            existing_ids = {str(it.get("sheet_id") or "") for it in items if isinstance(it, dict)}
+            if DIEM_DANH_SHEET_ID not in existing_ids:
+                default_dd = next((dict(x) for x in DEFAULT_GOOGLE_SHEETS if x["sheet_id"] == DIEM_DANH_SHEET_ID), None)
+                if default_dd:
+                    items.append(default_dd)
+                    try:
+                        GOOGLE_SHEETS_CONFIG_PATH.write_text(
+                            json.dumps(items, ensure_ascii=False, indent=2),
+                            encoding="utf-8",
+                        )
+                    except Exception:
+                        pass
+            return items
         except Exception:
             return [dict(item) for item in DEFAULT_GOOGLE_SHEETS]
 
@@ -1276,7 +1305,15 @@ class WarehouseDataEngine:
                     allowed_norm = {strip_accents(t).strip() for t in allowed_raw if str(t).strip()}
 
                     for sname, rows in sheets_data:
-                        if allowed_norm and strip_accents(sname).strip() not in allowed_norm:
+                        sname_norm = strip_accents(sname).strip()
+                        if (
+                            slug == "diem_danh" or item.get("sheet_id") == DIEM_DANH_SHEET_ID
+                        ) and sname_norm.replace(" ", "") == "chamcong":
+                            dd_meta = self._ingest_hr_diem_danh(cur=cur, rows=rows, now_iso=now_iso)
+                            if dd_meta:
+                                loaded_tables.append(dd_meta)
+                            continue
+                        if allowed_norm and sname_norm not in allowed_norm:
                             continue
                         s_clean = sanitize_identifier(sname, fallback="tab")
                         base_t = f"gs_{slug}_{s_clean}"
@@ -1760,6 +1797,46 @@ class WarehouseDataEngine:
                 )
                 created.append("v_ke_hoach_tuan")
 
+            # 8. VIEW v_diem_danh (Điểm danh hằng ngày từ hr_diem_danh LEFT JOIN hr_nhan_su theo ma_nv)
+            conn.execute("DROP VIEW IF EXISTS v_diem_danh")
+            if "hr_diem_danh" in tables:
+                if "hr_nhan_su" in tables:
+                    conn.execute(
+                        """
+                        CREATE VIEW v_diem_danh AS
+                        SELECT dd.ngay,
+                            dd.ma_nv,
+                            COALESCE(NULLIF(TRIM(dd.ho_ten), ''), ns.ho_ten, '') AS ho_ten,
+                            COALESCE(ns.vi_tri, '') AS vi_tri,
+                            COALESCE(ns.bo_phan, '') AS bo_phan,
+                            COALESCE(ns.nhom_cham_cong, '') AS nhom_cham_cong,
+                            dd.trang_thai,
+                            dd.cong_viec,
+                            dd.ghi_chu,
+                            TRIM(COALESCE(dd._search_norm, '') || ' ' || COALESCE(ns._search_norm, '')) AS _search_norm
+                        FROM "hr_diem_danh" dd
+                        LEFT JOIN "hr_nhan_su" ns ON dd.ma_nv = ns.ma_nv
+                        """
+                    )
+                else:
+                    conn.execute(
+                        """
+                        CREATE VIEW v_diem_danh AS
+                        SELECT dd.ngay,
+                            dd.ma_nv,
+                            dd.ho_ten,
+                            '' AS vi_tri,
+                            '' AS bo_phan,
+                            '' AS nhom_cham_cong,
+                            dd.trang_thai,
+                            dd.cong_viec,
+                            dd.ghi_chu,
+                            dd._search_norm
+                        FROM "hr_diem_danh" dd
+                        """
+                    )
+                created.append("v_diem_danh")
+
             if own_conn:
                 conn.commit()
             return created
@@ -1980,7 +2057,308 @@ class WarehouseDataEngine:
                 "error": f"GViz sync error: {type(exc).__name__}: {exc}",
             }
 
+    @staticmethod
+    def _parse_diem_danh_date(value: Any) -> str:
+        """Chuẩn hóa ngày điểm danh (ưu tiên dd/mm/yyyy) sang ISO YYYY-MM-DD."""
+        if value is None:
+            return ""
+        if isinstance(value, dt.datetime):
+            return value.strftime("%Y-%m-%d")
+        if isinstance(value, dt.date):
+            return value.strftime("%Y-%m-%d")
+        if isinstance(value, (int, float)) and math.isfinite(value) and 30000 <= value <= 70000:
+            try:
+                base = dt.date(1899, 12, 30)
+                return (base + dt.timedelta(days=int(value))).strftime("%Y-%m-%d")
+            except Exception:
+                return ""
+        raw = str(value).strip()
+        if not raw:
+            return ""
+        # Số serial Excel dạng chuỗi (VD: "46381", "46381.0")
+        if re.fullmatch(r"\d{5}(?:\.0+)?", raw):
+            try:
+                serial_i = int(float(raw))
+                if 30000 <= serial_i <= 70000:
+                    return (dt.date(1899, 12, 30) + dt.timedelta(days=serial_i)).strftime("%Y-%m-%d")
+            except Exception:
+                pass
+        # ISO YYYY-MM-DD (có thể kèm giờ)
+        m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:\b|T|\s)", raw)
+        if m_iso:
+            y, m, d = int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))
+            try:
+                return dt.date(y, m, d).strftime("%Y-%m-%d")
+            except ValueError:
+                return ""
+        # dd/mm/yyyy hoặc dd-mm-yyyy hoặc dd.mm.yyyy (ưu tiên dd/mm-first)
+        m_dmy = re.match(r"^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})(?:\b|\s|$)", raw)
+        if m_dmy:
+            d, m, y = int(m_dmy.group(1)), int(m_dmy.group(2)), int(m_dmy.group(3))
+            if y < 100:
+                y += 2000
+            try:
+                return dt.date(y, m, d).strftime("%Y-%m-%d")
+            except ValueError:
+                # Fallback mm/dd/yyyy nếu ngày > 12 ở vị trí thứ 2
+                try:
+                    return dt.date(y, d, m).strftime("%Y-%m-%d")
+                except ValueError:
+                    return ""
+        # Ngày rút gọn d/m hoặc dd/mm (không năm -> ghép năm hiện tại GMT+7)
+        m_dm = re.fullmatch(r"(\d{1,2})[/\-.](\d{1,2})", raw)
+        if m_dm:
+            d, m = int(m_dm.group(1)), int(m_dm.group(2))
+            cur_y = dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).year
+            try:
+                return dt.date(cur_y, m, d).strftime("%Y-%m-%d")
+            except ValueError:
+                return ""
+        return ""
+
+    @staticmethod
+    def _normalize_diem_danh_status(raw: Any) -> str:
+        txt = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if not txt:
+            return ""
+        norm = strip_accents(txt).strip().lower()
+        if norm in {"di lam", "co mat", "lam viec", "present", "x", "co"} or "di lam" in norm or "co mat" in norm:
+            return "Đi làm"
+        if (
+            norm in {"nghi", "vang", "vang mat", "nghi phep", "nghi che do", "nghi thai san", "phep", "off", "absent", "p", "ts"}
+            or norm.startswith("nghi")
+            or "vang" in norm
+        ):
+            return "Nghỉ"
+        return txt
+
+    @classmethod
+    def _parse_diem_danh_rows(cls, rows: list[tuple[Any, ...]]) -> list[dict[str, str]]:
+        """Parse tab ChamCong (Ngày | Mã NV | Họ và tên | Trạng thái | Công việc | Ghi chú) thành danh sách bản ghi chuẩn."""
+        if not rows:
+            return []
+        col_map: dict[str, int] = {
+            "ngay": 0,
+            "ma_nv": 1,
+            "ho_ten": 2,
+            "trang_thai": 3,
+            "cong_viec": 4,
+            "ghi_chu": 5,
+        }
+        start_idx = 0
+        for idx, r in enumerate(rows[:5]):
+            cells = [strip_accents(str(c or "")).strip().lower() for c in r]
+            if any("ngay" in c for c in cells) and any(("trang thai" in c or "ho va ten" in c or "ma nv" in c) for c in cells):
+                start_idx = idx + 1
+                detected: dict[str, int] = {}
+                for c_idx, c_val in enumerate(cells):
+                    if "ngay" in c_val and "ngay" not in detected:
+                        detected["ngay"] = c_idx
+                    elif ("ma nv" in c_val or c_val == "manv" or "ma nhan vien" in c_val) and "ma_nv" not in detected:
+                        detected["ma_nv"] = c_idx
+                    elif ("ho va ten" in c_val or "ho ten" in c_val) and "ho_ten" not in detected:
+                        detected["ho_ten"] = c_idx
+                    elif "trang thai" in c_val and "trang_thai" not in detected:
+                        detected["trang_thai"] = c_idx
+                    elif "cong viec" in c_val and "cong_viec" not in detected:
+                        detected["cong_viec"] = c_idx
+                    elif "ghi chu" in c_val and "ghi_chu" not in detected:
+                        detected["ghi_chu"] = c_idx
+                if detected:
+                    col_map.update(detected)
+                break
+
+        def _get(row: tuple[Any, ...], key: str) -> Any:
+            i = col_map.get(key, -1)
+            return row[i] if 0 <= i < len(row) else ""
+
+        dedup: dict[tuple[str, str], dict[str, str]] = {}
+        for r in rows[start_idx:]:
+            if not any(v not in (None, "") and str(v).strip() != "" for v in r):
+                continue
+            ngay = cls._parse_diem_danh_date(_get(r, "ngay"))
+            if not ngay:
+                continue
+            raw_manv = _get(r, "ma_nv")
+            ma_nv = re.sub(r"\.0$", "", str(raw_manv if raw_manv is not None else "").strip())
+            ho_ten = re.sub(r"\s+", " ", str(_get(r, "ho_ten") or "")).strip()
+            if not ma_nv and not ho_ten:
+                continue
+            trang_thai = cls._normalize_diem_danh_status(_get(r, "trang_thai"))
+            cong_viec = re.sub(r"\s+", " ", str(_get(r, "cong_viec") or "")).strip()
+            ghi_chu = re.sub(r"\s+", " ", str(_get(r, "ghi_chu") or "")).strip()
+            # Bỏ dòng trống cả trạng thái và công việc
+            if not trang_thai and not cong_viec:
+                continue
+            search_norm = strip_accents(f"{ngay} {ma_nv} {ho_ten} {trang_thai} {cong_viec} {ghi_chu}")
+            # Chống trùng (ngay, ma_nv): ưu tiên giữ dòng cập nhật sau cùng
+            dkey = (ngay, ma_nv if ma_nv else strip_accents(ho_ten).strip().lower())
+            dedup[dkey] = {
+                "ngay": ngay,
+                "ma_nv": ma_nv,
+                "ho_ten": ho_ten,
+                "trang_thai": trang_thai,
+                "cong_viec": cong_viec,
+                "ghi_chu": ghi_chu,
+                "_search_norm": search_norm,
+            }
+        return list(dedup.values())
+
+    def _ingest_hr_diem_danh(
+        self,
+        cur: sqlite3.Cursor,
+        rows: list[tuple[Any, ...]],
+        now_iso: str,
+    ) -> dict[str, Any] | None:
+        """Nạp bảng chuẩn hóa hr_diem_danh từ tab ChamCong và đăng ký vào _catalog_tables (tự động đồng bộ AI_CloudCache)."""
+        records = self._parse_diem_danh_rows(rows)
+        cur.execute('DROP TABLE IF EXISTS "hr_diem_danh"')
+        cur.execute(
+            """
+            CREATE TABLE "hr_diem_danh" (
+                _row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ngay TEXT NOT NULL,
+                ma_nv TEXT NOT NULL,
+                ho_ten TEXT NOT NULL,
+                trang_thai TEXT NOT NULL,
+                cong_viec TEXT NOT NULL,
+                ghi_chu TEXT NOT NULL,
+                _search_norm TEXT NOT NULL
+            )
+            """
+        )
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_hr_diem_danh_ngay ON "hr_diem_danh"(ngay)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_hr_diem_danh_manv ON "hr_diem_danh"(ma_nv)')
+        if records:
+            cur.executemany(
+                """
+                INSERT INTO "hr_diem_danh" (ngay, ma_nv, ho_ten, trang_thai, cong_viec, ghi_chu, _search_norm)
+                VALUES (:ngay, :ma_nv, :ho_ten, :trang_thai, :cong_viec, :ghi_chu, :_search_norm)
+                """,
+                records,
+            )
+        cols_meta = [
+            {"name": "ngay", "type": "TEXT", "label": "Ngày"},
+            {"name": "ma_nv", "type": "TEXT", "label": "Mã NV"},
+            {"name": "ho_ten", "type": "TEXT", "label": "Họ và tên"},
+            {"name": "trang_thai", "type": "TEXT", "label": "Trạng thái"},
+            {"name": "cong_viec", "type": "TEXT", "label": "Công việc"},
+            {"name": "ghi_chu", "type": "TEXT", "label": "Ghi chú"},
+        ]
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO _catalog_tables (table_name, sheet_name, source_file, row_count, columns_json, synced_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "hr_diem_danh",
+                "ChamCong — Điểm danh hằng ngày",
+                "Google Sheets: Điểm danh hằng ngày",
+                len(records),
+                json.dumps(cols_meta, ensure_ascii=False),
+                now_iso,
+            ),
+        )
+        return {
+            "table_name": "hr_diem_danh",
+            "sheet_name": "ChamCong — Điểm danh hằng ngày",
+            "row_count": len(records),
+        }
+
+    async def _download_via_csv_tabs(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
+        """Tải từng tab Google Sheets qua export?format=csv&gid=...; xử lý êm HTTP 401/403 (sheet chưa bật xem qua link) không crash."""
+        sid = item["sheet_id"]
+        label = item.get("label", sid)
+        csv_tabs = item.get("csv_tabs") or []
+        target_file = GSHEETS_DIR / item["filename"]
+        try:
+            wb = Workbook(write_only=True)
+            any_tab_loaded = False
+            for tab in csv_tabs:
+                tname = str(tab.get("name") or "Sheet1")[:31]
+                gid = str(tab.get("gid") or "0")
+                url = f"https://docs.google.com/spreadsheets/d/{sid}/export?format=csv&gid={gid}"
+                resp = await client.get(url, timeout=30.0)
+                ctype = str(resp.headers.get("content-type") or "").lower()
+                head_sample = resp.text[:2000].lstrip().lower() if resp.content else ""
+                is_private = (
+                    resp.status_code in (401, 403)
+                    or "text/html" in ctype
+                    or head_sample.startswith(("<!doctype html", "<html"))
+                    or "accounts.google.com" in head_sample
+                )
+                if is_private:
+                    warn_msg = (
+                        f"HTTP {resp.status_code if resp.status_code != 200 else 401}: "
+                        f"Google Sheet '{label}' ({sid}) chưa bật quyền 'Bất kỳ ai có đường liên kết đều xem được' — sẽ tự thử lại ở lần đồng bộ sau."
+                    )
+                    logger.warning("[GoogleSheets][CSV] %s", warn_msg)
+                    return {
+                        "sheet_id": sid,
+                        "label": label,
+                        "updated": False,
+                        "cached_available": target_file.exists(),
+                        "error": warn_msg,
+                    }
+                if resp.status_code != 200:
+                    warn_msg = f"HTTP {resp.status_code} khi tải CSV tab '{tname}' của '{label}' — sẽ thử lại ở lần đồng bộ sau."
+                    logger.warning("[GoogleSheets][CSV] %s", warn_msg)
+                    return {
+                        "sheet_id": sid,
+                        "label": label,
+                        "updated": False,
+                        "cached_available": target_file.exists(),
+                        "error": warn_msg,
+                    }
+
+                csv_text = resp.content.decode("utf-8-sig", errors="replace")
+                reader = csv.reader(io.StringIO(csv_text))
+                parsed_rows = list(reader)
+                if not parsed_rows:
+                    continue
+                ws = wb.create_sheet(title=tname)
+                for row in parsed_rows:
+                    cleaned_row = [str(val or "").strip() for val in row]
+                    if any(cleaned_row):
+                        ws.append(cleaned_row)
+                any_tab_loaded = True
+
+            if not any_tab_loaded:
+                return {
+                    "sheet_id": sid,
+                    "label": label,
+                    "updated": False,
+                    "cached_available": target_file.exists(),
+                    "error": "CSV rỗng (chưa có dữ liệu).",
+                }
+
+            tmp_file = target_file.with_suffix(".tmp.xlsx")
+            wb.save(tmp_file)
+            wb.close()
+            new_bytes = tmp_file.read_bytes()
+            old_hash = hashlib.sha256(target_file.read_bytes()).hexdigest() if target_file.exists() else ""
+            new_hash = hashlib.sha256(new_bytes).hexdigest()
+            changed = old_hash != new_hash
+            tmp_file.replace(target_file)
+            return {
+                "sheet_id": sid,
+                "label": label,
+                "updated": changed,
+                "size_kb": round(len(new_bytes) / 1024, 1),
+            }
+        except Exception as exc:
+            logger.warning("[GoogleSheets][CSV] Lỗi tải '%s' (%s): %s: %s", label, sid, type(exc).__name__, exc)
+            return {
+                "sheet_id": sid,
+                "label": label,
+                "updated": False,
+                "cached_available": target_file.exists(),
+                "error": f"CSV sync error: {type(exc).__name__}: {exc}",
+            }
+
     async def _download_single_gsheet(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
+        if item.get("csv_tabs"):
+            return await self._download_via_csv_tabs(client, item)
         if item.get("gviz_tabs"):
             return await self._download_via_gviz_tabs(client, item)
         if item.get("webapp_url"):
@@ -2265,7 +2643,7 @@ class WarehouseDataEngine:
             if item.get("slug")
         )
         core_lan_prefixes = ("lan_bc_", "lan_vp_")
-        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
+        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "hr_diem_danh", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
 
         def _is_core_table(tname: str) -> bool:
             if tname in core_exact:

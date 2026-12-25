@@ -1480,30 +1480,46 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+const STATUS_BADGE_MAP = {
+  "cần nhập gấp": "badge-red",
+  "lệch thiếu": "badge-red",
+  "thiếu checkout": "badge-red",
+  "quên checkout": "badge-red",
+  "đi trễ": "badge-red",
+  "về sớm hơn đk": "badge-red",
+  "vắng không phép": "badge-red",
+  "nghỉ không phép": "badge-red",
+  "sắp hết &amp; cận date": "badge-amber",
+  "sắp hết hàng": "badge-amber",
+  "cận date": "badge-amber",
+  "tạm hoãn": "badge-amber",
+  "chờ duyệt": "badge-amber",
+  "chưa đk": "badge-amber",
+  "vượt đk": "badge-amber",
+  "nghỉ phép": "badge-amber",
+  "nghỉ": "badge-amber",
+  "hoàn thành": "badge-green",
+  "đủ tồn": "badge-green",
+  "đạt chuẩn": "badge-green",
+  "khớp tồn": "badge-green",
+  "đang làm việc": "badge-green",
+  "đúng giờ": "badge-green",
+  "đi làm": "badge-green",
+  "đang xử lý": "badge-blue",
+  "đang kiểm qc": "badge-blue",
+  "đang nhặt hàng": "badge-blue",
+  "tăng ca xuyên đêm": "badge-blue",
+};
+
+const STATUS_BADGE_RE =
+  /(<[^>]+>)|(?<![\p{L}\p{N}_])(Sắp hết &amp; Cận date|Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép|Nghỉ không phép|Sắp hết hàng|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Nghỉ phép|Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ|Đi làm|Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm|Nghỉ)(?![\p{L}\p{N}_])/giu;
+
 function decorateWarehouseStatus(cellHtml) {
-  const rules = [
-    {
-      re: /(?<![\p{L}\p{N}_])(Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép)(?![\p{L}\p{N}_])/giu,
-      cls: "badge-red",
-    },
-    {
-      re: /(?<![\p{L}\p{N}_])(Sắp hết hàng|Sắp hết &amp; Cận date|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Nghỉ phép)(?![\p{L}\p{N}_])/giu,
-      cls: "badge-amber",
-    },
-    {
-      re: /(?<![\p{L}\p{N}_])(Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ)(?![\p{L}\p{N}_])/giu,
-      cls: "badge-green",
-    },
-    {
-      re: /(?<![\p{L}\p{N}_])(Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm)(?![\p{L}\p{N}_])/giu,
-      cls: "badge-blue",
-    },
-  ];
-  let out = cellHtml;
-  rules.forEach(({ re, cls }) => {
-    out = out.replace(re, (m) => `<span class="badge ${cls}">${m}</span>`);
+  return String(cellHtml || "").replace(STATUS_BADGE_RE, (full, tag, status) => {
+    if (tag) return tag;
+    const cls = STATUS_BADGE_MAP[status.toLowerCase()];
+    return cls ? `<span class="badge ${cls}">${status}</span>` : full;
   });
-  return out;
 }
 
 function formatInline(text) {

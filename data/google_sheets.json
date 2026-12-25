@@ -110,5 +110,21 @@
     "enabled": true,
     "last_synced_at": "2026-12-17 17:32:06",
     "last_error": ""
+  },
+  {
+    "sheet_id": "1LI2jJZ1DpeTGZWDEbCIH5UJsvzqszllbWurS3cBDe-8",
+    "slug": "diem_danh",
+    "label": "Điểm danh hằng ngày",
+    "url": "https://docs.google.com/spreadsheets/d/1LI2jJZ1DpeTGZWDEbCIH5UJsvzqszllbWurS3cBDe-8/edit?gid=1084457137#gid=1084457137",
+    "filename": "gs_diem_danh.xlsx",
+    "csv_tabs": [
+      {
+        "name": "ChamCong",
+        "gid": "1084457137"
+      }
+    ],
+    "enabled": true,
+    "last_synced_at": "",
+    "last_error": ""
   }
 ]

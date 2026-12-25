@@ -236,7 +236,7 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "execute_readonly_sql",
-        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 7 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
+        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 8 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -808,7 +808,7 @@ Mốc thời gian chính xác: {date_ctx}
 - **Biểu đồ (`chart-json`)**: Chỉ xuất khối fenced `chart-json` (`type`: `"bar"`/`"hbar"`/`"line"`/`"donut"`) khi người dùng yêu cầu vẽ biểu đồ / trực quan hóa hoặc chạy skill `/abc`, `/baocao`.
 - **Trung thực & Tự sửa SQL**: Tuyệt đối không bịa số liệu. Nếu `execute_readonly_sql` trả `0` dòng kèm `zero_row_diagnostics`, đọc mẫu dữ liệu thật và tự sửa SQL chạy lại ngay (ngày lưu dạng `2026-12-04T00:00:00` hoặc `04/12/2026` → luôn dùng `LIKE`, không dùng `=`). Không bao giờ hứa *"để mình kiểm tra lại"*.
 
-### 2. LUẬT THÉP & 7 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
+### 2. LUẬT THÉP & 8 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
 > ⚠️ **LUẬT THÉP TỒN KHO**: MỌI câu hỏi về **TỒN KHO / CÒN BAO NHIÊU** → **BẮT BUỘC 100% chỉ truy vấn `v_ton_kho` hoặc gọi `search_materials`**. **CẤM TUYỆT ĐỐI** tự cộng trừ nhập/xuất từ `v_giao_dich` hay bất kỳ bảng giao dịch thô nào để tính tồn kho!
 
 1. **`v_ton_kho`** *(Tồn SAP ZMM07 + tồn thực tế 3 kho — NGUỒN DUY NHẤT cho tồn kho)*:
@@ -833,6 +833,9 @@ Mốc thời gian chính xác: {date_ctx}
 7. **`v_ke_hoach_tuan`** *(Kế hoạch công việc tuần từng nhân sự Phòng Kho)*:
    - Cột: `tab_nhan_su`, `ma_nv`, `vi_tri`, `trang_thai_cv`, `tuan_bao_cao`, `ten_cong_viec`, `nguoi_phu_trach`, `nguoi_ho_tro`, `du_an`, `ngay_bat_dau`, `ngay_ket_thuc`, `trang_thai`, `tien_do_pct`, `trang_thai_ban_giao`, `con_lai_ngay`, `ghi_chu`.
    - **BẮT BUỘC** lọc theo `vn_norm(tab_nhan_su) LIKE '%...%'` (KHÔNG lọc theo `nguoi_phu_trach`).
+8. **`v_diem_danh`** *(Điểm danh hằng ngày & phân công công việc từ Google Sheet Điểm danh hằng ngày — tab `ChamCong`)*:
+   - Cột: `ngay` (`YYYY-MM-DD`), `ma_nv`, `ho_ten`, `vi_tri`, `bo_phan`, `nhom_cham_cong`, `trang_thai` (`'Đi làm'` / `'Nghỉ'`), `cong_viec`, `ghi_chu`.
+   - Ưu tiên dùng **`v_diem_danh`** khi hỏi điểm danh hằng ngày, hôm nay/ngày X ai nghỉ / mấy người đi làm / làm việc gì, ai đang lái xe nâng / soạn cấp thép, hoặc 1 người nghỉ mấy ngày trong tuần. (Còn khi hỏi chấm công vân tay / giờ vào ra / đi trễ / tăng ca → dùng `v_cham_cong_van_tay` & `v_tang_ca`.)
 
 ### 3. BẢNG BỔ SUNG, BẢNG ĐỘNG & TÀI LIỆU SOP:
 - **Bảng chính thức**: `hr_nhan_su` (24 nhân sự Phòng Kho; CCCD & BHXH không nạp vì bảo mật), `kh_du_an` (25 dự án), `kh_quy_dinh_tuan`, `gs_tandung_thep_tan_dung`, `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`, `gs_tonghop_danhmuc` (hệ số quy đổi sơn/keo).
@@ -1264,6 +1267,8 @@ Mốc thời gian chính xác: {date_ctx}
         "nghi phep", "nghi thai san", "nghi che do", "tuan nay lam gi", "lam gi tuan nay", "vang mat", "co mat", "ai vang", "ai nghi", "ai ngi",
         "hinh anh", "link anh", "chung tu", "google sheet", "sloc", "plant", "batch", "ncc", "nha cung cap",
         "xe nang", "phu kho", "thu kho", "may han", "may cat", "may nen", "check in", "check out", "checkin", "checkout",
+        "diem danh", "lam viec gi", "hom nay lam gi", "soan cap", "don ve sinh", "lai xe nang", "nghi may ngay", "ai nghi",
+        "nguoi nghi", "nguoi di lam", "bao nhieu nguoi", "may nguoi", "co ai nghi", "hom nay ai", "ai lam",
     )
 
     _GENERAL_NON_WH_CUES = (
@@ -1343,6 +1348,7 @@ Mốc thời gian chính xác: {date_ctx}
             return ""
         # Nếu câu hiện tại đã tự nêu rõ chủ đề/hành động thì không cần kế thừa
         explicit_topics = (
+            "diem danh", "lam viec gi", "hom nay lam gi", "nghi may ngay", "bao nhieu nguoi nghi", "may nguoi nghi", "ai dang lai", "ai soan",
             "cham cong", "van tay", "di lam", "di tre", "ve som", "vang mat", "ai nghi",
             "tang ca", "lam them gio", "overtime", "ke hoach", "ton kho", "nhap xuat",
             "xuat nhap", "xuat kho", "nhap kho", "giao dich", "mb51", "zmm07",
@@ -1383,6 +1389,8 @@ Mốc thời gian chính xác: {date_ctx}
 
         if any(k in anchor_norm for k in ("tang ca", "lam them gio", "overtime")) or re.search(r"\bot\b", anchor_norm):
             return f"tăng ca {message}{inherited_period}".strip()
+        if any(k in anchor_norm for k in ("diem danh", "lam viec gi", "hom nay lam gi", "nghi may ngay", "bao nhieu nguoi nghi", "may nguoi nghi", "ai nghi", "ai vang", "ai dang lai", "ai soan")) and not any(k in anchor_norm for k in ("van tay", "cham cong", "di tre", "ve som")):
+            return f"điểm danh {message}{inherited_period}".strip()
         if any(k in anchor_norm for k in ("cham cong", "van tay", "di lam", "di tre", "ve som", "vang mat", "ai nghi", "co mat")):
             return f"chấm công vân tay {message}{inherited_period}".strip()
         if any(k in anchor_norm for k in ("nhap xuat", "xuat nhap", "xuat kho", "nhap kho", "giao dich", "mb51")) and has_time_only:
@@ -1672,7 +1680,12 @@ Mốc thời gian chính xác: {date_ctx}
         )
         is_hr_attendance_intent = (
             has_hr_presence_cue
-            or any(k in norm for k in ("lam them gio", "quet the", "check in", "check out", "checkin", "checkout", "nghi phep", "ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "tuan nay lam gi", "lam gi tuan nay"))
+            or any(k in norm for k in (
+                "diem danh", "lam viec gi", "hom nay lam gi", "lam gi", "nghi may ngay", "ngi may ngay",
+                "co ngi", "ngi khong", "co di lam", "soan cap", "don ve sinh", "lai xe nang",
+                "lam them gio", "quet the", "check in", "check out", "checkin", "checkout", "nghi phep",
+                "ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "tuan nay lam gi", "lam gi tuan nay",
+            ))
         )
 
         # Xu hướng / báo cáo theo kỳ (tháng, tuần, N ngày, từ ngày..đến ngày) -> tổng hợp đủ CẢ 3 KHO
@@ -1862,6 +1875,182 @@ Mốc thời gian chính xác: {date_ctx}
             except Exception:
                 pass
 
+        # 3a0. Điểm danh hằng ngày & Công việc trong ngày (View v_diem_danh từ Google Sheet Điểm danh hằng ngày - tab ChamCong)
+        used_diem_danh = False
+        is_explicit_fingerprint_or_ot = (
+            any(k in norm for k in ("van tay", "cham cong", "quet the", "check in", "check out", "checkin", "checkout", "di tre", "ve som", "tang ca", "lam them gio", "overtime"))
+            or bool(re.search(r"\bot\b", norm))
+        )
+        is_weekly_plan_early = any(k in norm for k in ("ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "cong viec tuan", "tuan nay lam gi", "lam gi tuan nay"))
+        is_diem_danh_task_q = (
+            any(k in norm for k in (
+                "lam viec gi", "hom nay lam gi", "lam gi hom nay", "ai dang lai", "ai lai xe nang",
+                "ai soan", "ai don ve sinh", "ai ve sinh", "ai kiem ke", "ai nhap lieu", "ai boc xep",
+                "cong viec hom nay", "cong viec ngay", "phan cong",
+            ))
+            or bool(re.search(r"\b(?:ngay\s+\d{1,2}|\d{1,2}[./-]\d{1,2}|hom nay|hom qua).{0,25}lam gi\b", norm))
+            or (bool(matched_pk_staff_list) and any(k in norm for k in ("hom nay lam gi", "lam gi", "nghi may ngay", "ngi may ngay", "co di lam", "co nghi", "co ngi")))
+        )
+        is_diem_danh_presence_q = any(
+            k in norm for k in (
+                "diem danh", "bao nhieu nguoi nghi", "bao nhieu nguoi ngi", "may nguoi nghi", "may nguoi ngi",
+                "ai nghi", "ai ngi", "co ai nghi", "co ai ngi", "nghi may ngay", "ngi may ngay",
+                "co nghi", "co ngi", "co di lam", "ai vang", "vang mat", "bao nhieu nguoi di lam", "ai di lam",
+            )
+        )
+        is_diem_danh_q = (
+            not is_explicit_fingerprint_or_ot
+            and not is_weekly_plan_early
+            and not is_doc_intent
+            and (is_diem_danh_task_q or is_diem_danh_presence_q)
+        )
+        if is_diem_danh_q and self._has_sqlite_object("v_diem_danh"):
+            try:
+                cnt_dd_res = self.data_engine.execute_readonly_sql("SELECT COUNT(*) AS cnt FROM v_diem_danh")
+                total_dd_rows = int(((cnt_dd_res.get("rows") or [{}])[0] or {}).get("cnt") or 0)
+            except Exception:
+                total_dd_rows = 0
+            if total_dd_rows > 0:
+                vn_today = dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).date()
+                where_dd = ["1=1"]
+                dd_exact_date = ""
+                dd_is_period = False
+                m_dmy_dd = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
+                if m_dmy_dd:
+                    dd_d, mm_d = int(m_dmy_dd.group(1)), int(m_dmy_dd.group(2))
+                    yy_d = (2000 + int(m_dmy_dd.group(3)) if int(m_dmy_dd.group(3)) < 100 else int(m_dmy_dd.group(3))) if m_dmy_dd.group(3) else vn_today.year
+                    if 1 <= mm_d <= 12 and 1 <= dd_d <= 31:
+                        dd_exact_date = f"{yy_d:04d}-{mm_d:02d}-{dd_d:02d}"
+                        where_dd.append(f"ngay = '{dd_exact_date}'")
+                elif "hom qua" in norm:
+                    dd_exact_date = (vn_today - dt.timedelta(days=1)).isoformat()
+                    where_dd.append(f"ngay = '{dd_exact_date}'")
+                elif "hom nay" in norm:
+                    dd_exact_date = vn_today.isoformat()
+                    where_dd.append(f"ngay = '{dd_exact_date}'")
+                elif self._extract_short_day_iso(norm):
+                    dd_exact_date = self._extract_short_day_iso(norm)
+                    where_dd.append(f"ngay = '{dd_exact_date}'")
+                elif re.search(r"\b(?:thu\s*[2-7]|thu\s*(?:hai|ba|tu|nam|sau|bay)|chu\s*nhat)\b", norm):
+                    wd_map = {
+                        "2": 0, "hai": 0, "3": 1, "ba": 1, "4": 2, "tu": 2,
+                        "5": 3, "nam": 3, "6": 4, "sau": 4, "7": 5, "bay": 5, "chu nhat": 6,
+                    }
+                    m_wd = re.search(r"\b(?:thu\s*([2-7]|hai|ba|tu|nam|sau|bay)|(chu\s*nhat))\b", norm)
+                    if m_wd:
+                        wd_key = "chu nhat" if m_wd.group(2) else m_wd.group(1)
+                        target_wd = wd_map.get(wd_key, vn_today.weekday())
+                        mon_cur = vn_today - dt.timedelta(days=vn_today.weekday())
+                        target_d = mon_cur + dt.timedelta(days=target_wd)
+                        if target_d > vn_today:
+                            target_d -= dt.timedelta(days=7)
+                        dd_exact_date = target_d.isoformat()
+                        where_dd.append(f"ngay = '{dd_exact_date}'")
+                elif "tuan nay" in norm:
+                    dd_is_period = True
+                    mon_d = vn_today - dt.timedelta(days=vn_today.weekday())
+                    where_dd.append(f"ngay >= '{mon_d.isoformat()}' AND ngay <= '{vn_today.isoformat()}'")
+                elif "tuan truoc" in norm:
+                    dd_is_period = True
+                    mon_p = vn_today - dt.timedelta(days=vn_today.weekday() + 7)
+                    sun_p = mon_p + dt.timedelta(days=6)
+                    where_dd.append(f"ngay >= '{mon_p.isoformat()}' AND ngay <= '{sun_p.isoformat()}'")
+                elif "thang nay" in norm:
+                    dd_is_period = True
+                    where_dd.append(f"ngay LIKE '{vn_today.year:04d}-{vn_today.month:02d}%'")
+                elif "thang truoc" in norm:
+                    dd_is_period = True
+                    pm_d = vn_today.replace(day=1) - dt.timedelta(days=1)
+                    where_dd.append(f"ngay LIKE '{pm_d.year:04d}-{pm_d.month:02d}%'")
+                else:
+                    m_mo_dd = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", norm)
+                    if m_mo_dd and 1 <= int(m_mo_dd.group(1)) <= 12:
+                        dd_is_period = True
+                        mm_d = int(m_mo_dd.group(1))
+                        yy_d = (2000 + int(m_mo_dd.group(2)) if int(m_mo_dd.group(2)) < 100 else int(m_mo_dd.group(2))) if m_mo_dd.group(2) else vn_today.year
+                        where_dd.append(f"ngay LIKE '{yy_d:04d}-{mm_d:02d}%'")
+                    else:
+                        # Không nêu ngày cụ thể (VD: "ai đang lái xe nâng", "ai soạn cấp thép") -> lấy ngày mới nhất có điểm danh
+                        dd_exact_date = vn_today.isoformat()
+                        where_dd.append(f"ngay = '{dd_exact_date}'")
+
+                if matched_pk_staff_list:
+                    or_dd = " OR ".join(f"vn_norm(ho_ten) LIKE '%{st.replace(chr(39), chr(39)*2)}%'" for st in matched_pk_staff_list)
+                    where_dd.append(f"({or_dd})")
+
+                # Lọc công việc cụ thể nếu hỏi "ai đang lái xe nâng", "ai soạn cấp thép", "ai dọn vệ sinh"
+                dd_task_kw = ""
+                for tk in ("xe nang", "soan cap thep", "soan cap", "don ve sinh", "ve sinh", "nhap lieu", "kiem ke", "boc xep"):
+                    if tk in norm:
+                        dd_task_kw = tk
+                        break
+
+                dd_cols = "ngay, ma_nv, ho_ten, vi_tri, bo_phan, nhom_cham_cong, trang_thai, cong_viec, ghi_chu"
+                dd_sql = f"SELECT {dd_cols} FROM v_diem_danh WHERE {' AND '.join(where_dd)} ORDER BY ngay DESC, ho_ten LIMIT 80"
+                dd_res = self.data_engine.execute_readonly_sql(dd_sql)
+                dd_used_fallback = False
+                dd_eff_date = dd_exact_date
+                if dd_res.get("returned_rows", 0) == 0 and dd_exact_date:
+                    dd_used_fallback = True
+                    fb_dd_w = [w for w in where_dd if not w.startswith("ngay =")]
+                    max_dd_res = self.data_engine.execute_readonly_sql(
+                        f"SELECT MAX(ngay) AS max_ngay FROM v_diem_danh WHERE {' AND '.join(fb_dd_w)}"
+                    )
+                    max_dd_rows = max_dd_res.get("rows", [])
+                    latest_dd = str((max_dd_rows[0] or {}).get("max_ngay") or "").strip() if max_dd_rows else ""
+                    if latest_dd:
+                        dd_eff_date = latest_dd
+                        latest_dd_cond = f"ngay = '{latest_dd}'"
+                        dd_res = self.data_engine.execute_readonly_sql(
+                            f"SELECT {dd_cols} FROM v_diem_danh WHERE {' AND '.join(fb_dd_w + [latest_dd_cond])} ORDER BY ho_ten LIMIT 80"
+                        )
+                if dd_res.get("returned_rows", 0) > 0:
+                    used_diem_danh = True
+                    dd_rows = dd_res.get("rows", [])
+                    present_dd = [r for r in dd_rows if str(r.get("trang_thai") or "").strip() == "Đi làm"]
+                    absent_dd = [r for r in dd_rows if str(r.get("trang_thai") or "").strip() != "Đi làm"]
+                    task_matched_dd = [
+                        r for r in dd_rows
+                        if dd_task_kw and dd_task_kw in strip_accents(f"{r.get('cong_viec') or ''} {r.get('ghi_chu') or ''}")
+                    ] if dd_task_kw else []
+                    # Nếu hỏi toàn phòng theo 1 ngày mà thiếu so với 24 NV hr_nhan_su, bổ sung danh sách chưa có dòng điểm danh
+                    unlisted_dd: list[dict[str, Any]] = []
+                    if dd_eff_date and not dd_is_period and not matched_pk_staff_list and self._has_sqlite_object("hr_nhan_su"):
+                        ul_res = self.data_engine.execute_readonly_sql(
+                            "SELECT ma_nv, ho_ten, vi_tri, bo_phan, trang_thai_cv, ly_do_nghi_viec "
+                            f"FROM hr_nhan_su WHERE ma_nv NOT IN (SELECT ma_nv FROM v_diem_danh WHERE ngay = '{dd_eff_date}') ORDER BY stt LIMIT 50"
+                        )
+                        unlisted_dd = ul_res.get("rows", [])
+                    dd_payload: dict[str, Any] = {
+                        "ngay_yeu_cau": dd_exact_date or ("theo kỳ" if dd_is_period else dd_eff_date),
+                        "ngay_du_lieu": dd_eff_date,
+                        "da_chuyen_ve_ngay_moi_nhat": dd_used_fallback,
+                        "ghi_chu_cap_nhat": (
+                            f"Chưa có dữ liệu điểm danh cho ngày {dd_exact_date}; đang hiển thị dữ liệu điểm danh ĐẦY ĐỦ của ngày gần nhất ({dd_eff_date})."
+                            if dd_used_fallback and dd_exact_date
+                            else f"Dữ liệu điểm danh hằng ngày từ Google Sheet (tab ChamCong) ngày {dd_eff_date or 'trong kỳ'}."
+                        ),
+                        "tong_ban_ghi": len(dd_rows),
+                        "so_di_lam": len(present_dd),
+                        "so_nghi": len(absent_dd),
+                        "danh_sach_nghi": [{"ngay": r.get("ngay"), "ma_nv": r.get("ma_nv"), "ho_ten": r.get("ho_ten"), "vi_tri": r.get("vi_tri"), "cong_viec": r.get("cong_viec"), "ghi_chu": r.get("ghi_chu")} for r in absent_dd],
+                        "danh_sach_chi_tiet": dd_rows,
+                    }
+                    if task_matched_dd:
+                        dd_payload["loc_theo_cong_viec"] = {"tu_khoa": dd_task_kw, "so_nguoi": len(task_matched_dd), "danh_sach": task_matched_dd}
+                    if unlisted_dd:
+                        dd_payload["chua_co_dong_diem_danh_trong_24_nv"] = unlisted_dd
+                    traces.append({
+                        "tool": "execute_readonly_sql",
+                        "label": "📋 Điểm danh hằng ngày (v_diem_danh)",
+                        "arguments": {"view": "v_diem_danh", "date": dd_eff_date, "staff": ", ".join(matched_pk_staff_list), "task": dd_task_kw},
+                        "summary": f"⚡ Điểm danh ({dd_eff_date or 'trong kỳ'}): {len(present_dd)} Đi làm / {len(absent_dd)} Nghỉ (tổng {len(dd_rows)} dòng)",
+                    })
+                    blocks.append(
+                        "[Dữ liệu Điểm danh hằng ngày & Phân công công việc (`v_diem_danh` — Google Sheet Điểm danh hằng ngày, tab `ChamCong`) — TRẢ LỜI GỌN RÕ ĐÚNG YÊU CẦU: số người đi làm, số người nghỉ (ghi rõ họ tên từng người nghỉ), và bảng công việc từng người; nếu chuyển về ngày gần nhất phải nêu rõ]:\n"
+                        f"{self._dump_compact(dd_payload, max_list=60)}"
+                    )
+
         # 3a. Chấm công Vân tay / Giờ đi làm / Có mặt & Vắng mặt theo ngày (View v_cham_cong_van_tay v2.2.0 + đối chiếu hr_nhan_su 24 người)
         is_overtime_only_q = (any(k in norm for k in ("tang ca", "lam them gio", "overtime")) or bool(re.search(r"\bot\b", norm))) and not any(
             k in norm for k in ("van tay", "cham cong", "di lam", "di tre", "ve som", "co mat", "vang", "khong di")
@@ -1874,7 +2063,7 @@ Mốc thời gian chính xác: {date_ctx}
             and not is_overtime_only_q
             and any(k in norm for k in ("nhan vien", "nhan su", "bao nhieu nguoi", "gom nhung ai", "vang", "nghi", "ngi"))
         )
-        if (is_attendance_direct_q or is_date_staff_presence_q) and self._has_sqlite_object("v_cham_cong_van_tay"):
+        if not used_diem_danh and (is_attendance_direct_q or is_date_staff_presence_q) and self._has_sqlite_object("v_cham_cong_van_tay"):
             where_vt = ["1=1"]
             vt_limit = 60
             exact_date_iso = ""
@@ -2039,7 +2228,8 @@ Mốc thời gian chính xác: {date_ctx}
         # 3b. Hồ sơ nhân sự Phòng Kho (`hr_nhan_su` — 24 nhân sự, đã loại bỏ CCCD & BHXH)
         # Chỉ chặn khi câu hỏi thực sự hỏi chấm công/tăng ca/vân tay/kế hoạch tuần
         is_timesheet_calc = (
-            is_attendance_direct_q
+            used_diem_danh
+            or is_attendance_direct_q
             or is_date_staff_presence_q
             or is_weekly_plan_q
             or any(k in norm for k in ("tang ca", "lam them gio", "overtime", "bang cong", "ca dem", "ngoai troi", "handkey", "nghi phep"))
@@ -2745,6 +2935,7 @@ Mốc thời gian chính xác: {date_ctx}
                 ]).lower()
                 matched_any_sql_src = False
                 sql_map = (
+                    (("v_diem_danh", "hr_diem_danh"), "Google Sheet Điểm danh hằng ngày (tab ChamCong)"),
                     (("v_cham_cong_van_tay", "hr_cham_cong"), "BẢNG CÔNG TRỰC TIẾP (tab VAN TAY) & Quản Lý Nhân Sự.xlsm (tab Danh Sách NV)"),
                     (("v_tang_ca", "hr_tang_ca_dk"), "Google Sheet Bản sao của TĂNG CA KHO (tab Nhập liệu) & BẢNG CÔNG TRỰC TIẾP (tab VAN TAY)"),
                     (("v_ke_hoach_tuan", "kh_ke_hoach_tuan", "kh_du_an"), "Báo cáo Kế hoạch Tuần - Bộ phận Kho vận (theo tab cá nhân)"),
