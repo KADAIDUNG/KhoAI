@@ -1270,6 +1270,7 @@ Mốc thời gian chính xác: {date_ctx}
         "diem danh", "lam viec gi", "hom nay lam gi", "soan cap", "don ve sinh", "lai xe nang", "nghi may ngay", "ai nghi",
         "nguoi nghi", "nguoi di lam", "bao nhieu nguoi", "may nguoi", "co ai nghi", "hom nay ai", "ai lam",
         "lam thay", "ho tro", "ai ho tro", "ai lam thay", "bao cao di lam",
+        "ly do nghi", "nghi vi", "nghi ly do", "sao nghi", "nghi lam",
     )
 
     _GENERAL_NON_WH_CUES = (
@@ -1683,6 +1684,7 @@ Mốc thời gian chính xác: {date_ctx}
             has_hr_presence_cue
             or any(k in norm for k in (
                 "diem danh", "bao cao di lam", "lam thay", "ho tro", "ai ho tro", "ai lam thay",
+                "ly do nghi", "nghi vi", "nghi ly do", "sao nghi", "nghi lam",
                 "lam viec gi", "hom nay lam gi", "lam gi", "nghi may ngay", "ngi may ngay",
                 "co ngi", "ngi khong", "co di lam", "soan cap", "don ve sinh", "lai xe nang",
                 "lam them gio", "quet the", "check in", "check out", "checkin", "checkout", "nghi phep",
@@ -1885,8 +1887,12 @@ Mốc thời gian chính xác: {date_ctx}
         )
         is_weekly_plan_early = any(k in norm for k in ("ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "cong viec tuan", "tuan nay lam gi", "lam gi tuan nay"))
         is_diem_danh_support_q = any(
-            k in norm for k in ("diem danh", "bao cao di lam", "lam thay", "ai lam thay", "ai ho tro", "nguoi ho tro", "ho tro cong viec")
+            k in norm for k in (
+                "diem danh", "bao cao di lam", "lam thay", "ai lam thay", "lam thay ai",
+                "ai ho tro", "ho tro ai", "nguoi ho tro", "ho tro cong viec",
+            )
         )
+        is_reverse_support_q = any(k in norm for k in ("lam thay ai", "ho tro ai"))
         is_diem_danh_task_q = (
             is_diem_danh_support_q
             or any(k in norm for k in (
@@ -1901,7 +1907,9 @@ Mốc thời gian chính xác: {date_ctx}
             k in norm for k in (
                 "diem danh", "bao cao di lam", "bao nhieu nguoi nghi", "bao nhieu nguoi ngi", "may nguoi nghi", "may nguoi ngi",
                 "ai nghi", "ai ngi", "co ai nghi", "co ai ngi", "nghi may ngay", "ngi may ngay",
-                "co nghi", "co ngi", "co di lam", "ai vang", "vang mat", "bao nhieu nguoi di lam", "ai di lam",
+                "co nghi", "co ngi", "co di lam", "ai vang", "vang mat",
+                "ly do nghi", "nghi vi", "nghi ly do", "vi sao nghi", "tai sao nghi", "sao nghi", "nghi lam",
+                "bao nhieu nguoi di lam", "may nguoi di lam", "bao nhieu nguoi di la", "may nguoi di la", "ai di lam", "ai di la",
             )
         )
         is_diem_danh_q = (
@@ -1921,6 +1929,7 @@ Mốc thời gian chính xác: {date_ctx}
                 where_dd = ["1=1"]
                 dd_exact_date = ""
                 dd_is_period = False
+                dd_has_explicit_date = True
                 m_dmy_dd = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
                 if m_dmy_dd:
                     dd_d, mm_d = int(m_dmy_dd.group(1)), int(m_dmy_dd.group(2))
@@ -1976,7 +1985,8 @@ Mốc thời gian chính xác: {date_ctx}
                         yy_d = (2000 + int(m_mo_dd.group(2)) if int(m_mo_dd.group(2)) < 100 else int(m_mo_dd.group(2))) if m_mo_dd.group(2) else vn_today.year
                         where_dd.append(f"ngay LIKE '{yy_d:04d}-{mm_d:02d}%'")
                     else:
-                        # Không nêu ngày cụ thể (VD: "Tài nghỉ thì ai làm thay", "ai đang lái xe nâng") -> lấy ngày mới nhất có điểm danh
+                        # Không nêu ngày cụ thể (VD: "Tài nghỉ thì ai làm thay", "huypn hỗ trợ ai", "ai đang lái xe nâng") -> lấy ngày mới nhất có điểm danh
+                        dd_has_explicit_date = False
                         dd_exact_date = vn_today.isoformat()
                         where_dd.append(f"ngay = '{dd_exact_date}'")
 
@@ -1992,7 +2002,7 @@ Mốc thời gian chính xác: {date_ctx}
                         fp_has_exact_date = False
 
                 if not fp_has_exact_date:
-                    if matched_pk_staff_list:
+                    if matched_pk_staff_list and not is_reverse_support_q:
                         or_dd = " OR ".join(f"vn_norm(ho_ten) LIKE '%{st.replace(chr(39), chr(39)*2)}%'" for st in matched_pk_staff_list)
                         where_dd.append(f"({or_dd})")
 
@@ -2014,6 +2024,27 @@ Mốc thời gian chính xác: {date_ctx}
                         )
                     dd_used_fallback = False
                     dd_eff_date = dd_exact_date
+                    # Nếu hỏi về người hỗ trợ / làm thay mà KHÔNG chỉ định ngày cụ thể và ngày hôm nay chưa điền cột nguoi_ho_tro -> tự động lấy thêm ngày gần nhất có dữ liệu nguoi_ho_tro!
+                    if is_diem_danh_support_q and not dd_has_explicit_date:
+                        cur_rows_chk = dd_res.get("rows", []) if dd_res.get("returned_rows", 0) > 0 else []
+                        has_any_support_val = any(str(r.get("nguoi_ho_tro") or "").strip() for r in cur_rows_chk)
+                        if is_reverse_support_q or not has_any_support_val:
+                            fb_sup_w = [w for w in where_dd if not w.startswith("ngay =")]
+                            fb_sup_w.append("TRIM(COALESCE(nguoi_ho_tro, '')) != ''")
+                            sup_res = self.data_engine.execute_readonly_sql(
+                                f"SELECT {dd_cols} FROM v_diem_danh WHERE {' AND '.join(fb_sup_w)} ORDER BY ngay DESC, ho_ten LIMIT 40"
+                            )
+                            sup_rows = sup_res.get("rows", []) if not sup_res.get("error") else []
+                            if sup_rows:
+                                # Gộp dòng hôm nay + dòng có người hỗ trợ gần nhất (không trùng (ngay, ma_nv))
+                                seen_dd = {(str(r.get("ngay")), str(r.get("ma_nv"))) for r in cur_rows_chk}
+                                merged_dd = list(cur_rows_chk)
+                                for sr in sup_rows:
+                                    k_sr = (str(sr.get("ngay")), str(sr.get("ma_nv")))
+                                    if k_sr not in seen_dd:
+                                        merged_dd.append(sr)
+                                        seen_dd.add(k_sr)
+                                dd_res = {"returned_rows": len(merged_dd), "rows": merged_dd}
                     if dd_res.get("returned_rows", 0) == 0 and dd_exact_date:
                         dd_used_fallback = True
                         fb_dd_w = [w for w in where_dd if not w.startswith("ngay =")]
@@ -2234,6 +2265,12 @@ Mốc thời gian chính xác: {date_ctx}
                                     "diem_lech_voi_van_tay": mismatches,
                                     "thong_tin_nghi_va_nguoi_ho_tro": leave_support,
                                 }
+                                traces.append({
+                                    "tool": "execute_readonly_sql",
+                                    "label": "📋 Đối chiếu Báo cáo đi làm (v_diem_danh)",
+                                    "arguments": {"view": "v_diem_danh", "date": effective_date_iso, "mode": "crosscheck"},
+                                    "summary": f"⚡ Đối chiếu báo cáo đi làm ({effective_date_iso}): {len(xc_rows)} dòng, {len(mismatches)} điểm lệch",
+                                })
                         except Exception:
                             pass
                     blocks.append(

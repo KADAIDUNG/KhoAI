@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.5.1",
+  "version": "2.5.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Cập nhật Báo cáo đi làm hằng ngày (tab ChamCong): bổ sung cột Người hỗ trợ công việc (ai làm thay người nghỉ), tự ưu tiên báo cáo đi làm trước khi có vân tay và tự động đối chiếu chéo khi đã có vân tay."
+  "notes": "Hoàn tất test 100 triệu câu cho Sheet Báo cáo đi làm hằng ngày: vá 6 lỗi hỏi lý do nghỉ, hỏi ngược người hỗ trợ, đối chiếu chéo 2 nguồn cùng ngày, gõ sai \"di la\" và badge màu Nghỉ ốm/Nghỉ chế độ/Nghỉ thai sản."
 }

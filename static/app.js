@@ -1489,6 +1489,7 @@ const STATUS_BADGE_MAP = {
   "về sớm hơn đk": "badge-red",
   "vắng không phép": "badge-red",
   "nghỉ không phép": "badge-red",
+  "nghỉ ốm": "badge-red",
   "sắp hết &amp; cận date": "badge-amber",
   "sắp hết hàng": "badge-amber",
   "cận date": "badge-amber",
@@ -1497,6 +1498,7 @@ const STATUS_BADGE_MAP = {
   "chưa đk": "badge-amber",
   "vượt đk": "badge-amber",
   "nghỉ phép": "badge-amber",
+  "nghỉ chế độ": "badge-amber",
   "nghỉ": "badge-amber",
   "hoàn thành": "badge-green",
   "đủ tồn": "badge-green",
@@ -1509,10 +1511,11 @@ const STATUS_BADGE_MAP = {
   "đang kiểm qc": "badge-blue",
   "đang nhặt hàng": "badge-blue",
   "tăng ca xuyên đêm": "badge-blue",
+  "nghỉ thai sản": "badge-blue",
 };
 
 const STATUS_BADGE_RE =
-  /(<[^>]+>)|(?<![\p{L}\p{N}_])(Sắp hết &amp; Cận date|Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép|Nghỉ không phép|Sắp hết hàng|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Nghỉ phép|Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ|Đi làm|Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm|Nghỉ)(?![\p{L}\p{N}_])/giu;
+  /(<[^>]+>)|(?<![\p{L}\p{N}_])(Sắp hết &amp; Cận date|Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép|Nghỉ không phép|Nghỉ thai sản|Nghỉ chế độ|Nghỉ phép|Nghỉ ốm|Sắp hết hàng|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ|Đi làm|Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm|Nghỉ)(?![\p{L}\p{N}_])/giu;
 
 function decorateWarehouseStatus(cellHtml) {
   return String(cellHtml || "").replace(STATUS_BADGE_RE, (full, tag, status) => {
