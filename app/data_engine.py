@@ -1797,12 +1797,15 @@ class WarehouseDataEngine:
                 )
                 created.append("v_ke_hoach_tuan")
 
-            # 8. VIEW v_diem_danh (Điểm danh hằng ngày từ hr_diem_danh LEFT JOIN hr_nhan_su theo ma_nv)
+            # 8. VIEW v_diem_danh (Báo cáo đi làm hằng ngày từ hr_diem_danh LEFT JOIN hr_nhan_su theo ma_nv)
             conn.execute("DROP VIEW IF EXISTS v_diem_danh")
             if "hr_diem_danh" in tables:
+                dd_cols = {r[1] for r in conn.execute('PRAGMA table_info("hr_diem_danh")').fetchall()}
+                sel_hotro = "dd.nguoi_ho_tro" if "nguoi_ho_tro" in dd_cols else "'' AS nguoi_ho_tro"
+                sel_cv = "dd.cong_viec" if "cong_viec" in dd_cols else "'' AS cong_viec"
                 if "hr_nhan_su" in tables:
                     conn.execute(
-                        """
+                        f"""
                         CREATE VIEW v_diem_danh AS
                         SELECT dd.ngay,
                             dd.ma_nv,
@@ -1811,7 +1814,8 @@ class WarehouseDataEngine:
                             COALESCE(ns.bo_phan, '') AS bo_phan,
                             COALESCE(ns.nhom_cham_cong, '') AS nhom_cham_cong,
                             dd.trang_thai,
-                            dd.cong_viec,
+                            {sel_hotro},
+                            {sel_cv},
                             dd.ghi_chu,
                             TRIM(COALESCE(dd._search_norm, '') || ' ' || COALESCE(ns._search_norm, '')) AS _search_norm
                         FROM "hr_diem_danh" dd
@@ -1820,7 +1824,7 @@ class WarehouseDataEngine:
                     )
                 else:
                     conn.execute(
-                        """
+                        f"""
                         CREATE VIEW v_diem_danh AS
                         SELECT dd.ngay,
                             dd.ma_nv,
@@ -1829,7 +1833,8 @@ class WarehouseDataEngine:
                             '' AS bo_phan,
                             '' AS nhom_cham_cong,
                             dd.trang_thai,
-                            dd.cong_viec,
+                            {sel_hotro},
+                            {sel_cv},
                             dd.ghi_chu,
                             dd._search_norm
                         FROM "hr_diem_danh" dd
@@ -2134,7 +2139,7 @@ class WarehouseDataEngine:
 
     @classmethod
     def _parse_diem_danh_rows(cls, rows: list[tuple[Any, ...]]) -> list[dict[str, str]]:
-        """Parse tab ChamCong (Ngày | Mã NV | Họ và tên | Trạng thái | Công việc | Ghi chú) thành danh sách bản ghi chuẩn."""
+        """Parse tab ChamCong (Ngày | Mã NV | Họ và tên | Trạng thái | Người hỗ trợ công việc [/ Công việc] | Ghi chú)."""
         if not rows:
             return []
         col_map: dict[str, int] = {
@@ -2142,7 +2147,8 @@ class WarehouseDataEngine:
             "ma_nv": 1,
             "ho_ten": 2,
             "trang_thai": 3,
-            "cong_viec": 4,
+            "nguoi_ho_tro": 4,
+            "cong_viec": -1,
             "ghi_chu": 5,
         }
         start_idx = 0
@@ -2150,22 +2156,31 @@ class WarehouseDataEngine:
             cells = [strip_accents(str(c or "")).strip().lower() for c in r]
             if any("ngay" in c for c in cells) and any(("trang thai" in c or "ho va ten" in c or "ma nv" in c) for c in cells):
                 start_idx = idx + 1
-                detected: dict[str, int] = {}
+                detected: dict[str, int] = {
+                    "ngay": -1,
+                    "ma_nv": -1,
+                    "ho_ten": -1,
+                    "trang_thai": -1,
+                    "nguoi_ho_tro": -1,
+                    "cong_viec": -1,
+                    "ghi_chu": -1,
+                }
                 for c_idx, c_val in enumerate(cells):
-                    if "ngay" in c_val and "ngay" not in detected:
+                    if "ngay" in c_val and detected["ngay"] < 0:
                         detected["ngay"] = c_idx
-                    elif ("ma nv" in c_val or c_val == "manv" or "ma nhan vien" in c_val) and "ma_nv" not in detected:
+                    elif ("ma nv" in c_val or c_val == "manv" or "ma nhan vien" in c_val) and detected["ma_nv"] < 0:
                         detected["ma_nv"] = c_idx
-                    elif ("ho va ten" in c_val or "ho ten" in c_val) and "ho_ten" not in detected:
+                    elif ("ho va ten" in c_val or "ho ten" in c_val) and detected["ho_ten"] < 0:
                         detected["ho_ten"] = c_idx
-                    elif "trang thai" in c_val and "trang_thai" not in detected:
+                    elif "trang thai" in c_val and detected["trang_thai"] < 0:
                         detected["trang_thai"] = c_idx
-                    elif "cong viec" in c_val and "cong_viec" not in detected:
+                    elif ("ho tro" in c_val or "lam thay" in c_val) and detected["nguoi_ho_tro"] < 0:
+                        detected["nguoi_ho_tro"] = c_idx
+                    elif "cong viec" in c_val and detected["cong_viec"] < 0:
                         detected["cong_viec"] = c_idx
-                    elif "ghi chu" in c_val and "ghi_chu" not in detected:
+                    elif ("ghi chu" in c_val or "ly do" in c_val) and detected["ghi_chu"] < 0:
                         detected["ghi_chu"] = c_idx
-                if detected:
-                    col_map.update(detected)
+                col_map = detected
                 break
 
         def _get(row: tuple[Any, ...], key: str) -> Any:
@@ -2185,12 +2200,13 @@ class WarehouseDataEngine:
             if not ma_nv and not ho_ten:
                 continue
             trang_thai = cls._normalize_diem_danh_status(_get(r, "trang_thai"))
+            nguoi_ho_tro = re.sub(r"\s+", " ", str(_get(r, "nguoi_ho_tro") or "")).strip()
             cong_viec = re.sub(r"\s+", " ", str(_get(r, "cong_viec") or "")).strip()
             ghi_chu = re.sub(r"\s+", " ", str(_get(r, "ghi_chu") or "")).strip()
-            # Bỏ dòng trống cả trạng thái và công việc
-            if not trang_thai and not cong_viec:
+            # Bỏ dòng trống cả trạng thái, người hỗ trợ và công việc
+            if not trang_thai and not nguoi_ho_tro and not cong_viec:
                 continue
-            search_norm = strip_accents(f"{ngay} {ma_nv} {ho_ten} {trang_thai} {cong_viec} {ghi_chu}")
+            search_norm = strip_accents(f"{ngay} {ma_nv} {ho_ten} {trang_thai} {nguoi_ho_tro} {cong_viec} {ghi_chu}")
             # Chống trùng (ngay, ma_nv): ưu tiên giữ dòng cập nhật sau cùng
             dkey = (ngay, ma_nv if ma_nv else strip_accents(ho_ten).strip().lower())
             dedup[dkey] = {
@@ -2198,6 +2214,7 @@ class WarehouseDataEngine:
                 "ma_nv": ma_nv,
                 "ho_ten": ho_ten,
                 "trang_thai": trang_thai,
+                "nguoi_ho_tro": nguoi_ho_tro,
                 "cong_viec": cong_viec,
                 "ghi_chu": ghi_chu,
                 "_search_norm": search_norm,
@@ -2221,6 +2238,7 @@ class WarehouseDataEngine:
                 ma_nv TEXT NOT NULL,
                 ho_ten TEXT NOT NULL,
                 trang_thai TEXT NOT NULL,
+                nguoi_ho_tro TEXT NOT NULL,
                 cong_viec TEXT NOT NULL,
                 ghi_chu TEXT NOT NULL,
                 _search_norm TEXT NOT NULL
@@ -2232,8 +2250,8 @@ class WarehouseDataEngine:
         if records:
             cur.executemany(
                 """
-                INSERT INTO "hr_diem_danh" (ngay, ma_nv, ho_ten, trang_thai, cong_viec, ghi_chu, _search_norm)
-                VALUES (:ngay, :ma_nv, :ho_ten, :trang_thai, :cong_viec, :ghi_chu, :_search_norm)
+                INSERT INTO "hr_diem_danh" (ngay, ma_nv, ho_ten, trang_thai, nguoi_ho_tro, cong_viec, ghi_chu, _search_norm)
+                VALUES (:ngay, :ma_nv, :ho_ten, :trang_thai, :nguoi_ho_tro, :cong_viec, :ghi_chu, :_search_norm)
                 """,
                 records,
             )
@@ -2242,6 +2260,7 @@ class WarehouseDataEngine:
             {"name": "ma_nv", "type": "TEXT", "label": "Mã NV"},
             {"name": "ho_ten", "type": "TEXT", "label": "Họ và tên"},
             {"name": "trang_thai", "type": "TEXT", "label": "Trạng thái"},
+            {"name": "nguoi_ho_tro", "type": "TEXT", "label": "Người hỗ trợ công việc"},
             {"name": "cong_viec", "type": "TEXT", "label": "Công việc"},
             {"name": "ghi_chu", "type": "TEXT", "label": "Ghi chú"},
         ]
@@ -2252,8 +2271,8 @@ class WarehouseDataEngine:
             """,
             (
                 "hr_diem_danh",
-                "ChamCong — Điểm danh hằng ngày",
-                "Google Sheets: Điểm danh hằng ngày",
+                "ChamCong — Báo cáo đi làm hằng ngày",
+                "Google Sheets: Báo cáo đi làm hằng ngày",
                 len(records),
                 json.dumps(cols_meta, ensure_ascii=False),
                 now_iso,
@@ -2261,7 +2280,7 @@ class WarehouseDataEngine:
         )
         return {
             "table_name": "hr_diem_danh",
-            "sheet_name": "ChamCong — Điểm danh hằng ngày",
+            "sheet_name": "ChamCong — Báo cáo đi làm hằng ngày",
             "row_count": len(records),
         }
 

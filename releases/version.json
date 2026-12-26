@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.5.0",
+  "version": "2.5.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Thêm Điểm danh hằng ngày từ Google Sheet (số người đi làm / nghỉ và công việc từng người), test 5 triệu câu."
+  "notes": "Cập nhật Báo cáo đi làm hằng ngày (tab ChamCong): bổ sung cột Người hỗ trợ công việc (ai làm thay người nghỉ), tự ưu tiên báo cáo đi làm trước khi có vân tay và tự động đối chiếu chéo khi đã có vân tay."
 }
