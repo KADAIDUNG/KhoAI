@@ -1,5 +1,5 @@
 ﻿{
-  "version": "2.5.2",
+  "version": "3.0.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "Hoàn tất test 100 triệu câu cho Sheet Báo cáo đi làm hằng ngày: vá 6 lỗi hỏi lý do nghỉ, hỏi ngược người hỗ trợ, đối chiếu chéo 2 nguồn cùng ngày, gõ sai \"di la\" và badge màu Nghỉ ốm/Nghỉ chế độ/Nghỉ thai sản."
+  "notes": "KhoAI v3.0.0 — Dòng thời gian Truy xuất Nguồn gốc Lô hàng (Material Timeline): giao diện trục dọc trực quan, tự động ghép ZMM07 + MB51 + Kế hoạch giao hàng, gợi ý mã/lô, xuất Excel QA/QC 2 sheet và tích hợp hỏi thẳng trong khung chat AI."
 }

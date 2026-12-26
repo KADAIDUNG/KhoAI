@@ -33,7 +33,7 @@ from app.config import APP_VERSION, BASE_DIR, ENV_PATH, EXCEL_DIR, GSHEETS_DIR, 
 from app.data_engine import WarehouseDataEngine
 from app.doc_reader import SUPPORTED_DOC_EXTS
 from app.drive_mirror import DriveMirrorEngine
-from app.export_engine import export_markdown_tables_to_xlsx
+from app.export_engine import _style_table_sheet, export_markdown_tables_to_xlsx
 from app.lan_publisher import get_host_lan_ip, publish_lan_server_info
 from app.memory_engine import WarehouseMemoryEngine
 from app.sap_connector import SapGuiConnector, load_sap_config, save_sap_config
@@ -198,7 +198,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="2.5.2",
+    version="3.0.0",
     lifespan=lifespan,
 )
 
@@ -1279,6 +1279,100 @@ async def media_proxy_endpoint(
 def reset_chat_endpoint(req: ResetSessionRequest) -> dict[str, Any]:
     ai_agent.reset_session(req.session_id.strip() or "default")
     return {"status": "reset", "session_id": req.session_id}
+
+
+@app.get("/api/materials/timeline")
+def get_materials_timeline(
+    q: str = Query(default=""),
+    batch: str = Query(default=""),
+    project: str = Query(default=""),
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> dict[str, Any]:
+    """Truy xuất nguồn gốc lô hàng: Tồn hiện tại ZMM07 + Lịch sử Nhập/Xuất/Chuyển MB51 + Kế hoạch giao hàng."""
+    return data_engine.get_material_timeline(query=q, batch=batch, project=project, limit=limit)
+
+
+@app.get("/api/materials/timeline/suggest")
+def suggest_materials_timeline(
+    q: str = Query(default=""),
+    limit: int = Query(default=12, ge=1, le=50),
+) -> dict[str, Any]:
+    """Gợi ý autocomplete Mã VT / Số Lô / Tên vật tư cho UI Truy xuất Lô hàng."""
+    return {"items": data_engine.suggest_material_timeline(query=q, limit=limit)}
+
+
+@app.get("/api/materials/timeline/export")
+def export_materials_timeline_xlsx(
+    q: str = Query(default=""),
+    batch: str = Query(default=""),
+    project: str = Query(default=""),
+) -> Response:
+    """Xuất file Excel QA/QC truy xuất nguồn gốc lô hàng (2 sheet: Ton_Hien_Tai_ZMM07 & Lich_Su_Giao_Dich_MB51)."""
+    from openpyxl import Workbook
+
+    data = data_engine.get_material_timeline(query=q, batch=batch, project=project, limit=1000)
+    wb = Workbook()
+
+    # Sheet 1: Tồn hiện tại ZMM07
+    ws1 = wb.active
+    ws1.title = "Ton_Hien_Tai_ZMM07"
+    hdr1 = ["Mã VT", "Tên vật tư", "Số Lô", "Dự án", "Vị trí", "Tồn khả dụng", "Tồn Blocked", "Tổng tồn", "ĐVT", "Kho"]
+    rows1: list[list[str]] = []
+    for r in data.get("current_stock") or []:
+        rows1.append(
+            [
+                str(r.get("ma_vt") or ""),
+                str(r.get("ten_vt") or ""),
+                str(r.get("batch") or ""),
+                str(r.get("du_an") or ""),
+                str(r.get("vi_tri") or ""),
+                f"{float(r.get('ton_kha_dung') or 0):g}",
+                f"{float(r.get('ton_blocked') or 0):g}",
+                f"{float(r.get('tong_ton') or 0):g}",
+                str(r.get("dvt") or ""),
+                str(r.get("kho") or ""),
+            ]
+        )
+    if not rows1:
+        rows1 = [["(Không có tồn kho ZMM07 khớp điều kiện)", "", "", "", "", "", "", "", "", ""]]
+    _style_table_sheet(ws1, hdr1, rows1)
+
+    # Sheet 2: Lịch sử giao dịch MB51
+    ws2 = wb.create_sheet(title="Lich_Su_Giao_Dich_MB51")
+    hdr2 = ["Ngày", "Loại GD", "MVT", "Mã VT", "Tên vật tư", "Số Lô", "Số lượng", "ĐVT", "Dự án", "Số phiếu", "Số PO", "Cấp phát", "Ghi chú", "Kho"]
+    rows2: list[list[str]] = []
+    for ev in data.get("events") or []:
+        rows2.append(
+            [
+                str(ev.get("ngay") or ""),
+                str(ev.get("loai_gd") or ""),
+                str(ev.get("movement_type") or ""),
+                str(ev.get("ma_vt") or ""),
+                str(ev.get("ten_vt") or ""),
+                str(ev.get("batch") or ""),
+                f"{float(ev.get('so_luong') or 0):g}",
+                str(ev.get("dvt") or ""),
+                str(ev.get("du_an") or ""),
+                str(ev.get("so_phieu") or ""),
+                str(ev.get("so_po") or ""),
+                str(ev.get("loai_cap_phat") or ""),
+                str(ev.get("ghi_chu") or ""),
+                str(ev.get("kho") or ""),
+            ]
+        )
+    if not rows2:
+        rows2 = [["(Không có lịch sử giao dịch MB51 khớp điều kiện)", "", "", "", "", "", "", "", "", "", "", "", "", ""]]
+    _style_table_sheet(ws2, hdr2, rows2)
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    raw_slug = re.sub(r"[^A-Za-z0-9_-]+", "_", strip_accents(q or batch or project or "LoHang")).strip("_")[:40] or "LoHang"
+    filename = f"Truy_Xuat_{raw_slug}.xlsx"
+    return Response(
+        content=buf.getvalue(),
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.get("/api/data/files")

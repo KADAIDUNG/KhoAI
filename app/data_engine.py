@@ -4446,3 +4446,422 @@ class WarehouseDataEngine:
             }
         finally:
             conn.close()
+
+    # -------------------- TRUY XUẤT NGUỒN GỐC LÔ HÀNG (MATERIAL TIMELINE v3.0.0) --------------------
+
+    @staticmethod
+    def _classify_timeline_event(loai_gd: str, movement_type: str, so_luong: float) -> str:
+        mvt = re.sub(r"\.0$", "", str(movement_type or "").strip())
+        lgd = strip_accents(str(loai_gd or "")).strip().lower()
+        if (
+            mvt in {"309", "311", "312", "313", "315", "321", "322", "343", "344", "411", "412", "413"}
+            or "chuyen" in lgd
+            or "transfer" in lgd
+        ):
+            return "transfer"
+        if (
+            mvt in {"101", "105", "501", "531", "561", "671"}
+            or ("nhap" in lgd and "xuat" not in lgd)
+            or (not mvt and so_luong > 0 and "xuat" not in lgd)
+        ):
+            return "in"
+        if (
+            mvt in {"102", "122", "201", "202", "221", "261", "262", "551", "601", "641", "643"}
+            or "xuat" in lgd
+            or so_luong < 0
+        ):
+            return "out"
+        return "in" if so_luong >= 0 else "out"
+
+    def _build_timeline_filter(
+        self,
+        q_raw: str,
+        b_raw: str,
+        p_raw: str,
+        exact_q: bool = True,
+    ) -> tuple[str, list[Any]]:
+        parts: list[str] = []
+        params: list[Any] = []
+        if q_raw:
+            is_code = bool(re.fullmatch(r"\d{7,10}", q_raw))
+            is_compact = (" " not in q_raw) and (len(q_raw) >= 3)
+            if is_code:
+                parts.append("TRIM(ma_vt) = ?")
+                params.append(q_raw)
+            elif is_compact and exact_q:
+                parts.append("(UPPER(TRIM(ma_vt)) = UPPER(?) OR UPPER(TRIM(batch)) = UPPER(?))")
+                params.extend([q_raw, q_raw])
+            else:
+                toks = [t for t in strip_accents(q_raw).split() if len(t) >= 2]
+                if toks:
+                    tok_conds = []
+                    for tk in toks[:6]:
+                        tok_conds.append("(_search_norm LIKE ? OR UPPER(TRIM(batch)) LIKE UPPER(?) OR TRIM(ma_vt) LIKE ?)")
+                        params.extend([f"%{tk}%", f"%{tk}%", f"%{tk}%"])
+                    parts.append("(" + " AND ".join(tok_conds) + ")")
+                else:
+                    parts.append("(_search_norm LIKE ? OR UPPER(TRIM(batch)) LIKE UPPER(?))")
+                    params.extend([f"%{strip_accents(q_raw)}%", f"%{q_raw}%"])
+
+        if b_raw:
+            if exact_q:
+                parts.append("UPPER(TRIM(batch)) = UPPER(?)")
+                params.append(b_raw)
+            else:
+                parts.append("UPPER(TRIM(batch)) LIKE UPPER(?)")
+                params.append(f"%{b_raw}%")
+
+        if p_raw:
+            p_toks = [t for t in strip_accents(p_raw).split() if len(t) >= 2]
+            if p_toks:
+                for pt in p_toks[:5]:
+                    parts.append("vn_norm(du_an) LIKE ?")
+                    params.append(f"%{pt}%")
+            else:
+                parts.append("vn_norm(du_an) LIKE ?")
+                params.append(f"%{strip_accents(p_raw)}%")
+
+        return (" AND ".join(parts) if parts else "1=1"), params
+
+    def get_material_timeline(
+        self,
+        query: str = "",
+        batch: str = "",
+        project: str = "",
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Truy xuất nguồn gốc lô hàng: Tồn hiện tại ZMM07 + Toàn bộ dòng thời gian Nhập/Xuất/Chuyển MB51 + Kế hoạch giao hàng."""
+        q_raw = str(query or "").strip()
+        b_raw = str(batch or "").strip()
+        p_raw = str(project or "").strip()
+        lim = max(1, min(int(limit or 200), 1000))
+
+        empty_summary = {
+            "query": q_raw,
+            "batch_filter": b_raw,
+            "project_filter": p_raw,
+            "ma_vt_list": [],
+            "ten_vt": "",
+            "batches": [],
+            "projects": [],
+            "kho_list": [],
+            "dvt": "",
+            "tong_nhap": 0.0,
+            "tong_xuat": 0.0,
+            "ton_uu": 0.0,
+            "ton_blocked": 0.0,
+            "tong_ton_hien_tai": 0.0,
+            "so_su_kien": 0,
+            "ngay_dau_tien": "",
+            "ngay_gan_nhat": "",
+        }
+        if not q_raw and not b_raw and not p_raw:
+            return {
+                "ok": True,
+                "found": False,
+                "summary": empty_summary,
+                "current_stock": [],
+                "events": [],
+                "upcoming_deliveries": [],
+            }
+
+        conn = self._connect(readonly=True)
+        try:
+            views = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall()
+            }
+
+            # 1. Tồn kho hiện tại (chỉ lấy ZMM07 chuẩn từ v_ton_kho)
+            stock_rows: list[dict[str, Any]] = []
+            if "v_ton_kho" in views:
+                w_sql, w_params = self._build_timeline_filter(q_raw, b_raw, p_raw, exact_q=True)
+                sql_tk = (
+                    "SELECT kho, sheet, loai_ton, ma_vt, ten_vt, nhom_vt, batch, "
+                    "ton_kha_dung, ton_blocked, tong_ton, dvt, du_an, vi_tri, sloc, mang_thep "
+                    f"FROM v_ton_kho WHERE LOWER(TRIM(sheet)) = 'zmm07' AND ({w_sql}) "
+                    "ORDER BY tong_ton DESC, du_an ASC, batch ASC LIMIT 200"
+                )
+                stock_rows = [dict(r) for r in conn.execute(sql_tk, w_params).fetchall()]
+                if not stock_rows:
+                    w_sql2, w_params2 = self._build_timeline_filter(q_raw, b_raw, p_raw, exact_q=False)
+                    sql_tk2 = (
+                        "SELECT kho, sheet, loai_ton, ma_vt, ten_vt, nhom_vt, batch, "
+                        "ton_kha_dung, ton_blocked, tong_ton, dvt, du_an, vi_tri, sloc, mang_thep "
+                        f"FROM v_ton_kho WHERE LOWER(TRIM(sheet)) = 'zmm07' AND ({w_sql2}) "
+                        "ORDER BY tong_ton DESC, du_an ASC, batch ASC LIMIT 200"
+                    )
+                    stock_rows = [dict(r) for r in conn.execute(sql_tk2, w_params2).fetchall()]
+
+            # 2. Lịch sử giao dịch từ v_giao_dich (ưu tiên is_main = 1, sắp xếp thời gian tăng dần)
+            gd_all_rows: list[dict[str, Any]] = []
+            if "v_giao_dich" in views:
+                w_sql, w_params = self._build_timeline_filter(q_raw, b_raw, p_raw, exact_q=True)
+                sql_gd = (
+                    "SELECT kho, sheet, is_main, ngay, ma_vt, ten_vt, nhom_vt, batch, "
+                    "so_luong, loai_gd, dvt, du_an, dien_giai, so_phieu, so_po, "
+                    "movement_type, sloc, reason_for_movement, loai_cap_phat, mang_thep "
+                    f"FROM v_giao_dich WHERE is_main = 1 AND ({w_sql}) "
+                    "ORDER BY CASE WHEN ngay = '' OR ngay IS NULL THEN '9999-99-99' ELSE ngay END ASC, ma_vt ASC, batch ASC"
+                )
+                gd_all_rows = [dict(r) for r in conn.execute(sql_gd, w_params).fetchall()]
+                if not gd_all_rows:
+                    w_sql2, w_params2 = self._build_timeline_filter(q_raw, b_raw, p_raw, exact_q=False)
+                    sql_gd2 = (
+                        "SELECT kho, sheet, is_main, ngay, ma_vt, ten_vt, nhom_vt, batch, "
+                        "so_luong, loai_gd, dvt, du_an, dien_giai, so_phieu, so_po, "
+                        "movement_type, sloc, reason_for_movement, loai_cap_phat, mang_thep "
+                        f"FROM v_giao_dich WHERE is_main = 1 AND ({w_sql2}) "
+                        "ORDER BY CASE WHEN ngay = '' OR ngay IS NULL THEN '9999-99-99' ELSE ngay END ASC, ma_vt ASC, batch ASC"
+                    )
+                    gd_all_rows = [dict(r) for r in conn.execute(sql_gd2, w_params2).fetchall()]
+                # Fallback không lọc is_main nếu vật tư chỉ có ở sheet phụ
+                if not gd_all_rows:
+                    w_sql3, w_params3 = self._build_timeline_filter(q_raw, b_raw, p_raw, exact_q=False)
+                    sql_gd3 = (
+                        "SELECT kho, sheet, is_main, ngay, ma_vt, ten_vt, nhom_vt, batch, "
+                        "so_luong, loai_gd, dvt, du_an, dien_giai, so_phieu, so_po, "
+                        "movement_type, sloc, reason_for_movement, loai_cap_phat, mang_thep "
+                        f"FROM v_giao_dich WHERE ({w_sql3}) "
+                        "ORDER BY CASE WHEN ngay = '' OR ngay IS NULL THEN '9999-99-99' ELSE ngay END ASC, ma_vt ASC, batch ASC"
+                    )
+                    gd_all_rows = [dict(r) for r in conn.execute(sql_gd3, w_params3).fetchall()]
+
+            tong_nhap = 0.0
+            tong_xuat = 0.0
+            events_all: list[dict[str, Any]] = []
+            valid_dates: list[str] = []
+
+            for r in gd_all_rows:
+                qty_val = float(r.get("so_luong") or 0.0)
+                mvt_clean = re.sub(r"\.0$", "", str(r.get("movement_type") or "").strip())
+                ev_type = self._classify_timeline_event(
+                    str(r.get("loai_gd") or ""),
+                    mvt_clean,
+                    qty_val,
+                )
+                if ev_type == "in":
+                    tong_nhap += abs(qty_val)
+                elif ev_type == "out":
+                    tong_xuat += abs(qty_val)
+                ngay_s = str(r.get("ngay") or "").strip()
+                if re.match(r"^\d{4}-\d{2}-\d{2}", ngay_s):
+                    valid_dates.append(ngay_s[:10])
+
+                events_all.append(
+                    {
+                        "ngay": ngay_s,
+                        "event_type": ev_type,
+                        "loai_gd": str(r.get("loai_gd") or ""),
+                        "movement_type": mvt_clean,
+                        "so_luong": round(qty_val, 3),
+                        "dvt": str(r.get("dvt") or ""),
+                        "ma_vt": str(r.get("ma_vt") or ""),
+                        "ten_vt": str(r.get("ten_vt") or ""),
+                        "batch": str(r.get("batch") or ""),
+                        "du_an": str(r.get("du_an") or ""),
+                        "kho": str(r.get("kho") or ""),
+                        "sheet": str(r.get("sheet") or ""),
+                        "loai_cap_phat": str(r.get("loai_cap_phat") or ""),
+                        "so_phieu": str(r.get("so_phieu") or ""),
+                        "so_po": str(r.get("so_po") or ""),
+                        "ghi_chu": str(r.get("dien_giai") or ""),
+                        "sloc": str(r.get("sloc") or ""),
+                    }
+                )
+
+            # Tổng hợp metadata & KPIs
+            ma_vt_set: list[str] = []
+            batches_set: list[str] = []
+            projects_set: list[str] = []
+            kho_set: list[str] = []
+            ten_vt = ""
+            dvt = ""
+
+            for row in stock_rows + events_all:
+                mv = str(row.get("ma_vt") or "").strip()
+                if mv and mv not in ma_vt_set:
+                    ma_vt_set.append(mv)
+                if not ten_vt and str(row.get("ten_vt") or "").strip():
+                    ten_vt = str(row["ten_vt"]).strip()
+                if not dvt and str(row.get("dvt") or "").strip():
+                    dvt = str(row["dvt"]).strip()
+                bt = str(row.get("batch") or "").strip()
+                if bt and bt not in batches_set:
+                    batches_set.append(bt)
+                pj = str(row.get("du_an") or "").strip()
+                if pj and pj not in projects_set:
+                    projects_set.append(pj)
+                kh = str(row.get("kho") or "").strip()
+                if kh and kh not in kho_set:
+                    kho_set.append(kh)
+
+            ton_uu = sum(float(r.get("ton_kha_dung") or 0.0) for r in stock_rows)
+            ton_blocked = sum(float(r.get("ton_blocked") or 0.0) for r in stock_rows)
+            tong_ton_hien_tai = sum(float(r.get("tong_ton") or 0.0) for r in stock_rows)
+
+            # 3. Kế hoạch giao hàng liên quan từ v_ke_hoach_giao_hang
+            upcoming_rows: list[dict[str, Any]] = []
+            if "v_ke_hoach_giao_hang" in views:
+                if ma_vt_set:
+                    ph = ",".join("?" for _ in ma_vt_set[:20])
+                    kh_sql = (
+                        "SELECT kho, sheet, ngay_du_kien, so_ib, ncc, ma_vt, ten_vt, "
+                        "so_luong, sl_con_lai, dvt, batch, du_an, so_po, trang_thai, ngay_thuc_giao, ghi_chu "
+                        f"FROM v_ke_hoach_giao_hang WHERE TRIM(ma_vt) IN ({ph}) "
+                        "ORDER BY ngay_du_kien DESC LIMIT 50"
+                    )
+                    upcoming_rows = [dict(r) for r in conn.execute(kh_sql, ma_vt_set[:20]).fetchall()]
+                elif p_raw:
+                    kh_sql = (
+                        "SELECT kho, sheet, ngay_du_kien, so_ib, ncc, ma_vt, ten_vt, "
+                        "so_luong, sl_con_lai, dvt, batch, du_an, so_po, trang_thai, ngay_thuc_giao, ghi_chu "
+                        "FROM v_ke_hoach_giao_hang WHERE vn_norm(du_an) LIKE ? "
+                        "ORDER BY ngay_du_kien DESC LIMIT 50"
+                    )
+                    upcoming_rows = [dict(r) for r in conn.execute(kh_sql, [f"%{strip_accents(p_raw)}%"]).fetchall()]
+
+            found = bool(stock_rows or events_all or upcoming_rows)
+            summary = {
+                "query": q_raw,
+                "batch_filter": b_raw,
+                "project_filter": p_raw,
+                "ma_vt_list": ma_vt_set,
+                "ten_vt": ten_vt,
+                "batches": batches_set,
+                "projects": projects_set,
+                "kho_list": kho_set,
+                "dvt": dvt,
+                "tong_nhap": round(tong_nhap, 3),
+                "tong_xuat": round(tong_xuat, 3),
+                "ton_uu": round(ton_uu, 3),
+                "ton_blocked": round(ton_blocked, 3),
+                "tong_ton_hien_tai": round(tong_ton_hien_tai, 3),
+                "so_su_kien": len(events_all),
+                "ngay_dau_tien": min(valid_dates) if valid_dates else "",
+                "ngay_gan_nhat": max(valid_dates) if valid_dates else "",
+            }
+            return {
+                "ok": True,
+                "found": found,
+                "summary": summary,
+                "current_stock": stock_rows,
+                "events": events_all[:lim],
+                "events_truncated": len(events_all) > lim,
+                "upcoming_deliveries": upcoming_rows,
+            }
+        finally:
+            conn.close()
+
+    def suggest_material_timeline(self, query: str = "", limit: int = 12) -> list[dict[str, Any]]:
+        """Gợi ý nhanh (autocomplete) Mã VT / Số Lô / Tên vật tư từ v_ton_kho (ZMM07) & v_giao_dich."""
+        q_raw = str(query or "").strip()
+        lim = max(1, min(int(limit or 12), 50))
+        conn = self._connect(readonly=True)
+        try:
+            views = {
+                r[0]
+                for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'").fetchall()
+            }
+            results: list[dict[str, Any]] = []
+            seen: set[tuple[str, str, str]] = set()
+
+            if "v_ton_kho" in views:
+                if not q_raw:
+                    rows = conn.execute(
+                        "SELECT ma_vt, ten_vt, batch, du_an, ton_kha_dung, ton_blocked, tong_ton, dvt, kho "
+                        "FROM v_ton_kho WHERE LOWER(TRIM(sheet)) = 'zmm07' AND tong_ton > 0 "
+                        "ORDER BY tong_ton DESC LIMIT ?",
+                        [lim * 2],
+                    ).fetchall()
+                else:
+                    q_norm = strip_accents(q_raw).strip()
+                    toks = [t for t in q_norm.split() if len(t) >= 2]
+                    if len(toks) > 1:
+                        conds = " AND ".join(
+                            "(_search_norm LIKE ? OR UPPER(TRIM(batch)) LIKE UPPER(?) OR TRIM(ma_vt) LIKE ?)"
+                            for _ in toks[:5]
+                        )
+                        params: list[Any] = []
+                        for tk in toks[:5]:
+                            params.extend([f"%{tk}%", f"%{tk}%", f"%{tk}%"])
+                        params.append(lim * 3)
+                        rows = conn.execute(
+                            f"SELECT ma_vt, ten_vt, batch, du_an, ton_kha_dung, ton_blocked, tong_ton, dvt, kho "
+                            f"FROM v_ton_kho WHERE LOWER(TRIM(sheet)) = 'zmm07' AND ({conds}) "
+                            "ORDER BY tong_ton DESC LIMIT ?",
+                            params,
+                        ).fetchall()
+                    else:
+                        rows = conn.execute(
+                            "SELECT ma_vt, ten_vt, batch, du_an, ton_kha_dung, ton_blocked, tong_ton, dvt, kho "
+                            "FROM v_ton_kho WHERE LOWER(TRIM(sheet)) = 'zmm07' "
+                            "AND (TRIM(ma_vt) LIKE ? OR UPPER(TRIM(batch)) LIKE UPPER(?) OR _search_norm LIKE ?) "
+                            "ORDER BY CASE WHEN TRIM(ma_vt) = ? OR UPPER(TRIM(batch)) = UPPER(?) THEN 0 "
+                            "WHEN TRIM(ma_vt) LIKE ? OR UPPER(TRIM(batch)) LIKE UPPER(?) THEN 1 ELSE 2 END, "
+                            "tong_ton DESC LIMIT ?",
+                            [
+                                f"%{q_raw}%", f"%{q_raw}%", f"%{q_norm}%",
+                                q_raw, q_raw,
+                                f"{q_raw}%", f"{q_raw}%",
+                                lim * 3,
+                            ],
+                        ).fetchall()
+
+                for r in rows:
+                    key = (str(r["ma_vt"] or "").strip(), str(r["batch"] or "").strip(), str(r["du_an"] or "").strip())
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    results.append(
+                        {
+                            "ma_vt": key[0],
+                            "ten_vt": str(r["ten_vt"] or "").strip(),
+                            "batch": key[1],
+                            "du_an": key[2],
+                            "ton_kha_dung": round(float(r["ton_kha_dung"] or 0.0), 3),
+                            "ton_blocked": round(float(r["ton_blocked"] or 0.0), 3),
+                            "tong_ton": round(float(r["tong_ton"] or 0.0), 3),
+                            "dvt": str(r["dvt"] or "").strip(),
+                            "kho": str(r["kho"] or "").strip(),
+                            "source": "ZMM07",
+                        }
+                    )
+                    if len(results) >= lim:
+                        return results
+
+            # Bổ sung từ v_giao_dich (các mã/lô đã xuất hết tồn = 0 nhưng vẫn có lịch sử giao dịch)
+            if len(results) < lim and q_raw and "v_giao_dich" in views:
+                q_norm = strip_accents(q_raw).strip()
+                gd_rows = conn.execute(
+                    "SELECT ma_vt, ten_vt, batch, du_an, dvt, kho "
+                    "FROM v_giao_dich WHERE is_main = 1 "
+                    "AND (TRIM(ma_vt) LIKE ? OR UPPER(TRIM(batch)) LIKE UPPER(?) OR _search_norm LIKE ?) "
+                    "GROUP BY ma_vt, batch, du_an "
+                    "ORDER BY MAX(ngay) DESC LIMIT ?",
+                    [f"%{q_raw}%", f"%{q_raw}%", f"%{q_norm}%", (lim - len(results)) * 3],
+                ).fetchall()
+                for r in gd_rows:
+                    key = (str(r["ma_vt"] or "").strip(), str(r["batch"] or "").strip(), str(r["du_an"] or "").strip())
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    results.append(
+                        {
+                            "ma_vt": key[0],
+                            "ten_vt": str(r["ten_vt"] or "").strip(),
+                            "batch": key[1],
+                            "du_an": key[2],
+                            "ton_kha_dung": 0.0,
+                            "ton_blocked": 0.0,
+                            "tong_ton": 0.0,
+                            "dvt": str(r["dvt"] or "").strip(),
+                            "kho": str(r["kho"] or "").strip(),
+                            "source": "MB51",
+                        }
+                    )
+                    if len(results) >= lim:
+                        break
+            return results
+        finally:
+            conn.close()

@@ -25,6 +25,8 @@ const state = {
   skills: [],
   activeSkillSlug: null,
   isViewerOnly: false,
+  timelineSuggestTimer: null,
+  timelineLastParams: null,
   mediaViewer: {
     open: false,
     gallery: [],
@@ -901,6 +903,7 @@ function switchView(viewName) {
   const titles = {
     chat: ["Trợ lý AI Kho", "Hỏi đáp tức thì về vật tư, phiếu kho, nhân sự & quy trình"],
     explorer: ["Tra bảng dữ liệu", "Xem và lọc nhanh các Sheet Excel / Google Sheets đang nạp"],
+    timeline: ["Truy xuất Nguồn gốc Lô hàng", "Vòng đời vật tư & số lô từ ZMM07 tồn kho đến toàn bộ lịch sử MB51"],
     sources: ["Nguồn Excel & Google Sheets", "Đồng bộ Google Sheets, thư mục LAN hoặc tải lên file Excel"],
     sap: ["Kết nối SAP GUI", "Tự mở SAP Logon, đăng nhập và trích xuất ZMM07, MB51, MB52, MMBE..."],
     sop: ["Kho Quy trình SOP", "Quy trình nhập xuất, kiểm kê, an toàn kho để AI tham chiếu"],
@@ -913,6 +916,9 @@ function switchView(viewName) {
 
   if (viewName === "explorer") {
     loadSelectedSheet();
+  } else if (viewName === "timeline") {
+    const inp = document.getElementById("timelineSearchInput");
+    if (inp && !inp.value.trim()) inp.focus();
   } else if (viewName === "sources") {
     loadLanFoldersUi();
     loadMemoriesUi();
@@ -2272,6 +2278,341 @@ function renderCurrentMediaItem() {
   } else {
     img.src = item.url;
   }
+}
+
+// ==================== TRUY XUẤT NGUỒN GỐC LÔ HÀNG (MATERIAL TIMELINE v3.0.0) ====================
+
+function fmtTlNum(val) {
+  const n = Number(val || 0);
+  if (!isFinite(n)) return "0";
+  return Number.isInteger(n) ? n.toLocaleString("vi-VN") : n.toLocaleString("vi-VN", { maximumFractionDigits: 2 });
+}
+
+function hideTimelineSuggest() {
+  const dd = document.getElementById("timelineSuggestDropdown");
+  if (dd) dd.style.display = "none";
+}
+
+document.addEventListener("click", (e) => {
+  const dd = document.getElementById("timelineSuggestDropdown");
+  const inp = document.getElementById("timelineSearchInput");
+  if (!dd || dd.style.display === "none") return;
+  if (!dd.contains(e.target) && (!inp || !inp.contains(e.target))) {
+    hideTimelineSuggest();
+  }
+});
+
+function debounceTimelineSuggest(val) {
+  clearTimeout(state.timelineSuggestTimer);
+  const q = String(val || "").trim();
+  if (q.length < 2) {
+    hideTimelineSuggest();
+    return;
+  }
+  state.timelineSuggestTimer = setTimeout(() => fetchTimelineSuggestions(q), 250);
+}
+
+async function fetchTimelineSuggestions(q) {
+  const dd = document.getElementById("timelineSuggestDropdown");
+  if (!dd) return;
+  try {
+    const res = await fetch(`/api/materials/timeline/suggest?q=${encodeURIComponent(q)}&limit=12`);
+    if (!res.ok) return;
+    const data = await res.json();
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (!items.length) {
+      dd.style.display = "none";
+      return;
+    }
+    dd.innerHTML = items
+      .map((it) => {
+        const ma = escapeHtml(it.ma_vt || "");
+        const ten = escapeHtml(it.ten_vt || "");
+        const batch = escapeHtml(it.batch || "");
+        const duAn = escapeHtml(it.du_an || "");
+        const kho = escapeHtml(it.kho || "");
+        const dvt = escapeHtml(it.dvt || "");
+        const ton = it.tong_ton != null ? `${fmtTlNum(it.tong_ton)} ${dvt}`.trim() : "";
+        const pickQ = escapeHtml(it.ma_vt || it.batch || it.ten_vt || "");
+        return `
+          <button type="button" class="tl-suggest-item" onclick="selectTimelineSuggestion('${pickQ}', '${batch}')">
+            <div class="tl-suggest-top">
+              ${ma ? `<code class="code-pill code-tcode">${ma}</code>` : ""}
+              ${batch ? `<span class="tl-batch-pill">Lô: ${batch}</span>` : ""}
+              ${ton ? `<span class="tl-suggest-qty">${escapeHtml(ton)}</span>` : ""}
+            </div>
+            <div class="tl-suggest-name">${ten || "(Chưa có tên)"}</div>
+            ${duAn || kho ? `<div class="tl-suggest-sub">${duAn}${duAn && kho ? " · " : ""}${kho}</div>` : ""}
+          </button>`;
+      })
+      .join("");
+    dd.style.display = "flex";
+  } catch (_) {}
+}
+
+function selectTimelineSuggestion(q, batch) {
+  const qInp = document.getElementById("timelineSearchInput");
+  const bInp = document.getElementById("timelineBatchInput");
+  if (qInp) qInp.value = q || "";
+  if (bInp) bInp.value = batch || "";
+  hideTimelineSuggest();
+  runMaterialTimeline();
+}
+
+function openMaterialTimeline(q = "", batch = "", project = "") {
+  if (state.isMini) {
+    // Trong chế độ Mini 420px, mở cửa sổ đầy đủ hoặc chuyển thẳng
+    openFullWindow();
+    return;
+  }
+  switchView("timeline");
+  const qInp = document.getElementById("timelineSearchInput");
+  const bInp = document.getElementById("timelineBatchInput");
+  const pInp = document.getElementById("timelineProjectInput");
+  if (qInp) qInp.value = q || "";
+  if (bInp) bInp.value = batch || "";
+  if (pInp) pInp.value = project || "";
+  hideTimelineSuggest();
+  if ((q || "").trim() || (batch || "").trim() || (project || "").trim()) {
+    runMaterialTimeline();
+  }
+}
+window.openMaterialTimeline = openMaterialTimeline;
+
+async function runMaterialTimeline() {
+  const q = (document.getElementById("timelineSearchInput")?.value || "").trim();
+  const batch = (document.getElementById("timelineBatchInput")?.value || "").trim();
+  const project = (document.getElementById("timelineProjectInput")?.value || "").trim();
+  if (!q && !batch && !project) {
+    showToast("Vui lòng nhập mã vật tư, số lô hoặc tên hàng để truy xuất.", "warn");
+    return;
+  }
+  hideTimelineSuggest();
+
+  const runBtn = document.getElementById("timelineRunBtn");
+  const expBtn = document.getElementById("timelineExportBtn");
+  const emptyCard = document.getElementById("timelineEmptyState");
+  const resWrap = document.getElementById("timelineResultWrap");
+  if (runBtn) runBtn.disabled = true;
+
+  try {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (batch) params.set("batch", batch);
+    if (project) params.set("project", project);
+    params.set("limit", "200");
+
+    const res = await fetch(`/api/materials/timeline?${params.toString()}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `Lỗi truy xuất (HTTP ${res.status})`);
+
+    state.timelineLastParams = { q, batch, project };
+    if (expBtn) expBtn.disabled = !data.found;
+
+    if (!data.found) {
+      if (resWrap) resWrap.style.display = "none";
+      if (emptyCard) {
+        emptyCard.style.display = "";
+        emptyCard.innerHTML = `
+          <div class="timeline-empty-icon"><svg class="i"><use href="#i-search"/></svg></div>
+          <h4>Không tìm thấy dữ liệu cho "${escapeHtml(q || batch || project)}"</h4>
+          <p class="muted-text">Thử kiểm tra lại mã vật tư, bỏ bớt bộ lọc Lô/Dự án hoặc bấm các mã gợi ý nhanh phía trên.</p>`;
+      }
+      return;
+    }
+
+    if (emptyCard) emptyCard.style.display = "none";
+    if (resWrap) resWrap.style.display = "flex";
+    renderTimelineResult(data);
+  } catch (err) {
+    showToast(`Lỗi truy xuất lô hàng: ${err.message}`, "err", 4500);
+  } finally {
+    if (runBtn) runBtn.disabled = false;
+  }
+}
+
+function renderTimelineResult(data) {
+  const sum = data.summary || {};
+  const stock = Array.isArray(data.current_stock) ? data.current_stock : [];
+  const events = Array.isArray(data.events) ? data.events : [];
+  const deliveries = Array.isArray(data.upcoming_deliveries) ? data.upcoming_deliveries : [];
+  const dvt = escapeHtml(sum.dvt || "");
+
+  // 1) 4 KPI Cards
+  const kpiGrid = document.getElementById("timelineKpiGrid");
+  if (kpiGrid) {
+    const blockedNum = Number(sum.ton_blocked || 0);
+    const blockedBadge =
+      blockedNum > 0
+        ? `<span class="badge badge-red">Blocked: ${escapeHtml(fmtTlNum(blockedNum))} ${dvt}</span>`
+        : `<span class="muted-text">Blocked: 0</span>`;
+    const dateSpan =
+      sum.ngay_dau_tien && sum.ngay_gan_nhat
+        ? `${escapeHtml(sum.ngay_dau_tien)} → ${escapeHtml(sum.ngay_gan_nhat)}`
+        : escapeHtml(sum.ngay_gan_nhat || sum.ngay_dau_tien || "Chưa có ngày GD");
+
+    kpiGrid.innerHTML = `
+      <div class="tl-kpi-card tl-kpi-in">
+        <span class="tl-kpi-label">Tổng Nhập (MB51)</span>
+        <strong class="tl-kpi-val">+${escapeHtml(fmtTlNum(sum.tong_nhap))} ${dvt}</strong>
+        <span class="tl-kpi-sub">${escapeHtml((sum.ma_vt_list || []).slice(0, 3).join(", ") || sum.query || "")}</span>
+      </div>
+      <div class="tl-kpi-card tl-kpi-out">
+        <span class="tl-kpi-label">Tổng Xuất (MB51)</span>
+        <strong class="tl-kpi-val">-${escapeHtml(fmtTlNum(sum.tong_xuat))} ${dvt}</strong>
+        <span class="tl-kpi-sub">${escapeHtml((sum.kho_list || []).join(" · ") || "Tất cả kho")}</span>
+      </div>
+      <div class="tl-kpi-card tl-kpi-stock">
+        <span class="tl-kpi-label">Tồn hiện tại (ZMM07)</span>
+        <strong class="tl-kpi-val">${escapeHtml(fmtTlNum(sum.tong_ton_hien_tai))} ${dvt}</strong>
+        <div class="tl-kpi-sub-row"><span>UU: <b>${escapeHtml(fmtTlNum(sum.ton_uu))}</b></span>${blockedBadge}</div>
+      </div>
+      <div class="tl-kpi-card tl-kpi-events">
+        <span class="tl-kpi-label">Sự kiện &amp; Thời gian</span>
+        <strong class="tl-kpi-val">${escapeHtml(fmtTlNum(sum.so_su_kien))} lượt GD</strong>
+        <span class="tl-kpi-sub">${dateSpan}</span>
+      </div>`;
+  }
+
+  // 2) Current Stock Table (ZMM07)
+  const stockMeta = document.getElementById("timelineStockMeta");
+  const stockBox = document.getElementById("timelineStockTable");
+  if (stockMeta) stockMeta.textContent = `${stock.length} dòng tồn ZMM07`;
+  if (stockBox) {
+    if (!stock.length) {
+      stockBox.innerHTML = `<p class="muted-text pad">Hiện không còn tồn kho trên ZMM07 (đã xuất hết hoặc chỉ có trong lịch sử MB51).</p>`;
+    } else {
+      const rowsHtml = stock
+        .map((r) => {
+          const blk = Number(r.ton_blocked || 0);
+          return `
+            <tr>
+              <td><code class="code-pill code-tcode">${escapeHtml(r.ma_vt || "")}</code></td>
+              <td class="wrap">${escapeHtml(r.ten_vt || "")}</td>
+              <td>${r.batch ? `<code class="code-pill">${escapeHtml(r.batch)}</code>` : "-"}</td>
+              <td class="wrap">${escapeHtml(r.du_an || "-")}</td>
+              <td>${escapeHtml(r.vi_tri || "-")}</td>
+              <td class="num">${escapeHtml(fmtTlNum(r.ton_kha_dung))}</td>
+              <td class="num">${blk > 0 ? `<span class="badge badge-red">${escapeHtml(fmtTlNum(blk))}</span>` : "0"}</td>
+              <td class="num"><strong>${escapeHtml(fmtTlNum(r.tong_ton))}</strong> ${escapeHtml(r.dvt || "")}</td>
+              <td>${escapeHtml(r.kho || "-")}</td>
+            </tr>`;
+        })
+        .join("");
+      stockBox.innerHTML = `
+        <table class="data-table">
+          <thead><tr>
+            <th>Mã VT</th><th>Tên vật tư</th><th>Lô</th><th>Dự án</th><th>Vị trí</th>
+            <th class="num">Khả dụng (UU)</th><th class="num">Blocked</th><th class="num">Tổng tồn</th><th>Kho</th>
+          </tr></thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>`;
+    }
+  }
+
+  // 3) Vertical Timeline (MB51)
+  const evMeta = document.getElementById("timelineEventsMeta");
+  const evList = document.getElementById("timelineEventsList");
+  if (evMeta) evMeta.textContent = `${events.length} sự kiện (cũ → mới)`;
+  if (evList) {
+    if (!events.length) {
+      evList.innerHTML = `<p class="muted-text">Chưa ghi nhận giao dịch Nhập / Xuất trên MB51 cho bộ lọc này.</p>`;
+    } else {
+      evList.innerHTML = events
+        .map((ev) => {
+          const etype = ev.event_type === "in" ? "in" : ev.event_type === "transfer" ? "transfer" : "out";
+          const qtyNum = Number(ev.so_luong || 0);
+          const sign = etype === "in" ? "+" : etype === "out" ? "-" : "";
+          const qtyStr = `${sign}${fmtTlNum(Math.abs(qtyNum))} ${ev.dvt || sum.dvt || ""}`.trim();
+          const typeLabel =
+            etype === "in" ? "Nhập kho" : etype === "transfer" ? "Chuyển kho" : "Xuất kho";
+          const mvt = ev.movement_type ? `<code class="code-pill code-tcode">MVT ${escapeHtml(ev.movement_type)}</code>` : "";
+          const capPhat = ev.loai_cap_phat ? `<span class="badge badge-blue">${escapeHtml(ev.loai_cap_phat)}</span>` : "";
+          const batchPill = ev.batch ? `<span class="tl-meta-pill">Lô: <code>${escapeHtml(ev.batch)}</code></span>` : "";
+          const projPill = ev.du_an ? `<span class="tl-meta-pill">Dự án: <b>${escapeHtml(ev.du_an)}</b></span>` : "";
+          const khoPill = ev.kho ? `<span class="tl-meta-pill">${escapeHtml(ev.kho)}</span>` : "";
+          const noteText = [
+            ev.so_phieu ? `Phiếu: ${ev.so_phieu}` : "",
+            ev.so_po ? `PO: ${ev.so_po}` : "",
+            ev.so_ct || "",
+            ev.ghi_chu || "",
+          ]
+            .filter(Boolean)
+            .join(" · ");
+
+          return `
+            <div class="tl-item tl-${etype}">
+              <div class="tl-dot" aria-hidden="true"></div>
+              <div class="tl-card">
+                <div class="tl-card-top">
+                  <div class="tl-card-left">
+                    <span class="tl-date">${escapeHtml(ev.ngay || "--")}</span>
+                    <span class="tl-type-badge tl-badge-${etype}">${escapeHtml(ev.loai_gd || typeLabel)}</span>
+                    ${mvt}
+                    ${capPhat}
+                  </div>
+                  <div class="tl-qty tl-qty-${etype}">${escapeHtml(qtyStr)}</div>
+                </div>
+                <div class="tl-card-meta">
+                  ${batchPill}${projPill}${khoPill}
+                </div>
+                ${noteText ? `<div class="tl-card-note">${escapeHtml(noteText)}</div>` : ""}
+              </div>
+            </div>`;
+        })
+        .join("");
+    }
+  }
+
+  // 4) Upcoming Deliveries
+  const delCard = document.getElementById("timelineDeliveriesCard");
+  const delMeta = document.getElementById("timelineDeliveriesMeta");
+  const delBox = document.getElementById("timelineDeliveriesTable");
+  if (delCard && delBox) {
+    if (!deliveries.length) {
+      delCard.style.display = "none";
+    } else {
+      delCard.style.display = "";
+      if (delMeta) delMeta.textContent = `${deliveries.length} dòng kế hoạch`;
+      const dRows = deliveries
+        .map(
+          (d) => `
+          <tr>
+            <td><code class="code-pill code-tcode">${escapeHtml(d.ma_vt || "")}</code></td>
+            <td class="wrap">${escapeHtml(d.ten_vt || "")}</td>
+            <td class="wrap">${escapeHtml(d.du_an || d.nha_cung_cap || "-")}</td>
+            <td>${escapeHtml(d.ngay_giao || d.ngay || "-")}</td>
+            <td class="num">${escapeHtml(fmtTlNum(d.sl_con_lai ?? d.so_luong ?? 0))} ${escapeHtml(d.dvt || "")}</td>
+            <td>${decorateWarehouseStatus(escapeHtml(d.trang_thai || ""))}</td>
+          </tr>`
+        )
+        .join("");
+      delBox.innerHTML = `
+        <table class="data-table">
+          <thead><tr>
+            <th>Mã VT</th><th>Tên vật tư</th><th>Dự án / NCC</th><th>Ngày giao</th><th class="num">SL còn lại</th><th>Trạng thái</th>
+          </tr></thead>
+          <tbody>${dRows}</tbody>
+        </table>`;
+    }
+  }
+}
+
+function exportMaterialTimelineExcel() {
+  const p = state.timelineLastParams;
+  if (!p) return;
+  const params = new URLSearchParams();
+  if (p.q) params.set("q", p.q);
+  if (p.batch) params.set("batch", p.batch);
+  if (p.project) params.set("project", p.project);
+  const url = `/api/materials/timeline/export?${params.toString()}`;
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  showToast("Đang tải file Excel truy xuất lô hàng (ZMM07 & MB51)...", "ok", 2800);
 }
 
 // ==================== GIỌNG NÓI TIẾNG VIỆT (WEB SPEECH API) ====================

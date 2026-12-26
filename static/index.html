@@ -12,7 +12,7 @@
   <link rel="manifest" href="/static/manifest.json" />
   <link rel="icon" href="/static/mascot_logo.png" />
   <link rel="apple-touch-icon" href="/static/icon-192.png" />
-  <link rel="stylesheet" href="/static/styles.css?v=20261226a" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261226b" />
 </head>
 <body>
   <script>
@@ -90,6 +90,7 @@
       <symbol id="i-zoom-in" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3M11 8v6M8 11h6"/></symbol>
       <symbol id="i-zoom-out" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3M8 11h6"/></symbol>
       <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></symbol>
+      <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></symbol>
     </defs>
   </svg>
 
@@ -120,6 +121,9 @@
         </button>
         <button class="nav-item" data-view="explorer" onclick="switchView('explorer')">
           <svg class="i"><use href="#i-table"/></svg><span>Tra bảng dữ liệu</span>
+        </button>
+        <button id="nav-timeline" class="nav-item" data-view="timeline" onclick="switchView('timeline')">
+          <svg class="i"><use href="#i-compass"/></svg><span>Truy xuất Lô hàng</span>
         </button>
         <button class="nav-item" data-view="sources" onclick="switchView('sources')">
           <svg class="i"><use href="#i-database"/></svg><span>Nguồn Excel &amp; Google Sheets</span>
@@ -421,6 +425,79 @@
           <div id="sheetMetaBar" class="sheet-meta-bar"></div>
           <div id="explorerTableWrap" class="data-table-container">
             <p class="muted-text pad">Đang tải dữ liệu bảng...</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: TRUY XUẤT NGUỒN GỐC LÔ HÀNG (MATERIAL TIMELINE v3.0.0) -->
+      <section id="view-timeline" class="view-panel">
+        <div class="panel-container stack">
+          <div class="card timeline-search-card">
+            <div class="card-header-flex">
+              <h3><span class="h-icon"><svg class="i"><use href="#i-compass"/></svg></span>Truy xuất Nguồn gốc Lô hàng (ZMM07 &amp; MB51)</h3>
+              <button type="button" id="timelineExportBtn" class="btn btn-outline btn-sm" onclick="exportMaterialTimelineExcel()" disabled title="Xuất file Excel đối chiếu QA/QC (2 sheet ZMM07 &amp; MB51)">
+                <svg class="i"><use href="#i-sheet"/></svg><span>📊 Xuất Excel QA/QC</span>
+              </button>
+            </div>
+            <div class="timeline-search-grid">
+              <div class="timeline-search-main">
+                <div class="input-icon">
+                  <svg class="i"><use href="#i-search"/></svg>
+                  <input type="text" id="timelineSearchInput" class="input-control" placeholder="Nhập mã VT (11000237), số lô (FC-HYD15) hoặc tên vật tư..." autocomplete="off" oninput="debounceTimelineSuggest(this.value)" onkeydown="if(event.key==='Enter'){event.preventDefault();runMaterialTimeline();}" />
+                </div>
+                <div id="timelineSuggestDropdown" class="timeline-suggest-dropdown" style="display:none;"></div>
+              </div>
+              <input type="text" id="timelineBatchInput" class="input-control" placeholder="Lọc Số Lô (tùy chọn)" onkeydown="if(event.key==='Enter'){event.preventDefault();runMaterialTimeline();}" />
+              <input type="text" id="timelineProjectInput" class="input-control" placeholder="Lọc Dự án (tùy chọn)" onkeydown="if(event.key==='Enter'){event.preventDefault();runMaterialTimeline();}" />
+              <button type="button" id="timelineRunBtn" class="btn btn-primary" onclick="runMaterialTimeline()">
+                <svg class="i"><use href="#i-search"/></svg><span>Truy xuất</span>
+              </button>
+            </div>
+            <div class="timeline-quick-chips">
+              <span class="muted-text">Thử nhanh:</span>
+              <button type="button" class="followup-chip" onclick="openMaterialTimeline('11000237')">11000237</button>
+              <button type="button" class="followup-chip" onclick="openMaterialTimeline('FC-HYD15')">FC-HYD15</button>
+              <button type="button" class="followup-chip" onclick="openMaterialTimeline('10000187')">10000187</button>
+              <button type="button" class="followup-chip" onclick="openMaterialTimeline('10002369')">10002369</button>
+            </div>
+          </div>
+
+          <div id="timelineEmptyState" class="card timeline-empty-card">
+            <div class="timeline-empty-icon"><svg class="i"><use href="#i-compass"/></svg></div>
+            <h4>Tra cứu vòng đời vật tư &amp; số lô tức thì</h4>
+            <p class="muted-text">Nhập mã vật tư, số lô (Batch) hoặc tên hàng ở trên — KhoAI sẽ tổng hợp tồn hiện tại chuẩn <strong>ZMM07</strong>, dòng thời gian Nhập/Xuất/Chuyển kho từ <strong>MB51</strong> và kế hoạch hàng sắp về.</p>
+          </div>
+
+          <div id="timelineResultWrap" class="stack" style="display:none;">
+            <!-- 4 Thẻ KPI -->
+            <div id="timelineKpiGrid" class="timeline-kpi-grid"></div>
+
+            <!-- Khối Tồn kho hiện tại (ZMM07) -->
+            <div id="timelineStockCard" class="card">
+              <div class="card-header-flex">
+                <h3><span class="h-icon"><svg class="i"><use href="#i-package"/></svg></span>Tồn kho hiện tại (Chuẩn ZMM07)</h3>
+                <span id="timelineStockMeta" class="muted-text"></span>
+              </div>
+              <div id="timelineStockTable" class="table-scroll"></div>
+            </div>
+
+            <!-- Dòng thời gian dọc (MB51) -->
+            <div id="timelineEventsCard" class="card">
+              <div class="card-header-flex">
+                <h3><span class="h-icon"><svg class="i"><use href="#i-clock"/></svg></span>Dòng thời gian Nhập / Xuất / Chuyển kho (MB51)</h3>
+                <span id="timelineEventsMeta" class="muted-text"></span>
+              </div>
+              <div id="timelineEventsList" class="vertical-timeline"></div>
+            </div>
+
+            <!-- Kế hoạch giao hàng liên quan -->
+            <div id="timelineDeliveriesCard" class="card" style="display:none;">
+              <div class="card-header-flex">
+                <h3><span class="h-icon"><svg class="i"><use href="#i-layers"/></svg></span>Kế hoạch giao hàng liên quan</h3>
+                <span id="timelineDeliveriesMeta" class="muted-text"></span>
+              </div>
+              <div id="timelineDeliveriesTable" class="table-scroll"></div>
+            </div>
           </div>
         </div>
       </section>
@@ -791,6 +868,6 @@
   </div>
 
   <div id="toastContainer" class="toast-container" aria-live="polite"></div>
-  <script src="/static/app.js?v=20261226a"></script>
+  <script src="/static/app.js?v=20261226b"></script>
 </body>
 </html>

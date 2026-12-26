@@ -41,6 +41,7 @@ TOOL_LABELS_VN = {
     "query_overtime": "⏰ Tra cứu lịch sử tăng ca & lý do tăng ca",
     "query_gas_debt": "🧪 Tra cứu công nợ vỏ khí (Nhập / Xuất / Công nợ)",
     "remember_warehouse_knowledge": "🧠 Tự học & ghi nhớ vào Google Sheet AI_TriThuc",
+    "get_material_timeline": "🧭 Truy xuất nguồn gốc & vòng đời lô hàng",
 }
 
 WAREHOUSE_TOOLS: list[dict[str, Any]] = [
@@ -447,6 +448,21 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
             "required": ["fact"],
         },
     },
+    {
+        "type": "function",
+        "name": "get_material_timeline",
+        "description": "Truy xuất toàn bộ nguồn gốc & vòng đời một mã vật tư hoặc số lô (Batch): gom tồn kho hiện tại ZMM07 (UU/Blocked/vị trí/dự án), lịch sử Nhập/Xuất/Chuyển kho MB51 theo thứ tự thời gian, và kế hoạch giao hàng liên quan.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "description": "Mã vật tư (VD: '11000237', '10000187'), số lô (VD: 'FC-HYD15', '2.5X12CN') hoặc tên vật tư."},
+                "batch": {"type": "string", "description": "Số lô / Batch cần lọc cụ thể (tùy chọn, VD: 'FC-HYD15', '2.5X12CN')."},
+                "project": {"type": "string", "description": "Tên dự án / công trình cần lọc (tùy chọn, VD: 'BISON', 'SHIPLIFT')."},
+                "limit": {"type": "integer", "description": "Số sự kiện lịch sử tối đa (mặc định 120)."},
+            },
+            "required": ["query"],
+        },
+    },
 ]
 
 
@@ -844,6 +860,7 @@ Mốc thời gian chính xác: {date_ctx}
 - **Tài liệu SOP / PDF / Word**:
 {sop_block}
 - **Từ điển nhanh**: Màu nằm ở cột `batch` (`WHI`=Trắng, `ORA`=Cam, `YEL`=Vàng, `BLU`=Xanh dương, `GRN`=Xanh lá); `1 tấn = 1.000 kg`. Link ảnh/PDF định dạng `[Tên tài liệu](https://drive.google.com/...)`.
+- **Truy xuất nguồn gốc / vòng đời lô hàng**: dùng công cụ `get_material_timeline(query, batch, project)` để lấy trọn gói tồn `ZMM07` + lịch sử nhập/xuất `MB51` theo thời gian + kế hoạch giao hàng.
 - {sap_status_line}
 
 ### 4. GIAO TIẾP & TỐC ĐỘ:
@@ -860,6 +877,17 @@ Mốc thời gian chính xác: {date_ctx}
 
     def _execute_tool_inner(self, name: str, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         args = args or {}
+        if name == "get_material_timeline":
+            q_tl = str(args.get("query", "")).strip()
+            b_tl = str(args.get("batch", "")).strip()
+            p_tl = str(args.get("project", "")).strip()
+            lim_tl = int(args.get("limit", 120) or 120)
+            res = self.data_engine.get_material_timeline(query=q_tl, batch=b_tl, project=p_tl, limit=lim_tl)
+            sm = res.get("summary") or {}
+            ev_n = sm.get("so_su_kien", len(res.get("events") or []))
+            st_n = len(res.get("current_stock") or [])
+            return res, f"Truy xuất '{q_tl or b_tl}': {st_n} dòng tồn ZMM07 & {ev_n} sự kiện MB51"
+
         if name == "query_gas_debt":
             def _to_int_gd(v: Any) -> int | None:
                 try:
@@ -1271,6 +1299,7 @@ Mốc thời gian chính xác: {date_ctx}
         "nguoi nghi", "nguoi di lam", "bao nhieu nguoi", "may nguoi", "co ai nghi", "hom nay ai", "ai lam",
         "lam thay", "ho tro", "ai ho tro", "ai lam thay", "bao cao di lam",
         "ly do nghi", "nghi vi", "nghi ly do", "sao nghi", "nghi lam",
+        "truy xuat", "nguon goc", "vong doi", "timeline", "lich su lo",
     )
 
     _GENERAL_NON_WH_CUES = (
@@ -1755,6 +1784,53 @@ Mốc thời gian chính xác: {date_ctx}
 
         blocks: list[str] = []
         traces: list[dict[str, Any]] = []
+        is_timeline_intent = (
+            not is_doc_intent
+            and any(k in norm for k in ("truy xuat", "nguon goc", "vong doi", "timeline", "lich su lo", "lo nay nhap xuat", "tu luc nhap den gio"))
+        )
+        if is_timeline_intent and hasattr(self.data_engine, "get_material_timeline"):
+            m_tl_code = re.search(r"\b((?!20[12]\d[01]\d[0-3]\d)[1-9]\d{7})\b", norm)
+            tl_code = m_tl_code.group(1) if m_tl_code else ""
+            tl_batch = ""
+            m_tl_batch = re.search(r"\b(?:lo|batch)\s+([a-z0-9][a-z0-9\-./+]{1,24})\b", norm)
+            if m_tl_batch:
+                cand_b = m_tl_batch.group(1).strip()
+                if cand_b not in ("hang", "nay", "do", "nao", "cua", "ma", "vat", "tu", "du", "an", "kho"):
+                    tl_batch = cand_b.upper()
+            if not tl_batch:
+                # Bắt mã lô đặc trưng (chứa số + chữ hoặc dấu gạch/x, VD: FC-HYD15, 2.5X12CN, 3.2X12CN)
+                for m_tok in re.finditer(r"\b([a-z0-9][a-z0-9\-./+]{2,20})\b", norm):
+                    tok_u = m_tok.group(1).upper()
+                    if tok_u == tl_code:
+                        continue
+                    if re.search(r"[A-Z]", tok_u) and re.search(r"\d", tok_u) and not re.fullmatch(r"T\d{1,2}", tok_u):
+                        tl_batch = tok_u
+                        break
+            tl_proj = ""
+            m_tl_proj = re.search(r"\b(?:du an|cong trinh)\s+([a-z0-9\s\-]{2,30}?)(?:\s+(?:la|co|ton|nhap|xuat|tu|den|lo|batch|ma)\b|$)", norm)
+            if m_tl_proj:
+                tl_proj = m_tl_proj.group(1).strip()
+            tl_query = tl_code or tl_batch or self._clean_keyword(
+                re.sub(r"\b(truy xuat|nguon goc|vong doi|timeline|lich su|lo hang|tu luc nhap den gio)\b", " ", norm)
+            )
+            if tl_query or tl_batch:
+                tl_args = {"query": tl_query or tl_batch, "batch": tl_batch, "project": tl_proj, "limit": 120}
+                tl_res, tl_brief = self._execute_tool("get_material_timeline", tl_args)
+                if tl_res.get("found"):
+                    tr_tl = {
+                        "tool": "get_material_timeline",
+                        "label": TOOL_LABELS_VN["get_material_timeline"],
+                        "arguments": tl_args,
+                        "summary": f"⚡ {tl_brief}",
+                    }
+                    return (
+                        f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n"
+                        f"[Truy xuất Nguồn gốc & Vòng đời Lô hàng (`get_material_timeline` — gồm Tồn hiện tại ZMM07, Lịch sử Nhập/Xuất MB51 theo thứ tự thời gian & Kế hoạch giao hàng)]:\n"
+                        f"{self._dump_compact(tl_res, max_list=40)}\n\n"
+                        f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                        [tr_tl],
+                    )
+
         is_tx_intent = any(
             k in norm
             for k in ("xuat kho", "nhap kho", "nhap xuat", "xuat nhap", "da xuat", "da nhap", "giao dich", "lich su", "mb51", "z93", "cap phat", "chuyen du an", "phieu xuat", "phieu nhap")
@@ -3006,6 +3082,8 @@ Mốc thời gian chính xác: {date_ctx}
                     _add("Google Sheet Kho Thép / Kho Khí Dầu VLH / Kho VTP (ZMM07 & Tồn kho)")
             elif tname in ("summarize_by_date", "summarize_by_period", "summarize_transactions", "query_slips", "get_slip_details"):
                 _add("Google Sheet Kho Thép / Kho VTP (tab MB51) / Kho Khí Dầu VLH")
+            elif tname == "get_material_timeline":
+                _add("Truy xuất nguồn gốc Lô hàng (ZMM07 Tồn kho & MB51 Lịch sử giao dịch)")
             elif tname == "query_gas_debt":
                 _add("Google Sheet THEO DÕI CÔNG NỢ KHÍ")
             elif tname == "query_overtime":
