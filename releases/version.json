@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.1.0",
+  "version": "3.1.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.1.0 — Tích hợp theo dõi PR (tab theo dõi PR Kho VTP, view v_theo_doi_pr), test 100 triệu câu đạt 100%: xử lý ngày hỗn hợp, cột số PR bị ghi đè, cột chưa kéo PO, bảo toàn số PR 10 chữ số dạng TEXT khi xuất Excel, badge màu PR và phục hồi v_cong_no_vo_khi."
+  "notes": "KhoAI v3.1.1 — Hỗ trợ nạp đồng thời file Báo cáo Kế hoạch Tuần tổng và mọi file kế hoạch tuần cá nhân (_Đỗ Anh Kiệt...), tự gắn mã NV & tuần báo cáo, kết hợp thông minh trạng thái đi làm và kế hoạch công việc trong ngày."
 }

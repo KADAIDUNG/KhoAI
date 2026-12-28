@@ -1708,6 +1708,7 @@ Mốc thời gian chính xác: {date_ctx}
                 "lam them gio", "quet the", "check in", "check out", "checkin", "checkout", "nghi phep",
                 "ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "tuan nay lam gi", "lam gi tuan nay",
             ))
+            or ("ke hoach" in norm and not any(k in norm for k in ("giao hang", "ke hoach nhap", "ke hoach xuat", "nhap hang", "xuat hang")))
         )
 
         # Xu hướng / báo cáo theo kỳ (tháng, tuần, N ngày, từ ngày..đến ngày) -> tổng hợp đủ CẢ 3 KHO
@@ -2044,6 +2045,7 @@ Mốc thời gian chính xác: {date_ctx}
 
         # 3a0. Báo cáo đi làm hằng ngày TRƯỚC KHI có vân tay (View v_diem_danh từ Google Sheet tab ChamCong)
         used_diem_danh = False
+        dd_has_cong_viec = False
         is_explicit_fingerprint_or_ot = (
             any(k in norm for k in ("van tay", "cham cong", "quet the", "check in", "check out", "checkin", "checkout", "di tre", "ve som", "tang ca", "lam them gio", "overtime"))
             or bool(re.search(r"\bot\b", norm))
@@ -2225,6 +2227,7 @@ Mốc thời gian chính xác: {date_ctx}
                     if dd_res.get("returned_rows", 0) > 0:
                         used_diem_danh = True
                         dd_rows = dd_res.get("rows", [])
+                        dd_has_cong_viec = any(str(r.get("cong_viec") or "").strip() for r in dd_rows)
                         present_dd = [r for r in dd_rows if str(r.get("trang_thai") or "").strip() == "Đi làm"]
                         absent_dd = [r for r in dd_rows if str(r.get("trang_thai") or "").strip() != "Đi làm"]
                         task_matched_dd = [
@@ -2450,6 +2453,7 @@ Mốc thời gian chính xác: {date_ctx}
         is_weekly_plan_q = (
             any(k in norm for k in ("ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "cong viec tuan"))
             or (bool(matched_pk_staff) and any(k in norm for k in ("tuan nay lam gi", "lam gi tuan nay", "cong viec tuan nay", "viec tuan nay", "ke hoach")))
+            or (bool(matched_pk_staff) and any(k in norm for k in ("lam viec gi", "lam gi")) and not dd_has_cong_viec)
         )
         if is_weekly_plan_q and self._has_sqlite_object("v_ke_hoach_tuan"):
             w_kh = ["1=1"]

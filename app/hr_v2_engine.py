@@ -798,16 +798,24 @@ def parse_ke_hoach_tuan_workbook(
                             )
                     continue
 
-                # Nhận diện mẫu Cẩm Ly (có header 'Dự án thực hiện' / 'Tên công việc (Chi tiết công việc)') vs mẫu mới 'KẾ HOẠCH TUẦN'
+                # Nhận diện mẫu Cẩm Ly / file cá nhân (có header 'Dự án thực hiện' / 'Tên công việc (Chi tiết công việc)') vs mẫu mới 'KẾ HOẠCH TUẦN'
                 hdr_idx = -1
                 is_legacy_kpi = False
                 tuan_bao_cao = ""
+                nguoi_lap_meta = ""
                 for idx, r in enumerate(all_rows[:12]):
-                    joined = " ".join(strip_accents(str(c or "")) for c in r[:10])
+                    joined = " ".join(strip_accents(str(c or "")) for c in r[:12])
                     if "tuan bao cao" in joined:
-                        for c in r[:6]:
+                        for c in r[:10]:
                             if c and "tuan bao cao" in strip_accents(str(c)):
-                                tuan_bao_cao = str(c).strip()
+                                raw_t = str(c).strip()
+                                tuan_bao_cao = re.sub(r"^(?:tuần|tuan)\s*(?:báo\s*cáo|bao\s*cao)\s*:\s*", "", raw_t, flags=re.IGNORECASE).strip() or raw_t
+                                break
+                    if "nguoi lap" in joined and not nguoi_lap_meta:
+                        for c in r[:12]:
+                            if c and "nguoi lap" in strip_accents(str(c)):
+                                raw_nl = re.sub(r"^(?:người|nguoi)\s*(?:lập|lap)\s*:\s*", "", str(c).strip(), flags=re.IGNORECASE).strip()
+                                nguoi_lap_meta = raw_nl.split("-")[0].strip()
                                 break
                     if "ten cong viec" in joined and ("ngay bat dau" in joined or "ngay thuc hien" in joined):
                         hdr_idx = idx
@@ -817,22 +825,58 @@ def parse_ke_hoach_tuan_workbook(
                 if hdr_idx < 0:
                     continue
 
-                # Chuẩn hóa tên tab nhân sự (bỏ dấu chấm / dấu cách thừa ở cuối)
+                # Chuẩn hóa tên tab nhân sự: nếu tên sheet chung chung (Sheet1, Trang tính1...) -> lấy từ tên file sau dấu '_' hoặc Người lập / Người thực hiện
                 tab_nhan_su = s_clean.rstrip(".").strip()
-                tab_hr = hr_by_name.get(strip_accents(tab_nhan_su), {})
+                is_generic_sheet = bool(
+                    re.fullmatch(r"(?:sheet\s*\d+|trang\s*tinh\s*\d+|ke\s*hoach.*|bao\s*cao.*)", s_norm)
+                )
+                if is_generic_sheet:
+                    fname_clean = _nfc(fp.stem).strip()
+                    cand_name = ""
+                    if "_" in fname_clean:
+                        cand_name = fname_clean.split("_")[-1].strip()
+                    if not cand_name and nguoi_lap_meta:
+                        cand_name = nguoi_lap_meta
+                    if not cand_name and is_legacy_kpi:
+                        for rr in all_rows[hdr_idx + 1 : hdr_idx + 6]:
+                            if len(rr) > 4 and rr[4] and str(rr[4]).strip():
+                                cand_name = str(rr[4]).strip()
+                                break
+                    if cand_name:
+                        tab_nhan_su = cand_name.rstrip(".").strip()
+
+                tab_norm = strip_accents(tab_nhan_su).strip()
+                tab_hr = hr_by_name.get(tab_norm, {})
+                if not tab_hr and tab_norm:
+                    # Fallback khớp theo tên đầy đủ chứa tab_norm (VD: 'Cẩm Ly' -> 'NGUYỄN THỊ CẨM LY')
+                    for k_name, v_hr in hr_by_name.items():
+                        if k_name.endswith(tab_norm) or tab_norm in k_name:
+                            tab_hr = v_hr
+                            break
+
+                # Nhận diện vị trí cột phiếu nhập / phiếu xuất trên dòng header (nếu có)
+                hdr_cells = [strip_accents(str(c or "")).strip().lower() for c in all_rows[hdr_idx]]
+                idx_phieu_nhap = next((ci for ci, cv in enumerate(hdr_cells) if "phieu nhap" in cv), -1)
+                idx_phieu_xuat = next((ci for ci, cv in enumerate(hdr_cells) if "phieu xuat" in cv), -1)
+                cur_tuan_col = ""
 
                 for r in all_rows[hdr_idx + 1 :]:
-                    if not any(c is not None and str(c).strip() != "" for c in r[:10]):
+                    if not any(c is not None and str(c).strip() != "" for c in r[:12]):
                         continue
                     if is_legacy_kpi:
-                        c_stt = str(r[1] or "").strip() if len(r) > 1 else ""
-                        if "tong cong" in strip_accents(c_stt) or "danh gia chung" in strip_accents(c_stt):
+                        row_prefix_norm = " ".join(strip_accents(str(c or "")) for c in r[:4])
+                        if "tong cong" in row_prefix_norm or "danh gia chung" in row_prefix_norm:
                             continue
+                        raw_tuan_cell = str(r[0] or "").strip() if len(r) > 0 else ""
+                        if raw_tuan_cell:
+                            cur_tuan_col = raw_tuan_cell
                         du_an = str(r[2] or "").strip() if len(r) > 2 else ""
                         ten_cv = str(r[3] or "").strip() if len(r) > 3 else ""
                         if not ten_cv:
                             continue
-                        nguoi_pt = str(r[4] or "").strip() if len(r) > 4 else tab_nhan_su
+                        nguoi_pt = str(r[4] or "").strip() if len(r) > 4 else ""
+                        if not nguoi_pt:
+                            nguoi_pt = tab_nhan_su
                         nguoi_ht = str(r[5] or "").strip() if len(r) > 5 else ""
                         ngay_bd = _parse_single_date_iso(r[6] if len(r) > 6 else None, prefer_dmy=True)
                         ngay_kt = ngay_bd
@@ -842,14 +886,29 @@ def parse_ke_hoach_tuan_workbook(
                             pct = round(float(raw_pct) * (100 if float(raw_pct) <= 1.0 else 1), 1) if raw_pct is not None and str(raw_pct).strip() != "" else None
                         except Exception:
                             pct = None
-                        ghi_chu = str(r[9] or "").strip() if len(r) > 9 else ""
+                        ghi_chu_parts: list[str] = []
+                        base_gc = str(r[9] or "").strip() if len(r) > 9 else ""
+                        if base_gc:
+                            ghi_chu_parts.append(base_gc)
+                        if idx_phieu_nhap >= 0 and len(r) > idx_phieu_nhap:
+                            pn_val = str(r[idx_phieu_nhap] if r[idx_phieu_nhap] is not None else "").strip()
+                            if pn_val:
+                                ghi_chu_parts.append(f"Phiếu nhập: {re.sub(r'\\.0$', '', pn_val)}")
+                        if idx_phieu_xuat >= 0 and len(r) > idx_phieu_xuat:
+                            px_val = str(r[idx_phieu_xuat] if r[idx_phieu_xuat] is not None else "").strip()
+                            if px_val:
+                                ghi_chu_parts.append(f"Phiếu xuất: {re.sub(r'\\.0$', '', px_val)}")
+                        ghi_chu = " | ".join(ghi_chu_parts)
+                        row_tuan = tuan_bao_cao or cur_tuan_col
+                        if cur_tuan_col and tuan_bao_cao and strip_accents(cur_tuan_col) not in strip_accents(tuan_bao_cao):
+                            row_tuan = f"{cur_tuan_col} — {tuan_bao_cao}"
                         task_rows.append(
                             {
                                 "tab_nhan_su": tab_nhan_su,
                                 "ma_nv": tab_hr.get("ma_nv", ""),
                                 "vi_tri": tab_hr.get("vi_tri", ""),
                                 "trang_thai_cv": tab_hr.get("trang_thai_cv", ""),
-                                "tuan_bao_cao": tuan_bao_cao,
+                                "tuan_bao_cao": row_tuan,
                                 "ten_cong_viec": ten_cv,
                                 "nguoi_phu_trach": nguoi_pt,
                                 "nguoi_ho_tro": nguoi_ht,
@@ -994,7 +1053,7 @@ def sync_hr_v2_suite(data_engine: Any, download_tang_ca: bool = True) -> dict[st
     quy_dinh_rows: list[dict[str, Any]] = []
     task_rows: list[dict[str, Any]] = []
     qlns_file: Path | None = None
-    kht_file: Path | None = None
+    kht_by_key: dict[str, Path] = {}
 
     if hr_root:
         for fp in sorted(hr_root.iterdir(), key=lambda p: p.name.lower()):
@@ -1003,10 +1062,12 @@ def sync_hr_v2_suite(data_engine: Any, download_tang_ca: bool = True) -> dict[st
             name_nfc_norm = strip_accents(_nfc(fp.name)).strip()
             if "quan ly nhan su" in name_nfc_norm:
                 qlns_file = fp
-            elif name_nfc_norm.startswith("bao cao ke hoach tuan"):
-                # Ưu tiên bản mới nhất nếu có cả bản chính thức và AutoRecovered
-                if kht_file is None or fp.stat().st_mtime > kht_file.stat().st_mtime:
-                    kht_file = fp
+            elif "bao cao ke hoach tuan" in name_nfc_norm:
+                # Gom theo tên file gốc (loại hậu tố AutoRecovered) để nạp TẤT CẢ file tổng + file cá nhân (_Đỗ Anh Kiệt...)
+                base_key = re.sub(r"\s*\(autorecovered[^)]*\)", "", strip_accents(_nfc(fp.stem)).strip(), flags=re.IGNORECASE).strip()
+                prev = kht_by_key.get(base_key)
+                if prev is None or fp.stat().st_mtime > prev.stat().st_mtime:
+                    kht_by_key[base_key] = fp
 
         if qlns_file:
             staff_rows = parse_qlns_workbook(qlns_file)
@@ -1017,8 +1078,24 @@ def sync_hr_v2_suite(data_engine: Any, download_tang_ca: bool = True) -> dict[st
         if bc_dir.exists() and hr_map:
             cham_cong_rows = parse_bang_cong_van_tay_dir(bc_dir, hr_map, dk_by_key)
 
-        if kht_file:
-            du_an_rows, quy_dinh_rows, task_rows = parse_ke_hoach_tuan_workbook(kht_file, hr_map)
+        kht_files = sorted(kht_by_key.values(), key=lambda p: p.name.lower())
+        seen_da_keys: set[str] = set()
+        seen_qd_keys: set[tuple[str, str]] = set()
+        for kf in kht_files:
+            da_part, qd_part, t_part = parse_ke_hoach_tuan_workbook(kf, hr_map)
+            for d_r in da_part:
+                dk = str(d_r.get("ma_da") or "")
+                if dk and dk not in seen_da_keys:
+                    seen_da_keys.add(dk)
+                    du_an_rows.append(d_r)
+            for q_r in qd_part:
+                qk = (str(q_r.get("loai") or ""), str(q_r.get("muc") or ""))
+                if qk not in seen_qd_keys:
+                    seen_qd_keys.add(qk)
+                    quy_dinh_rows.append(q_r)
+            task_rows.extend(t_part)
+    else:
+        kht_files = []
 
     if not staff_rows and not tang_ca_rows and not task_rows:
         return {"ok": False, "skipped": True, "reason": "no_hr_v2_sources"}
@@ -1148,12 +1225,15 @@ def sync_hr_v2_suite(data_engine: Any, download_tang_ca: bool = True) -> dict[st
                     now_iso,
                 )
 
+            kht_source_label = (
+                f"LAN: {', '.join(f.name for f in kht_files)}" if kht_files else "Báo cáo Kế hoạch Tuần"
+            )
             if du_an_rows:
                 counts["kh_du_an"] = _write_table_from_dicts(
                     cur,
                     "kh_du_an",
                     "Danh mục Dự án Kho vận",
-                    f"LAN: {kht_file.name}" if kht_file else "Báo cáo Kế hoạch Tuần",
+                    kht_source_label,
                     [("ma_da", "TEXT"), ("ten_du_an", "TEXT"), ("pham_vi", "TEXT")],
                     du_an_rows,
                     now_iso,
@@ -1164,7 +1244,7 @@ def sync_hr_v2_suite(data_engine: Any, download_tang_ca: bool = True) -> dict[st
                     cur,
                     "kh_quy_dinh_tuan",
                     "Quy định & Hướng dẫn Báo cáo Tuần",
-                    f"LAN: {kht_file.name}" if kht_file else "Báo cáo Kế hoạch Tuần",
+                    kht_source_label,
                     [("loai", "TEXT"), ("muc", "TEXT"), ("noi_dung", "TEXT")],
                     quy_dinh_rows,
                     now_iso,
@@ -1195,7 +1275,7 @@ def sync_hr_v2_suite(data_engine: Any, download_tang_ca: bool = True) -> dict[st
                     cur,
                     "kh_ke_hoach_tuan",
                     "Kế hoạch Công việc Tuần Bộ phận Kho vận",
-                    f"LAN: {kht_file.name}" if kht_file else "Báo cáo Kế hoạch Tuần",
+                    kht_source_label,
                     kh_cols,
                     task_rows,
                     now_iso,
