@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.1.1",
+  "version": "3.1.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.1.1 — Hỗ trợ nạp đồng thời file Báo cáo Kế hoạch Tuần tổng và mọi file kế hoạch tuần cá nhân (_Đỗ Anh Kiệt...), tự gắn mã NV & tuần báo cáo, kết hợp thông minh trạng thái đi làm và kế hoạch công việc trong ngày."
+  "notes": "KhoAI v3.1.2 — Sửa triệt để lỗi cắt cụt danh sách khi hỏi kế hoạch tuần toàn phòng (\"kế hoạch tuần này\"), luôn hiển thị đủ 10/10 nhân sự kèm tổng hợp tiến độ và danh sách công việc cân bằng theo từng người."
 }

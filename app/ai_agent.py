@@ -2460,32 +2460,102 @@ Mốc thời gian chính xác: {date_ctx}
             if matched_pk_staff:
                 safe_st = matched_pk_staff.replace("'", "''")
                 w_kh.append(f"vn_norm(tab_nhan_su) LIKE '%{safe_st}%'")
+            kh_limit = 40 if matched_pk_staff else 300
             kh_sql = (
                 "SELECT tab_nhan_su, ma_nv, vi_tri, trang_thai_cv, tuan_bao_cao, ten_cong_viec, nguoi_phu_trach, "
                 "nguoi_ho_tro, du_an, ngay_bat_dau, ngay_ket_thuc, so_ngay, trang_thai, tien_do_pct, trang_thai_ban_giao, con_lai_ngay, ghi_chu "
-                f"FROM v_ke_hoach_tuan WHERE {' AND '.join(w_kh)} ORDER BY tab_nhan_su, ngay_bat_dau LIMIT 40"
+                f"FROM v_ke_hoach_tuan WHERE {' AND '.join(w_kh)} ORDER BY tab_nhan_su, ngay_bat_dau LIMIT {kh_limit}"
             )
             try:
                 kh_res = self.data_engine.execute_readonly_sql(kh_sql)
                 rows_kh = kh_res.get("rows", [])
-                traces.append({
-                    "tool": "execute_readonly_sql",
-                    "label": "📅 Tra cứu Kế hoạch Tuần (v_ke_hoach_tuan)",
-                    "arguments": {"view": "v_ke_hoach_tuan", "tab_nhan_su": matched_pk_staff},
-                    "summary": f"⚡ Kế hoạch tuần ({matched_pk_staff or 'toàn phòng'}): {len(rows_kh)} đầu việc",
-                })
-                if rows_kh:
+                if matched_pk_staff:
+                    traces.append({
+                        "tool": "execute_readonly_sql",
+                        "label": "📅 Tra cứu Kế hoạch Tuần (v_ke_hoach_tuan)",
+                        "arguments": {"view": "v_ke_hoach_tuan", "tab_nhan_su": matched_pk_staff},
+                        "summary": f"⚡ Kế hoạch tuần ({matched_pk_staff}): {len(rows_kh)} đầu việc",
+                    })
+                    if rows_kh:
+                        blocks.append(
+                            "[Dữ liệu Kế hoạch Công việc Tuần (`v_ke_hoach_tuan`, đã lọc chính xác theo `tab_nhan_su`)]:\n"
+                            f"{self._dump_compact(rows_kh, max_list=40)}"
+                        )
+                    else:
+                        tabs_res = self.data_engine.execute_readonly_sql(
+                            "SELECT tab_nhan_su, COUNT(*) AS so_viec FROM v_ke_hoach_tuan GROUP BY tab_nhan_su ORDER BY so_viec DESC"
+                        )
+                        blocks.append(
+                            f"[Kết quả lọc `v_ke_hoach_tuan` theo `tab_nhan_su` = '{matched_pk_staff}']: **0 đầu việc** (tab kế hoạch tuần của nhân sự này hiện đang trống, chưa nhập dữ liệu — tuyệt đối KHÔNG lấy việc từ tab của người khác). "
+                            f"Các tab hiện đang có dữ liệu: {self._dump_compact(tabs_res.get('rows', []), max_list=15)}"
+                        )
+                elif rows_kh:
+                    # Toàn phòng: tổng hợp ĐỦ 100% TẤT CẢ nhân sự (KHÔNG cắt cụt theo chữ cái!) + chọn cân bằng tối đa 3-4 việc/người
+                    vn_today_kh = dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).date()
+                    wk_start_s = (vn_today_kh - dt.timedelta(days=vn_today_kh.weekday())).isoformat()
+                    wk_end_s = (vn_today_kh - dt.timedelta(days=vn_today_kh.weekday()) + dt.timedelta(days=6)).isoformat()
+                    by_staff: dict[str, list[dict[str, Any]]] = {}
+                    for rk in rows_kh:
+                        st_k = str(rk.get("tab_nhan_su") or "Khác").strip()
+                        by_staff.setdefault(st_k, []).append(rk)
+
+                    summary_by_staff: list[dict[str, Any]] = []
+                    balanced_details: list[dict[str, Any]] = []
+                    per_staff_cap = 3 if len(by_staff) >= 9 else 4
+
+                    for st_name, st_rows in by_staff.items():
+                        first_r = st_rows[0]
+                        n_done = sum(1 for r in st_rows if "hoan thanh" in strip_accents(str(r.get("trang_thai") or "")))
+                        n_doing = sum(1 for r in st_rows if "dang thuc hien" in strip_accents(str(r.get("trang_thai") or "")))
+                        n_todo = sum(1 for r in st_rows if "chua bat dau" in strip_accents(str(r.get("trang_thai") or "")))
+                        pcts = [float(r.get("tien_do_pct")) for r in st_rows if r.get("tien_do_pct") is not None]
+                        avg_pct = round(sum(pcts) / len(pcts), 1) if pcts else 0.0
+                        summary_by_staff.append({
+                            "nhan_su": st_name,
+                            "ma_nv": first_r.get("ma_nv"),
+                            "vi_tri": first_r.get("vi_tri"),
+                            "tuan_bao_cao": first_r.get("tuan_bao_cao"),
+                            "tong_so_viec": len(st_rows),
+                            "dang_thuc_hien": n_doing,
+                            "hoan_thanh": n_done,
+                            "chua_bat_dau": n_todo,
+                            "tien_do_tb_pct": avg_pct,
+                        })
+
+                        def _task_rank(r: dict[str, Any]) -> tuple[int, str]:
+                            nb = str(r.get("ngay_bat_dau") or "")[:10]
+                            nk = str(r.get("ngay_ket_thuc") or nb)[:10]
+                            in_this_week = 0 if (nb and ((wk_start_s <= nb <= wk_end_s) or (nk and nb <= wk_end_s and nk >= wk_start_s))) else 1
+                            return (in_this_week, nb or "9999-99-99")
+
+                        picked = sorted(st_rows, key=_task_rank)[:per_staff_cap]
+                        for pr in picked:
+                            balanced_details.append({
+                                "nhan_su": st_name,
+                                "ma_nv": pr.get("ma_nv"),
+                                "ngay_bat_dau": pr.get("ngay_bat_dau"),
+                                "ngay_ket_thuc": pr.get("ngay_ket_thuc"),
+                                "du_an": pr.get("du_an"),
+                                "ten_cong_viec": str(pr.get("ten_cong_viec") or "")[:180],
+                                "trang_thai": pr.get("trang_thai"),
+                                "tien_do_pct": pr.get("tien_do_pct"),
+                            })
+
+                    dept_kh_payload = {
+                        "tong_nhan_su_co_ke_hoach": len(summary_by_staff),
+                        "tong_so_dau_viec_toan_phong": len(rows_kh),
+                        "tong_hop_theo_nhan_su": summary_by_staff,
+                        "chi_tiet_theo_nhan_su": balanced_details,
+                    }
+                    traces.append({
+                        "tool": "execute_readonly_sql",
+                        "label": "📅 Tra cứu Kế hoạch Tuần toàn phòng (v_ke_hoach_tuan)",
+                        "arguments": {"view": "v_ke_hoach_tuan", "tab_nhan_su": ""},
+                        "summary": f"⚡ Kế hoạch tuần toàn phòng: {len(summary_by_staff)} nhân sự / {len(rows_kh)} đầu việc",
+                    })
                     blocks.append(
-                        "[Dữ liệu Kế hoạch Công việc Tuần (`v_ke_hoach_tuan`, đã lọc chính xác theo `tab_nhan_su`)]:\n"
-                        f"{self._dump_compact(rows_kh, max_list=40)}"
-                    )
-                elif matched_pk_staff:
-                    tabs_res = self.data_engine.execute_readonly_sql(
-                        "SELECT tab_nhan_su, COUNT(*) AS so_viec FROM v_ke_hoach_tuan GROUP BY tab_nhan_su ORDER BY so_viec DESC"
-                    )
-                    blocks.append(
-                        f"[Kết quả lọc `v_ke_hoach_tuan` theo `tab_nhan_su` = '{matched_pk_staff}']: **0 đầu việc** (tab kế hoạch tuần của nhân sự này hiện đang trống, chưa nhập dữ liệu — tuyệt đối KHÔNG lấy việc từ tab của người khác). "
-                        f"Các tab hiện đang có dữ liệu: {self._dump_compact(tabs_res.get('rows', []), max_list=15)}"
+                        f"[Dữ liệu Kế hoạch Công việc Tuần TOÀN PHÒNG (`v_ke_hoach_tuan` — {len(summary_by_staff)} nhân sự, {len(rows_kh)} đầu việc) — BẮT BUỘC liệt kê ĐẦY ĐỦ 100% TẤT CẢ {len(summary_by_staff)} nhân sự có trong `tong_hop_theo_nhan_su` (KHÔNG bỏ sót bất kỳ nhân sự nào!), kèm các đầu việc chính tiêu biểu của TỪNG người từ `chi_tiet_theo_nhan_su`]:\n"
+                        f"{self._dump_compact(dept_kh_payload, max_list=60)}"
                     )
             except Exception:
                 pass
