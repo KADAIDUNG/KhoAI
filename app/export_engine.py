@@ -34,14 +34,18 @@ RE_MD_CODE = re.compile(r"`([^`]+)`")
 RE_FORBIDDEN_SHEET = re.compile(r"[\[\]:*?/\\]")
 RE_ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
-# Column name hints that should stay as TEXT (IDs, material codes, batches, WBS/PO, dates, phone numbers, clock timestamps)
+# Column name hints that should stay as TEXT (IDs, material codes, batches, PR/PO/WBS, dates, phone numbers, clock timestamps)
 RE_TEXT_COL_HINT = re.compile(
     r"(?:^|[\s_/(-])("
-    r"ma|ma vt|ma vat tu|ma hang|ma lo|material|sku|code|msnv|"
+    r"ma|ma vt|ma vat tu|ma hang|ma lo|ma pr|material|sku|code|msnv|"
     r"lo|so lo|lo hang|batch|"
-    r"wbs|po|so po|so phieu|so ib|chung tu|mvt|"
+    r"wbs|po|so po|pr|so pr|so phieu|so ib|chung tu|mvt|"
     r"ngay|date|sdt|dien thoai|phone|gio vao|gio ra|gio quet|thoi gian"
     r")(?:$|[\s_/):-])",
+    re.IGNORECASE,
+)
+RE_QTY_COL_OVERRIDE = re.compile(
+    r"(?:^|[\s_/(-])(sl|so luong|tong|ton|blocked|kha dung|chenh lech|gia|thanh tien)(?:$|[\s_/):-])",
     re.IGNORECASE,
 )
 
@@ -92,6 +96,8 @@ def _sanitize_sheet_name(raw_name: str, used: set[str], fallback: str) -> str:
 
 def _is_text_column(header: str) -> bool:
     h_norm = strip_accents(header).strip()
+    if RE_QTY_COL_OVERRIDE.search(h_norm):
+        return False
     return bool(RE_TEXT_COL_HINT.search(h_norm))
 
 

@@ -16,7 +16,7 @@
       "TienDoNhap_DB"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 17:32:06",
+    "last_synced_at": "2026-12-28 15:26:13",
     "last_error": ""
   },
   {
@@ -39,7 +39,7 @@
       "TienDoNhap_DB"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 17:32:06",
+    "last_synced_at": "2026-12-28 15:26:13",
     "last_error": ""
   },
   {
@@ -51,10 +51,11 @@
     "allowed_tabs": [
       "MB51",
       "ZMM07",
-      "Sheet5"
+      "Sheet5",
+      "theo dõi PR"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 17:32:06",
+    "last_synced_at": "2026-12-28 15:26:13",
     "last_error": ""
   },
   {
@@ -70,7 +71,7 @@
       }
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 17:32:06",
+    "last_synced_at": "2026-12-28 15:26:13",
     "last_error": ""
   },
   {
@@ -84,7 +85,7 @@
       "LICH_SU_THEP"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 17:32:06",
+    "last_synced_at": "2026-12-28 15:26:13",
     "last_error": ""
   },
   {
@@ -98,7 +99,7 @@
       "PDF"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-17 17:32:06",
+    "last_synced_at": "2026-12-28 15:26:13",
     "last_error": ""
   },
   {
@@ -108,7 +109,7 @@
     "url": "https://docs.google.com/spreadsheets/d/1QwyxoGHvyrd0EIIrzGjVYsXRQUdQ2SqqvBvCA1xGuHU/edit",
     "filename": "gs_theo_doi_grating_1Qwyxo.xlsx",
     "enabled": true,
-    "last_synced_at": "2026-12-17 17:32:06",
+    "last_synced_at": "2026-12-28 15:26:13",
     "last_error": ""
   },
   {
@@ -124,7 +125,7 @@
       }
     ],
     "enabled": true,
-    "last_synced_at": "",
+    "last_synced_at": "2026-12-28 15:26:13",
     "last_error": ""
   }
 ]

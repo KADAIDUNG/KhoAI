@@ -26,6 +26,8 @@ logger = logging.getLogger(__name__)
 
 DIEM_DANH_SHEET_ID = "1LI2jJZ1DpeTGZWDEbCIH5UJsvzqszllbWurS3cBDe-8"
 DIEM_DANH_CHAMCONG_GID = "1084457137"
+VTP_SHEET_ID = "1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw"
+VTP_PR_GID = "383428969"
 
 LAN_FOLDERS_CONFIG_PATH = DATA_DIR / "lan_folders.json"
 DEFAULT_LAN_HR_FOLDER = r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO"
@@ -100,7 +102,7 @@ DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
         "label": "KHO VTP LƯƠNG (Kho VTP)",
         "url": "https://docs.google.com/spreadsheets/d/1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw/edit?gid=0#gid=0",
         "filename": "gs_vtpluong.xlsx",
-        "allowed_tabs": ["MB51", "ZMM07", "Sheet5"],
+        "allowed_tabs": ["MB51", "ZMM07", "Sheet5", "theo dõi PR"],
         "enabled": True,
     },
     {
@@ -1197,17 +1199,26 @@ class WarehouseDataEngine:
             if not isinstance(items, list):
                 return [dict(x) for x in DEFAULT_GOOGLE_SHEETS]
             existing_ids = {str(it.get("sheet_id") or "") for it in items if isinstance(it, dict)}
+            cfg_changed = False
             if DIEM_DANH_SHEET_ID not in existing_ids:
                 default_dd = next((dict(x) for x in DEFAULT_GOOGLE_SHEETS if x["sheet_id"] == DIEM_DANH_SHEET_ID), None)
                 if default_dd:
                     items.append(default_dd)
-                    try:
-                        GOOGLE_SHEETS_CONFIG_PATH.write_text(
-                            json.dumps(items, ensure_ascii=False, indent=2),
-                            encoding="utf-8",
-                        )
-                    except Exception:
-                        pass
+                    cfg_changed = True
+            for it in items:
+                if isinstance(it, dict) and str(it.get("sheet_id") or "") == VTP_SHEET_ID:
+                    tabs = it.get("allowed_tabs")
+                    if isinstance(tabs, list) and not any(strip_accents(str(t)).strip().lower() == "theo doi pr" for t in tabs):
+                        tabs.append("theo dõi PR")
+                        cfg_changed = True
+            if cfg_changed:
+                try:
+                    GOOGLE_SHEETS_CONFIG_PATH.write_text(
+                        json.dumps(items, ensure_ascii=False, indent=2),
+                        encoding="utf-8",
+                    )
+                except Exception:
+                    pass
             return items
         except Exception:
             return [dict(item) for item in DEFAULT_GOOGLE_SHEETS]
@@ -1312,6 +1323,13 @@ class WarehouseDataEngine:
                             dd_meta = self._ingest_hr_diem_danh(cur=cur, rows=rows, now_iso=now_iso)
                             if dd_meta:
                                 loaded_tables.append(dd_meta)
+                            continue
+                        if (
+                            slug == "vtpluong" or item.get("sheet_id") == VTP_SHEET_ID
+                        ) and sname_norm.replace(" ", "").lower() == "theodoipr":
+                            pr_meta = self._ingest_pr_theo_doi(cur=cur, rows=rows, now_iso=now_iso)
+                            if pr_meta:
+                                loaded_tables.append(pr_meta)
                             continue
                         if allowed_norm and sname_norm not in allowed_norm:
                             continue
@@ -1677,6 +1695,7 @@ class WarehouseDataEngine:
             cn_tbl = next((t for t in tables if "baocaocongno" in t), "")
             if cn_tbl:
                 cset = _cols(cn_tbl)
+                month_col = "thang" if "thang" in cset else ("cot_1" if "cot_1" in cset else "")
                 gas_groups = [
                     ("CO2", "c02_nhap", "c02_xuat", "c02_cong_no"),
                     ("GAS LỚN", "gas_lon_nhap", "gas_lon_xuat", "gas_lon_cong_no"),
@@ -1691,16 +1710,27 @@ class WarehouseDataEngine:
                     ("CO2 PN", "c02_pn_nhap", "c02_pn_xuat", "c02_pn_cong_no"),
                 ]
                 cn_parts = []
-                for g_label, c_n, c_x, c_cn in gas_groups:
-                    if c_n in cset and c_x in cset and c_cn in cset:
+                if month_col:
+                    for idx_g, (g_label, c_n, c_x, c_cn) in enumerate(gas_groups):
+                        if c_n in cset and c_x in cset and c_cn in cset:
+                            use_n, use_x, use_cn = c_n, c_x, c_cn
+                        elif month_col == "cot_1":
+                            p_n, p_x, p_cn = f"cot_{2 + idx_g * 3}", f"cot_{3 + idx_g * 3}", f"cot_{4 + idx_g * 3}"
+                            if p_n in cset and p_x in cset and p_cn in cset:
+                                use_n, use_x, use_cn = p_n, p_x, p_cn
+                            else:
+                                continue
+                        else:
+                            continue
                         cn_parts.append(
                             f"""
-                            SELECT thang AS thang_nam, '{g_label}' AS loai_khi,
-                                COALESCE(CAST("{c_n}" AS REAL), 0) AS nhap,
-                                COALESCE(CAST("{c_x}" AS REAL), 0) AS xuat,
-                                COALESCE(CAST("{c_cn}" AS REAL), 0) AS cong_no
+                            SELECT "{month_col}" AS thang_nam, '{g_label}' AS loai_khi,
+                                COALESCE(CAST("{use_n}" AS REAL), 0) AS nhap,
+                                COALESCE(CAST("{use_x}" AS REAL), 0) AS xuat,
+                                COALESCE(CAST("{use_cn}" AS REAL), 0) AS cong_no
                             FROM "{cn_tbl}"
-                            WHERE thang IS NOT NULL AND TRIM(thang) != ''
+                            WHERE "{month_col}" IS NOT NULL AND TRIM("{month_col}") != ''
+                              AND (LOWER(TRIM("{month_col}")) LIKE 'tháng%' OR LOWER(TRIM("{month_col}")) LIKE 'thang%' OR LOWER(TRIM("{month_col}")) LIKE 'tổng%' OR LOWER(TRIM("{month_col}")) LIKE 'tong%')
                             """
                         )
                 if cn_parts:
@@ -1841,6 +1871,21 @@ class WarehouseDataEngine:
                         """
                     )
                 created.append("v_diem_danh")
+
+            # 9. VIEW v_theo_doi_pr (Theo dõi PR Kho VTP từ pr_theo_doi)
+            conn.execute("DROP VIEW IF EXISTS v_theo_doi_pr")
+            if "pr_theo_doi" in tables:
+                conn.execute(
+                    """
+                    CREATE VIEW v_theo_doi_pr AS
+                    SELECT stt, ngay_pr, so_pr, du_an, ma_vt, ten_vt, dvt, batch,
+                        so_luong_pr, noi_giao_hang, nguoi_de_nghi, nguoi_mua_hang, ghi_chu,
+                        sl_ve_chua_po, sl_da_nhap_kho, sl_chua_ve, ngay_kiem_tra,
+                        trang_thai, chi_tiet_trang_thai, _search_norm
+                    FROM "pr_theo_doi"
+                    """
+                )
+                created.append("v_theo_doi_pr")
 
             if own_conn:
                 conn.commit()
@@ -2284,6 +2329,302 @@ class WarehouseDataEngine:
             "row_count": len(records),
         }
 
+    @staticmethod
+    def _normalize_pr_status(raw: Any) -> str:
+        txt = re.sub(r"\s+", " ", str(raw or "")).strip()
+        if not txt:
+            return ""
+        norm = strip_accents(txt).strip().lower()
+        if norm in {"hoan thanh", "done", "ok", "da xong", "xong"} or "hoan thanh" in norm:
+            return "Hoàn thành"
+        if norm in {"tre", "qua han", "cham", "late", "overdue"} or norm.startswith("tre"):
+            return "Trễ"
+        if "dang ve" in norm or "dang giao" in norm:
+            return "Đang về"
+        if "chua ve" in norm or "chua giao" in norm:
+            return "Chưa về"
+        return txt[:1].upper() + txt[1:]
+
+    @classmethod
+    def _parse_theo_doi_pr_rows(cls, rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+        """Parse tab `theo dõi PR` (Kho VTP, 19 cột) xử lý ngày hỗn hợp MM/DD & DD/MM, header Số PR bị gõ đè và cột 18 không tiêu đề."""
+        from app.hr_v2_engine import parse_mixed_date_column
+
+        if not rows:
+            return []
+        col_map: dict[str, int] = {
+            "stt": 0,
+            "ngay_pr": 1,
+            "so_pr": 2,
+            "du_an": 3,
+            "ma_vt": 4,
+            "ten_vt": 5,
+            "dvt": 6,
+            "batch": 7,
+            "so_luong_pr": 8,
+            "noi_giao_hang": 9,
+            "nguoi_de_nghi": 10,
+            "nguoi_mua_hang": 11,
+            "ghi_chu": 12,
+            "sl_ve_chua_po": 13,
+            "sl_da_nhap_kho": 14,
+            "sl_chua_ve": 15,
+            "ngay_kiem_tra": 16,
+            "trang_thai": 17,
+            "chi_tiet_trang_thai": 18,
+        }
+        start_idx = 0
+        for idx, r in enumerate(rows[:5]):
+            cells = [strip_accents(str(c or "")).strip().lower() for c in r]
+            if any(("cong trinh" in c or "du an" in c or "ten vat tu" in c or "ten hang" in c) for c in cells) and any(("trang thai" in c or "nguoi mua" in c or "so luong" in c) for c in cells):
+                start_idx = idx + 1
+                detected: dict[str, int] = {}
+                for c_idx, c_val in enumerate(cells):
+                    if c_val == "stt" and "stt" not in detected:
+                        detected["stt"] = c_idx
+                    elif "kiem tra" in c_val and "ngay_kiem_tra" not in detected:
+                        detected["ngay_kiem_tra"] = c_idx
+                    elif "ngay" in c_val and "ngay_pr" not in detected:
+                        detected["ngay_pr"] = c_idx
+                    elif (
+                        "so pr" in c_val
+                        or c_val == "pr"
+                        or bool(re.fullmatch(r"17\d{6,10}", c_val))
+                    ) and "so_pr" not in detected:
+                        detected["so_pr"] = c_idx
+                    elif ("cong trinh" in c_val or "du an" in c_val) and "du_an" not in detected:
+                        detected["du_an"] = c_idx
+                    elif (c_val == "ma" or "ma vt" in c_val or "ma vat tu" in c_val) and "ma_vt" not in detected:
+                        detected["ma_vt"] = c_idx
+                    elif ("ten vat tu" in c_val or "ten hang" in c_val) and "ten_vt" not in detected:
+                        detected["ten_vt"] = c_idx
+                    elif (c_val == "dvt" or "don vi" in c_val) and "dvt" not in detected:
+                        detected["dvt"] = c_idx
+                    elif ("batch" in c_val or "so lo" in c_val or c_val == "lo") and "batch" not in detected:
+                        detected["batch"] = c_idx
+                    elif (c_val == "so luong" or "sl pr" in c_val) and "so_luong_pr" not in detected:
+                        detected["so_luong_pr"] = c_idx
+                    elif "noi giao" in c_val and "noi_giao_hang" not in detected:
+                        detected["noi_giao_hang"] = c_idx
+                    elif ("nguoi dn" in c_val or "nguoi de nghi" in c_val) and "nguoi_de_nghi" not in detected:
+                        detected["nguoi_de_nghi"] = c_idx
+                    elif "nguoi mua" in c_val and "nguoi_mua_hang" not in detected:
+                        detected["nguoi_mua_hang"] = c_idx
+                    elif ("note" in c_val or "ghi chu" in c_val) and "ghi_chu" not in detected:
+                        detected["ghi_chu"] = c_idx
+                    elif "chua po" in c_val and "sl_ve_chua_po" not in detected:
+                        detected["sl_ve_chua_po"] = c_idx
+                    elif ("da nhap kho" in c_val or "nhap kho" in c_val) and "sl_da_nhap_kho" not in detected:
+                        detected["sl_da_nhap_kho"] = c_idx
+                    elif "chua ve" in c_val and "sl_chua_ve" not in detected:
+                        detected["sl_chua_ve"] = c_idx
+                    elif "trang thai" in c_val and "trang_thai" not in detected:
+                        detected["trang_thai"] = c_idx
+                    elif "chi tiet" in c_val and "chi_tiet_trang_thai" not in detected:
+                        detected["chi_tiet_trang_thai"] = c_idx
+                # Fallback vị trí cột Số PR (giữa NGÀY và CÔNG TRÌNH) nếu header bị sửa bất ngờ
+                if "so_pr" not in detected and "ngay_pr" in detected and "du_an" in detected:
+                    if detected["du_an"] == detected["ngay_pr"] + 2:
+                        detected["so_pr"] = detected["ngay_pr"] + 1
+                # Fallback cột 18 không tiêu đề ngay sau TRẠNG THÁI
+                if "chi_tiet_trang_thai" not in detected and "trang_thai" in detected:
+                    detected["chi_tiet_trang_thai"] = detected["trang_thai"] + 1
+                col_map.update(detected)
+                break
+
+        def _get(row: tuple[Any, ...], key: str) -> Any:
+            i = col_map.get(key, -1)
+            return row[i] if 0 <= i < len(row) else ""
+
+        def _fmt_raw_date(val: Any) -> str:
+            if val is None:
+                return ""
+            if isinstance(val, dt.datetime):
+                return val.strftime("%Y-%m-%d")
+            if isinstance(val, dt.date):
+                return val.strftime("%Y-%m-%d")
+            if isinstance(val, (int, float)) and math.isfinite(val) and 30000 <= val <= 70000:
+                return (dt.date(1899, 12, 30) + dt.timedelta(days=int(val))).strftime("%Y-%m-%d")
+            return str(val).strip()
+
+        def _clean_code(val: Any) -> str:
+            if val is None:
+                return ""
+            s = str(val).strip()
+            return re.sub(r"\.0$", "", s)
+
+        def _clean_num(val: Any) -> float:
+            n = _parse_numeric_value(val)
+            return round(float(n), 3) if n is not None else 0.0
+
+        valid_raw_rows: list[tuple[Any, ...]] = []
+        raw_ngay_pr: list[str] = []
+        raw_ngay_kt: list[str] = []
+
+        for r in rows[start_idx:]:
+            if not any(v not in (None, "") and str(v).strip() != "" for v in r):
+                continue
+            so_pr = _clean_code(_get(r, "so_pr"))
+            ma_vt = _clean_code(_get(r, "ma_vt"))
+            ten_vt = re.sub(r"\s+", " ", str(_get(r, "ten_vt") or "")).strip()
+            if not so_pr and not ten_vt and not ma_vt:
+                continue
+            valid_raw_rows.append(r)
+            raw_ngay_pr.append(_fmt_raw_date(_get(r, "ngay_pr")))
+            raw_ngay_kt.append(_fmt_raw_date(_get(r, "ngay_kiem_tra")))
+
+        parsed_ngay_pr = parse_mixed_date_column(raw_ngay_pr) if raw_ngay_pr else []
+        parsed_ngay_kt = parse_mixed_date_column(raw_ngay_kt) if raw_ngay_kt else []
+
+        records: list[dict[str, Any]] = []
+        for idx_r, r in enumerate(valid_raw_rows):
+            stt = _clean_code(_get(r, "stt"))
+            ngay_pr = parsed_ngay_pr[idx_r] if idx_r < len(parsed_ngay_pr) else ""
+            so_pr = _clean_code(_get(r, "so_pr"))
+            du_an = re.sub(r"\s+", " ", str(_get(r, "du_an") or "")).strip()
+            ma_vt = _clean_code(_get(r, "ma_vt"))
+            ten_vt = re.sub(r"\s+", " ", str(_get(r, "ten_vt") or "")).strip()
+            dvt = re.sub(r"\s+", " ", str(_get(r, "dvt") or "")).strip()
+            batch = _clean_code(_get(r, "batch"))
+            so_luong_pr = _clean_num(_get(r, "so_luong_pr"))
+            noi_giao_hang = re.sub(r"\s+", " ", str(_get(r, "noi_giao_hang") or "")).strip()
+            nguoi_de_nghi = re.sub(r"\s+", " ", str(_get(r, "nguoi_de_nghi") or "")).strip()
+            nguoi_mua_hang = re.sub(r"\s+", " ", str(_get(r, "nguoi_mua_hang") or "")).strip()
+            ghi_chu = re.sub(r"\s+", " ", str(_get(r, "ghi_chu") or "")).strip()
+            sl_ve_chua_po = _clean_num(_get(r, "sl_ve_chua_po"))
+            sl_da_nhap_kho = _clean_num(_get(r, "sl_da_nhap_kho"))
+            sl_chua_ve = _clean_num(_get(r, "sl_chua_ve"))
+            ngay_kiem_tra = parsed_ngay_kt[idx_r] if idx_r < len(parsed_ngay_kt) else ""
+            trang_thai = cls._normalize_pr_status(_get(r, "trang_thai"))
+            chi_tiet_trang_thai = re.sub(r"\s+", " ", str(_get(r, "chi_tiet_trang_thai") or "")).strip()
+            search_norm = strip_accents(
+                f"{ngay_pr} {so_pr} {du_an} {ma_vt} {ten_vt} {dvt} {batch} "
+                f"{noi_giao_hang} {nguoi_de_nghi} {nguoi_mua_hang} {ghi_chu} "
+                f"{ngay_kiem_tra} {trang_thai} {chi_tiet_trang_thai}"
+            )
+            records.append(
+                {
+                    "stt": stt,
+                    "ngay_pr": ngay_pr,
+                    "so_pr": so_pr,
+                    "du_an": du_an,
+                    "ma_vt": ma_vt,
+                    "ten_vt": ten_vt,
+                    "dvt": dvt,
+                    "batch": batch,
+                    "so_luong_pr": so_luong_pr,
+                    "noi_giao_hang": noi_giao_hang,
+                    "nguoi_de_nghi": nguoi_de_nghi,
+                    "nguoi_mua_hang": nguoi_mua_hang,
+                    "ghi_chu": ghi_chu,
+                    "sl_ve_chua_po": sl_ve_chua_po,
+                    "sl_da_nhap_kho": sl_da_nhap_kho,
+                    "sl_chua_ve": sl_chua_ve,
+                    "ngay_kiem_tra": ngay_kiem_tra,
+                    "trang_thai": trang_thai,
+                    "chi_tiet_trang_thai": chi_tiet_trang_thai,
+                    "_search_norm": search_norm,
+                }
+            )
+        return records
+
+    def _ingest_pr_theo_doi(
+        self,
+        cur: sqlite3.Cursor,
+        rows: list[tuple[Any, ...]],
+        now_iso: str,
+    ) -> dict[str, Any] | None:
+        """Nạp bảng chuẩn hóa pr_theo_doi từ tab `theo dõi PR` (Kho VTP) và đăng ký vào _catalog_tables (đồng bộ AI_CloudCache)."""
+        records = self._parse_theo_doi_pr_rows(rows)
+        cur.execute('DROP TABLE IF EXISTS "pr_theo_doi"')
+        cur.execute(
+            """
+            CREATE TABLE "pr_theo_doi" (
+                _row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stt TEXT NOT NULL,
+                ngay_pr TEXT NOT NULL,
+                so_pr TEXT NOT NULL,
+                du_an TEXT NOT NULL,
+                ma_vt TEXT NOT NULL,
+                ten_vt TEXT NOT NULL,
+                dvt TEXT NOT NULL,
+                batch TEXT NOT NULL,
+                so_luong_pr REAL NOT NULL,
+                noi_giao_hang TEXT NOT NULL,
+                nguoi_de_nghi TEXT NOT NULL,
+                nguoi_mua_hang TEXT NOT NULL,
+                ghi_chu TEXT NOT NULL,
+                sl_ve_chua_po REAL NOT NULL,
+                sl_da_nhap_kho REAL NOT NULL,
+                sl_chua_ve REAL NOT NULL,
+                ngay_kiem_tra TEXT NOT NULL,
+                trang_thai TEXT NOT NULL,
+                chi_tiet_trang_thai TEXT NOT NULL,
+                _search_norm TEXT NOT NULL
+            )
+            """
+        )
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_pr_theo_doi_sopr ON "pr_theo_doi"(so_pr)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_pr_theo_doi_mavt ON "pr_theo_doi"(ma_vt)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_pr_theo_doi_tt ON "pr_theo_doi"(trang_thai)')
+        if records:
+            cur.executemany(
+                """
+                INSERT INTO "pr_theo_doi" (
+                    stt, ngay_pr, so_pr, du_an, ma_vt, ten_vt, dvt, batch,
+                    so_luong_pr, noi_giao_hang, nguoi_de_nghi, nguoi_mua_hang, ghi_chu,
+                    sl_ve_chua_po, sl_da_nhap_kho, sl_chua_ve, ngay_kiem_tra,
+                    trang_thai, chi_tiet_trang_thai, _search_norm
+                ) VALUES (
+                    :stt, :ngay_pr, :so_pr, :du_an, :ma_vt, :ten_vt, :dvt, :batch,
+                    :so_luong_pr, :noi_giao_hang, :nguoi_de_nghi, :nguoi_mua_hang, :ghi_chu,
+                    :sl_ve_chua_po, :sl_da_nhap_kho, :sl_chua_ve, :ngay_kiem_tra,
+                    :trang_thai, :chi_tiet_trang_thai, :_search_norm
+                )
+                """,
+                records,
+            )
+        cols_meta = [
+            {"name": "stt", "type": "TEXT", "label": "STT"},
+            {"name": "ngay_pr", "type": "TEXT", "label": "Ngày PR"},
+            {"name": "so_pr", "type": "TEXT", "label": "Số PR"},
+            {"name": "du_an", "type": "TEXT", "label": "Công trình"},
+            {"name": "ma_vt", "type": "TEXT", "label": "Mã VT"},
+            {"name": "ten_vt", "type": "TEXT", "label": "Tên vật tư"},
+            {"name": "dvt", "type": "TEXT", "label": "ĐVT"},
+            {"name": "batch", "type": "TEXT", "label": "Batch"},
+            {"name": "so_luong_pr", "type": "REAL", "label": "Số lượng PR"},
+            {"name": "noi_giao_hang", "type": "TEXT", "label": "Nơi giao hàng"},
+            {"name": "nguoi_de_nghi", "type": "TEXT", "label": "Người ĐN"},
+            {"name": "nguoi_mua_hang", "type": "TEXT", "label": "Người mua hàng"},
+            {"name": "ghi_chu", "type": "TEXT", "label": "Note"},
+            {"name": "sl_ve_chua_po", "type": "REAL", "label": "SL đã về VT chưa PO"},
+            {"name": "sl_da_nhap_kho", "type": "REAL", "label": "SL đã về VT đã nhập kho"},
+            {"name": "sl_chua_ve", "type": "REAL", "label": "SL chưa về"},
+            {"name": "ngay_kiem_tra", "type": "TEXT", "label": "Ngày kiểm tra"},
+            {"name": "trang_thai", "type": "TEXT", "label": "Trạng thái"},
+            {"name": "chi_tiet_trang_thai", "type": "TEXT", "label": "Chi tiết trạng thái"},
+        ]
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO _catalog_tables (table_name, sheet_name, source_file, row_count, columns_json, synced_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "pr_theo_doi",
+                "theo dõi PR — KHO VTP LƯƠNG (Kho VTP)",
+                "Google Sheets: KHO VTP LƯƠNG (Kho VTP)",
+                len(records),
+                json.dumps(cols_meta, ensure_ascii=False),
+                now_iso,
+            ),
+        )
+        return {
+            "table_name": "pr_theo_doi",
+            "sheet_name": "theo dõi PR — KHO VTP LƯƠNG (Kho VTP)",
+            "row_count": len(records),
+        }
+
     async def _download_via_csv_tabs(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
         """Tải từng tab Google Sheets qua export?format=csv&gid=...; xử lý êm HTTP 401/403 (sheet chưa bật xem qua link) không crash."""
         sid = item["sheet_id"]
@@ -2662,7 +3003,7 @@ class WarehouseDataEngine:
             if item.get("slug")
         )
         core_lan_prefixes = ("lan_bc_", "lan_vp_")
-        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "hr_diem_danh", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
+        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "hr_diem_danh", "pr_theo_doi", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
 
         def _is_core_table(tname: str) -> bool:
             if tname in core_exact:

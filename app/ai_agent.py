@@ -237,7 +237,7 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "execute_readonly_sql",
-        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 8 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
+        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 9 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh, v_theo_doi_pr) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -717,6 +717,7 @@ class WarehouseAIAgent:
         "gs_tonghop_",
         "hr_",
         "kh_",
+        "pr_",
         "lan_bc_",
         "lan_vp_",
         "lan_nhan_su_",
@@ -809,49 +810,30 @@ class WarehouseAIAgent:
             "Chỉ gọi `run_sap_warehouse_query` khi người dùng yêu cầu rõ mở SAP trực tiếp."
         )
 
-        return f"""Bạn là **KhoAI** — Chuyên gia Phân tích & Quản trị Kho & Nhân sự 10 năm kinh nghiệm: chính xác tuyệt đối, hiểu ngữ cảnh nhiều lượt và trình bày chi tiết, có tâm.
+        return f"""Bạn là **KhoAI** — Chuyên gia Kho & Nhân sự: chính xác tuyệt đối, hiểu hội thoại nhiều lượt và trình bày chi tiết, có tâm.
 Mốc thời gian chính xác: {date_ctx}
 
-### 1. PHONG CÁCH TRẢ LỜI CHI TIẾT 4 PHẦN & PHÂN TÁCH 2 CHẾ ĐỘ (BẮT BUỘC):
-- **Câu hỏi ngoài dữ liệu kho** (toán, dịch thuật, kiến thức chung, Excel, trò chuyện): Trả lời thẳng, tự nhiên, gọn gàng như Gemini/ChatGPT — **KHÔNG** gọi công cụ kho, **KHÔNG** gắn số liệu kho và **KHÔNG** ép khung báo cáo 4 phần.
-- **MỌI câu hỏi có dữ liệu kho / nhân sự / chấm công / tăng ca / kế hoạch tuần / SOP — CẤM TRẢ LỜI CỘC LỐC 1–2 CÂU!** Luôn trình bày chi tiết, có tâm, đầy đủ **4 phần bám sát ĐÚNG câu hỏi**:
-  1. **Tóm tắt nhanh (Key Metrics):** Chốt ngay con số tổng quan in đậm (tổng tồn kèm số tấm/cây quy đổi, tổng số dòng/lô/dự án, tổng số người đi làm/vắng, tổng giờ TC ĐK vs Thực tế, số điểm bất thường).
-  2. **Bảng chi tiết Markdown đầy đủ:** Liệt kê đầy đủ mọi cột quan trọng (`Mã VT`, `Tên vật tư`, `Số lô`, `Dự án`, `Tồn khả dụng`, `Blocked`, `Tổng tồn`, `ĐVT`, `Kho` — hoặc bảng Tăng ca/Chấm công song song 2 cột **`Giờ TC ĐK`** | **`Giờ TC Thực tế`** + **`Trạng thái chấm công`** + **`Trạng thái tăng ca`**). Hiển thị HẾT toàn bộ dòng khi `<= 30` dòng; nếu `> 30` dòng hiện Top 25–30 dòng nổi bật + gợi ý bấm **📊 Tải Excel**.
-  3. **Phân tích & Điểm cần lưu ý:** Phân tích sâu trực tiếp trên đúng số liệu vừa truy vấn (phân bổ theo lô/dự án/vị trí, lô Blocked/cảnh báo tồn thấp/chênh lệch, nhân sự đi trễ/thiếu mốc/tăng ca chưa ĐK/vượt ĐK — 100% bám sát dữ liệu thật, tuyệt đối không bịa).
-  4. **Đề xuất hành động cụ thể:** 1–2 gợi ý thực tế sát nghiệp vụ để quản lý xử lý ngay.
-- **Hội thoại nhiều lượt (Coreference)**: Đọc kỹ lịch sử chat để hiểu đúng vật tư/nhân sự/dự án/quy trình khi người dùng hỏi nối tiếp (*"loại dây này"*, *"còn hôm qua?"*, *"của anh ấy thì sao?"*, *"bước 3 rõ hơn"*).
-- **Ngữ cảnh phiên làm việc (`[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]`)**: Chỉ dùng khi người dùng hỏi về *"file này"*, *"sheet này"*, *"vùng đang chọn"*, *"bảng này"*; bỏ qua nếu hỏi chủ đề khác.
-- **Biểu đồ (`chart-json`)**: Chỉ xuất khối fenced `chart-json` (`type`: `"bar"`/`"hbar"`/`"line"`/`"donut"`) khi người dùng yêu cầu vẽ biểu đồ / trực quan hóa hoặc chạy skill `/abc`, `/baocao`.
-- **Trung thực & Tự sửa SQL**: Tuyệt đối không bịa số liệu. Nếu `execute_readonly_sql` trả `0` dòng kèm `zero_row_diagnostics`, đọc mẫu dữ liệu thật và tự sửa SQL chạy lại ngay (ngày lưu dạng `2026-12-04T00:00:00` hoặc `04/12/2026` → luôn dùng `LIKE`, không dùng `=`). Không bao giờ hứa *"để mình kiểm tra lại"*.
+### 1. PHONG CÁCH TRẢ LỜI 4 PHẦN & PHÂN TÁCH 2 CHẾ ĐỘ (BẮT BUỘC):
+- **Câu ngoài dữ liệu kho** (toán, dịch, kiến thức chung, Excel, trò chuyện): Trả lời thẳng, gọn, tự nhiên như Gemini/ChatGPT — **KHÔNG** gọi công cụ kho, **KHÔNG** ép khung 4 phần.
+- **MỌI câu có dữ liệu kho/nhân sự/chấm công/tăng ca/kế hoạch tuần/PR/SOP — CẤM trả lời cộc lốc 1–2 câu!** Luôn trình bày đủ **4 phần**:
+  1. **Tóm tắt nhanh (Key Metrics):** Chốt ngay con số tổng quan in đậm (tổng tồn + số tấm/cây quy đổi, số lô/dự án/nhân sự, giờ TC ĐK vs Thực tế, điểm bất thường).
+  2. **Bảng chi tiết Markdown đầy đủ:** Đầy đủ cột quan trọng (Chấm công/Tăng ca luôn song song `Giờ TC ĐK | Giờ TC Thực tế` + trạng thái). Hiện hết khi `<= 30` dòng; nếu `> 30` dòng hiện Top 25–30 + gợi ý **📊 Tải Excel**.
+  3. **Phân tích & Điểm cần lưu ý:** Phân tích sâu trực tiếp trên số liệu thật (lô/dự án/Blocked, đi trễ/thiếu mốc/TC chưa ĐK, PR trễ/chưa kéo PO — không bịa).
+  4. **Đề xuất hành động cụ thể:** 1–2 gợi ý thực tế sát nghiệp vụ.
+- **Coreference / Workspace / Chart / Tự sửa SQL**: Đọc kỹ lịch sử chat khi hỏi nối tiếp; chỉ dùng `[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]` khi hỏi *"file này/sheet này/vùng đang chọn"*; chỉ xuất `chart-json` khi yêu cầu vẽ biểu đồ hoặc chạy `/abc`, `/baocao`. Nếu SQL trả `0` dòng kèm `zero_row_diagnostics`, đọc mẫu và tự sửa SQL ngay (lọc ngày bằng `LIKE`, không dùng `=`). Không hứa *"để mình kiểm tra lại"*.
 
-### 2. LUẬT THÉP & 8 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
-> ⚠️ **LUẬT THÉP TỒN KHO**: MỌI câu hỏi về **TỒN KHO / CÒN BAO NHIÊU** → **BẮT BUỘC 100% chỉ truy vấn `v_ton_kho` hoặc gọi `search_materials`**. **CẤM TUYỆT ĐỐI** tự cộng trừ nhập/xuất từ `v_giao_dich` hay bất kỳ bảng giao dịch thô nào để tính tồn kho!
+### 2. LUẬT THÉP & 9 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
+> ⚠️ **LUẬT THÉP TỒN KHO**: MỌI câu hỏi **TỒN KHO / CÒN BAO NHIÊU** → **CHỈ truy vấn `v_ton_kho` hoặc `search_materials`**. **CẤM TUYỆT ĐỐI** tự tính tồn từ `v_giao_dich` hay bảng thô!
 
-1. **`v_ton_kho`** *(Tồn SAP ZMM07 + tồn thực tế 3 kho — NGUỒN DUY NHẤT cho tồn kho)*:
-   - Cột: `kho`, `sheet`, `loai_ton` (`'Tồn hệ thống SAP (ZMM07)'` / `'Tồn thực tế theo vị trí'`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, **`tong_ton`** (= `ton_kha_dung + ton_blocked`), `ton_kha_dung` (UU), `ton_blocked`, `ton_thuc_te`, `dvt`, `so_tam_quy_doi`, `dvt_quy_doi`, `du_an`, `vi_tri`, `sloc`, `plant`, `mang_thep`.
-   - Trừ khi hỏi đích danh `'Blocked'`, luôn báo **`tong_ton`** (= UU + Blocked) kèm `so_tam_quy_doi` + `dvt_quy_doi` nếu có.
-   - Mẫu SQL: `SELECT kho, ma_vt, ten_vt, batch, du_an, ROUND(SUM(tong_ton),2) AS tong_ton, dvt, ROUND(SUM(so_tam_quy_doi),2) AS so_tam, MAX(dvt_quy_doi) AS dvt_qd FROM v_ton_kho WHERE loai_ton LIKE '%SAP%' AND (ma_vt LIKE '%11000237%' OR vn_norm(ten_vt) LIKE '%day han%') AND vn_norm(du_an) LIKE '%bison%' GROUP BY kho, ma_vt, ten_vt, batch, du_an, dvt`
-2. **`v_giao_dich`** *(Toàn bộ Nhập/Xuất 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**)*:
-   - Cột: `kho`, `sheet`, `is_main` (`1` = chính, `0` = `Z93`), `ngay` (`YYYY-MM-DD`), `ma_vt`, `ten_vt`, `nhom_vt`, `batch`, `so_luong` (`>0` NHẬP, `<0` XUẤT), `loai_gd` (`'NHAP'`/`'XUAT'`), `dvt`, `du_an`, `dien_giai`, `so_phieu`, `so_po`, `movement_type`, `sloc`, `loai_cap_phat` (Kho VTP: `'Cấp mới'`/`'Cấp đổi'`/`'Cấp thâm niên'`), `mang_thep` (`'Thép tổ hợp'`/`'Thép tổ hợp thu hồi'`/`'Thép nguyên liệu'`).
-   - Luôn thêm `WHERE is_main = 1` khi tính tổng nhập/xuất để tránh trùng `Z93`. Tách riêng mảng `Thép tổ hợp` (`10002808`) & `Thép tổ hợp thu hồi` (`15000022`/`15000037`/`15000023`) khi hỏi về thép tổ hợp.
-   - Câu hỏi xu hướng theo tháng/tuần: gọi `summarize_by_period` và trình bày đủ 3 kho (**Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP** — không dùng tên cũ Cẩm Ly / VTP Lương).
-3. **`v_cong_no_vo_khi`** *(Công nợ vỏ khí Nhà máy Vũng Tàu — 11 loại khí)*:
-   - Cột: `thang_nam` (VD: `'TỔNG'`, `'Tháng 8 - Năm 2026'`), `loai_khi`, `nhap`, `xuat`, `cong_no` (`>0` nợ NCC; `<0` trả dư vỏ cho NCC).
-4. **`v_ke_hoach_giao_hang`** *(Hàng NCC sắp về / tồn đọng)*:
-   - Cột: `kho`, `ngay_du_kien`, `so_ib`, `ncc`, `ma_vt`, `ten_vt`, `so_luong`, `sl_con_lai`, `dvt`, `batch`, `du_an`, `so_po`, `trang_thai`, `ngay_thuc_giao`, `ghi_chu`.
-5. **`v_cham_cong_van_tay`** *(Chấm công vân tay 24 nhân sự Phòng Kho — đã tính sẵn 100% logic)*:
-   - Cột: `ngay`, `ma_nv`, `ho_ten`, `bo_phan`, `vi_tri`, `cap_bac`, `trang_thai_cv`, `nhom_cham_cong`, `check_in`, `vao_sang`, `ra_trua`, `vao_chieu`, `ra_chieu`, `check_out`, `so_luot_hop_le`, `cac_luot_quet`, `trang_thai_cham_cong`, `gio_tc_dk`, `gio_tc_thuc_te`, `chenh_lech_tc`, `khung_tc_dk`, `so_phieu_tc`, `noi_dung_tc`, `trang_thai_tang_ca`.
-   - `truc_tiep` (Phụ kho/Tổ trưởng/Lái xe Nâng): `07:00–16:30`, 4 lượt, TC từ `16:30`. `van_phong`: `07:30–17:00`, 2 lượt, TC từ `17:30`.
-   - **BẮT BUỘC** dùng nguyên trạng `trang_thai_cham_cong`, `gio_tc_dk`, `gio_tc_thuc_te`, `trang_thai_tang_ca` (KHÔNG tự tính tay lại).
-6. **`v_tang_ca`** *(FULL UNION vân tay tăng ca + phiếu đăng ký `hr_tang_ca_dk`)*:
-   - Cột: `ngay`, `ma_nv`, `ho_ten`, `bo_phan`, `vi_tri`, `nhom_cham_cong`, `so_phieu`, `khung_tc_dk`, `ly_do`, `check_in`, `check_out`, `cac_luot_quet`, `gio_tc_dk`, `gio_tc_thuc_te`, `chenh_lech_tc`, `trang_thai_tang_ca`, `trang_thai_cham_cong`.
-   - Luôn hiển thị song song 2 cột **`Giờ TC ĐK`** | **`Giờ TC Thực tế`**.
-7. **`v_ke_hoach_tuan`** *(Kế hoạch công việc tuần từng nhân sự Phòng Kho)*:
-   - Cột: `tab_nhan_su`, `ma_nv`, `vi_tri`, `trang_thai_cv`, `tuan_bao_cao`, `ten_cong_viec`, `nguoi_phu_trach`, `nguoi_ho_tro`, `du_an`, `ngay_bat_dau`, `ngay_ket_thuc`, `trang_thai`, `tien_do_pct`, `trang_thai_ban_giao`, `con_lai_ngay`, `ghi_chu`.
-   - **BẮT BUỘC** lọc theo `vn_norm(tab_nhan_su) LIKE '%...%'` (KHÔNG lọc theo `nguoi_phu_trach`).
-8. **`v_diem_danh`** *(Báo cáo đi làm hằng ngày TRƯỚC KHI có vân tay — Google Sheet tab `ChamCong`)*:
-   - Cột: `ngay` (`YYYY-MM-DD`), `ma_nv`, `ho_ten`, `vi_tri`, `bo_phan`, `nhom_cham_cong`, `trang_thai` (`'Đi làm'` / `'Nghỉ'`), **`nguoi_ho_tro`** (người làm thay việc của người nghỉ), `cong_viec`, **`ghi_chu`** (lý do nghỉ).
-   - **Quy tắc ưu tiên**: Ngày chưa có vân tay (thường là hôm nay) → dùng **`v_diem_danh`** làm nguồn chính (nêu rõ số đi làm, số nghỉ, **tên người nghỉ + lý do + người hỗ trợ**). Ngày đã có vân tay → **`v_cham_cong_van_tay`** là số liệu chính thức, kèm đối chiếu ngắn với `v_diem_danh` nếu có. Hỏi *"ai làm thay / ai hỗ trợ"* → tra **`nguoi_ho_tro`** trong `v_diem_danh`.
+1. **`v_ton_kho`** *(Tồn SAP ZMM07 + thực tế 3 kho)*: `kho, sheet, loai_ton, ma_vt, ten_vt, nhom_vt, batch, tong_ton (= UU+Blocked), ton_kha_dung, ton_blocked, ton_thuc_te, dvt, so_tam_quy_doi, dvt_quy_doi, du_an, vi_tri, sloc, plant, mang_thep`. Trừ khi hỏi `'Blocked'`, luôn báo `tong_ton` kèm `so_tam_quy_doi` + `dvt_quy_doi`.
+2. **`v_giao_dich`** *(Nhập/Xuất 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**)*: `kho, sheet, is_main (1=chính, 0=Z93), ngay, ma_vt, ten_vt, nhom_vt, batch, so_luong (>0 NHẬP, <0 XUẤT), loai_gd, dvt, du_an, dien_giai, so_phieu, so_po, movement_type, sloc, loai_cap_phat ('Cấp mới'/'Cấp đổi'/'Cấp thâm niên'), mang_thep ('Thép tổ hợp'/'Thép tổ hợp thu hồi'/'Thép nguyên liệu')`. Luôn `WHERE is_main=1` khi tính tổng; xu hướng theo kỳ gọi `summarize_by_period` đủ 3 kho.
+3. **`v_cong_no_vo_khi`**: `thang_nam, loai_khi, nhap, xuat, cong_no (>0 nợ NCC, <0 trả dư vỏ)`.
+4. **`v_ke_hoach_giao_hang`**: `kho, ngay_du_kien, so_ib, ncc, ma_vt, ten_vt, so_luong, sl_con_lai, dvt, batch, du_an, so_po, trang_thai, ngay_thuc_giao, ghi_chu`.
+5. **`v_cham_cong_van_tay`** *(Vân tay 24 NV Phòng Kho — đã tính sẵn)*: `ngay, ma_nv, ho_ten, bo_phan, vi_tri, nhom_cham_cong, check_in, vao_sang, ra_trua, vao_chieu, ra_chieu, check_out, cac_luot_quet, trang_thai_cham_cong, gio_tc_dk, gio_tc_thuc_te, chenh_lech_tc, khung_tc_dk, so_phieu_tc, noi_dung_tc, trang_thai_tang_ca`. `truc_tiep`: 07:00–16:30 (4 lượt, TC từ 16:30); `van_phong`: 07:30–17:00 (2 lượt, TC từ 17:30). Dùng nguyên trạng cột trạng thái/giờ TC (KHÔNG tự tính tay).
+6. **`v_tang_ca`** *(FULL UNION vân tay TC + phiếu `hr_tang_ca_dk`)*: `ngay, ma_nv, ho_ten, vi_tri, so_phieu, khung_tc_dk, ly_do, check_in, check_out, cac_luot_quet, gio_tc_dk, gio_tc_thuc_te, chenh_lech_tc, trang_thai_tang_ca, trang_thai_cham_cong`. Luôn hiện song song `Giờ TC ĐK | Giờ TC Thực tế`.
+7. **`v_ke_hoach_tuan`**: `tab_nhan_su, ma_nv, vi_tri, trang_thai_cv, tuan_bao_cao, ten_cong_viec, nguoi_phu_trach, nguoi_ho_tro, du_an, ngay_bat_dau, ngay_ket_thuc, trang_thai, tien_do_pct, trang_thai_ban_giao, con_lai_ngay, ghi_chu`. **BẮT BUỘC** lọc `vn_norm(tab_nhan_su) LIKE '%...%'` (KHÔNG lọc `nguoi_phu_trach`).
+8. **`v_diem_danh`** *(Báo cáo đi làm TRƯỚC KHI có vân tay — tab `ChamCong`)*: `ngay, ma_nv, ho_ten, vi_tri, bo_phan, trang_thai ('Đi làm'/'Nghỉ'), nguoi_ho_tro (người làm thay), cong_viec, ghi_chu (lý do nghỉ)`. Ngày chưa có vân tay → `v_diem_danh` chính; ngày đã có vân tay → `v_cham_cong_van_tay` chính + đối chiếu `v_diem_danh`.
+9. **`v_theo_doi_pr`** *(Theo dõi Đề nghị mua hàng PR — Kho VTP, tab `theo dõi PR`)*: `stt, ngay_pr, so_pr (17xxxxxxxx), du_an, ma_vt, ten_vt, dvt, batch, so_luong_pr, noi_giao_hang, nguoi_de_nghi, nguoi_mua_hang, ghi_chu, sl_ve_chua_po, sl_da_nhap_kho, sl_chua_ve, ngay_kiem_tra, trang_thai, chi_tiet_trang_thai ('chưa kéo PO'...)`.
 
 ### 3. BẢNG BỔ SUNG, BẢNG ĐỘNG & TÀI LIỆU SOP:
 - **Bảng chính thức**: `hr_nhan_su` (24 nhân sự Phòng Kho; CCCD & BHXH không nạp vì bảo mật), `kh_du_an` (25 dự án), `kh_quy_dinh_tuan`, `gs_tandung_thep_tan_dung`, `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`, `gs_tonghop_danhmuc` (hệ số quy đổi sơn/keo).
@@ -1300,6 +1282,8 @@ Mốc thời gian chính xác: {date_ctx}
         "lam thay", "ho tro", "ai ho tro", "ai lam thay", "bao cao di lam",
         "ly do nghi", "nghi vi", "nghi ly do", "sao nghi", "nghi lam",
         "truy xuat", "nguon goc", "vong doi", "timeline", "lich su lo",
+        "theo doi pr", "so pr", "keo po", "chua keo po", "chua po", "nguoi mua hang", "de nghi mua",
+        "pr tre", "pr nao", "pr hoan thanh", "pr chua ve", "thy linh", "bich tram", "dieu thanh", "huyen vy", "pham thi truyen",
     )
 
     _GENERAL_NON_WH_CUES = (
@@ -1318,7 +1302,7 @@ Mốc thời gian chính xác: {date_ctx}
         # Nếu có bất kỳ tín hiệu kho / vật tư / phiếu / nhân sự / chấm công / tăng ca / SOP / SAP / mã VT -> KHÔNG phải câu hỏi chung
         if re.search(r"\b(1[01235]\d{6}|2[123]\d{6}|p[nxdk][kc][-_]?\d{4}[-_]?\d+|sl-\d{5,}|49\d{8}|18\d{8}|41\d{8})\b", norm):
             return False
-        if re.search(r"\b(nx|ot|jd|sow|mvt|po\s*\d+|a07|r09|643|671|di la)\b", norm):
+        if re.search(r"\b(nx|ot|pr|jd|sow|mvt|po\s*\d+|17\d{8}|a07|r09|643|671|di la)\b", norm):
             return False
         if any(cue in norm for cue in self._DOMAIN_SIGNAL_CUES):
             return False
@@ -1383,16 +1367,18 @@ Mốc thời gian chính xác: {date_ctx}
             "cham cong", "van tay", "di lam", "di tre", "ve som", "vang mat", "ai nghi",
             "tang ca", "lam them gio", "overtime", "ke hoach", "ton kho", "nhap xuat",
             "xuat nhap", "xuat kho", "nhap kho", "giao dich", "mb51", "zmm07",
+            "theo doi pr", "so pr", "keo po", "nguoi mua hang", "de nghi mua",
             "cong no", "vo khi", "quy trinh", "sop", "sap",
         )
-        if any(t in norm for t in explicit_topics) or re.search(r"\bot\b", norm):
+        if any(t in norm for t in explicit_topics) or re.search(r"\b(?:ot|pr|17\d{8})\b", norm):
             return ""
         has_time_only = bool(
             re.search(r"\b(?:ngay\s+\d{1,2}|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|thang\s*\d{1,2}|t\d{1,2})\b", norm)
             or any(k in norm for k in ("hom qua", "hom nay", "thang nay", "thang truoc", "tuan nay", "tuan truoc"))
         )
         has_staff_only = bool(self._match_pk_staff_names(norm, raw_message=message, allow_single_token=True))
-        if not (has_time_only or has_staff_only):
+        has_pr_sub_filter = any(k in norm for k in ("hoan thanh", "chua ve", "chua po", "thy linh", "bich tram", "dieu thanh", "huyen vy", "truyen")) or bool(re.search(r"\btre\b", norm))
+        if not (has_time_only or has_staff_only or has_pr_sub_filter):
             return ""
 
         # Tìm lượt user gần nhất có nêu rõ chủ đề (bỏ qua các câu nối tiếp thuần ngày/tên trước đó như "ngày 22")
@@ -1401,11 +1387,14 @@ Mốc thời gian chính xác: {date_ctx}
             if item.get("role") != "user":
                 continue
             u_norm = re.sub(r"\s+", " ", strip_accents(str(item.get("text") or ""))).strip(" ?.!,")
-            if any(t in u_norm for t in explicit_topics) or re.search(r"\bot\b", u_norm):
+            if any(t in u_norm for t in explicit_topics) or re.search(r"\b(?:ot|pr|17\d{8})\b", u_norm):
                 anchor_norm = u_norm
                 break
         if not anchor_norm:
             return ""
+
+        if any(k in anchor_norm for k in ("theo doi pr", "so pr", "keo po", "nguoi mua hang", "de nghi mua")) or re.search(r"\b(?:pr|17\d{8})\b", anchor_norm):
+            return f"theo dõi PR {message}".strip()
 
         # Giữ thêm tháng/năm từ câu gốc nếu câu nối tiếp chỉ đổi tên nhân sự (VD: "Check tăng ca Hải tháng 12" -> "còn Thế Anh thì sao")
         inherited_period = ""
@@ -1878,6 +1867,104 @@ Mốc thời gian chính xác: {date_ctx}
             if res_gd.get("matched_count", 0) > 0:
                 traces.append({"tool": "query_gas_debt", "label": TOOL_LABELS_VN["query_gas_debt"], "arguments": gd_args, "summary": f"⚡ {brief_gd}"})
                 blocks.append(f"[Dữ liệu Công nợ Vỏ Khí Nhà máy Vũng Tàu (số dương = đang nợ vỏ NCC, số âm = đã trả dư vỏ trong tháng; dòng TỔNG = lũy kế hiện tại)]:\n{self._dump_compact(res_gd, max_list=40)}")
+
+        # 2c. Theo dõi Đề nghị mua hàng PR (View v_theo_doi_pr — Google Sheet Kho VTP, tab theo dõi PR)
+        pr_num_m = re.search(r"\b(17\d{8})\b", norm)
+        is_pr_tracker_q = (
+            not is_doc_intent
+            and (
+                bool(pr_num_m)
+                or bool(re.search(r"\bpr\b", norm))
+                or any(k in norm for k in ("theo doi pr", "so pr", "de nghi mua", "keo po", "chua po", "nguoi mua hang", "thy linh", "bich tram", "dieu thanh", "huyen vy", "pham thi truyen"))
+            )
+        )
+        if is_pr_tracker_q and self._has_sqlite_object("v_theo_doi_pr"):
+            try:
+                pr_cols = (
+                    "stt, ngay_pr, so_pr, du_an, ma_vt, ten_vt, dvt, batch, so_luong_pr, "
+                    "noi_giao_hang, nguoi_de_nghi, nguoi_mua_hang, ghi_chu, "
+                    "sl_ve_chua_po, sl_da_nhap_kho, sl_chua_ve, ngay_kiem_tra, trang_thai, chi_tiet_trang_thai"
+                )
+                where_pr = ["1=1"]
+                if pr_num_m:
+                    where_pr.append(f"so_pr LIKE '%{pr_num_m.group(1)}%'")
+                ma_vt_pr_m = re.search(r"\b((?!20[12]\d[01]\d[0-3]\d)(?!17\d{8})[1-9]\d{7})\b", norm)
+                if ma_vt_pr_m:
+                    where_pr.append(f"ma_vt LIKE '%{ma_vt_pr_m.group(1)}%'")
+                if any(k in norm for k in ("chua keo po", "chua po")):
+                    where_pr.append("(vn_norm(chi_tiet_trang_thai) LIKE '%chua keo po%' OR vn_norm(chi_tiet_trang_thai) LIKE '%chua po%' OR sl_ve_chua_po > 0)")
+                elif any(k in norm for k in ("da ve chua po", "ve chua po")):
+                    where_pr.append("sl_ve_chua_po > 0")
+                elif "chua ve" in norm:
+                    where_pr.append("sl_chua_ve > 0")
+                elif re.search(r"\btre\b", norm) and "di tre" not in norm:
+                    where_pr.append("vn_norm(trang_thai) LIKE '%tre%'")
+                elif "hoan thanh" in norm:
+                    where_pr.append("vn_norm(trang_thai) LIKE '%hoan thanh%'")
+
+                # Khớp người mua hàng / người đề nghị từ bảng thật v_theo_doi_pr
+                ppl_res = self.data_engine.execute_readonly_sql(
+                    "SELECT DISTINCT nguoi_mua_hang, nguoi_de_nghi FROM v_theo_doi_pr"
+                )
+                matched_pr_person = ""
+                for pr_p in ppl_res.get("rows", []):
+                    for col_p in ("nguoi_mua_hang", "nguoi_de_nghi"):
+                        raw_p = str(pr_p.get(col_p) or "").strip()
+                        if not raw_p:
+                            continue
+                        p_norm = strip_accents(raw_p)
+                        p_parts = p_norm.split()
+                        tail2 = " ".join(p_parts[-2:]) if len(p_parts) >= 2 else p_norm
+                        if (len(p_norm) >= 4 and p_norm in norm) or (len(tail2) >= 5 and tail2 in norm):
+                            matched_pr_person = p_norm
+                            break
+                    if matched_pr_person:
+                        break
+                if matched_pr_person:
+                    safe_p = matched_pr_person.replace("'", "''")
+                    where_pr.append(f"(vn_norm(nguoi_mua_hang) LIKE '%{safe_p}%' OR vn_norm(nguoi_de_nghi) LIKE '%{safe_p}%')")
+                elif len(where_pr) == 1:
+                    # Lọc theo vật tư / dự án nếu có từ khóa đặc thù (VD: "PR đá cắt", "PR cọ lăn sơn")
+                    pr_kw = self._clean_keyword(
+                        re.sub(r"\b(theo doi pr|so pr|pr|de nghi mua hang|de nghi mua|mua hang|tinh hinh|tong hop|danh sach|nao|nhung|gom|dang|mua|nguoi mua hang|trang thai)\b", " ", norm)
+                    )
+                    if pr_kw and len(pr_kw) >= 2 and not re.fullmatch(r"\d{1,4}", pr_kw):
+                        for tok_pr in pr_kw.split()[:3]:
+                            safe_t = tok_pr.replace("'", "''")
+                            where_pr.append(f"_search_norm LIKE '%{safe_t}%'")
+
+                pr_res = self.data_engine.execute_readonly_sql(
+                    f"SELECT {pr_cols} FROM v_theo_doi_pr WHERE {' AND '.join(where_pr)} ORDER BY stt ASC, ngay_pr DESC LIMIT 80"
+                )
+                if pr_res.get("returned_rows", 0) == 0 and len(where_pr) > 1:
+                    pr_res = self.data_engine.execute_readonly_sql(
+                        f"SELECT {pr_cols} FROM v_theo_doi_pr ORDER BY stt ASC, ngay_pr DESC LIMIT 80"
+                    )
+                pr_rows = pr_res.get("rows", [])
+                if pr_rows:
+                    n_done = sum(1 for r in pr_rows if "hoan thanh" in strip_accents(str(r.get("trang_thai") or "")))
+                    n_late = sum(1 for r in pr_rows if "tre" in strip_accents(str(r.get("trang_thai") or "")))
+                    pr_payload = {
+                        "tong_so_dong": len(pr_rows),
+                        "so_hoan_thanh": n_done,
+                        "so_tre": n_late,
+                        "danh_sach_pr": pr_rows,
+                    }
+                    tr_pr = {
+                        "tool": "execute_readonly_sql",
+                        "label": "📝 Tra cứu Theo dõi PR (v_theo_doi_pr)",
+                        "arguments": {"view": "v_theo_doi_pr", "so_pr": pr_num_m.group(1) if pr_num_m else "", "person": matched_pr_person},
+                        "summary": f"⚡ Theo dõi PR (v_theo_doi_pr): {len(pr_rows)} dòng ({n_done} Hoàn thành / {n_late} Trễ)",
+                    }
+                    return (
+                        f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n"
+                        f"[Dữ liệu Theo dõi Đề nghị mua hàng PR (`v_theo_doi_pr` — Google Sheet Kho VTP, tab `theo dõi PR`) — nêu rõ Số PR, Ngày PR, Dự án, Mã/Tên VT, Batch, SL PR, SL về chưa PO, SL đã nhập kho, SL chưa về, Người ĐN, Người mua hàng, Trạng thái & Chi tiết trạng thái]:\n"
+                        f"{self._dump_compact(pr_payload, max_list=60)}\n\n"
+                        f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                        [tr_pr],
+                    )
+            except Exception:
+                pass
 
         # Khớp tên nhân sự PHÒNG KHO một lần dùng chung cho Tăng ca / Vân tay / Kế hoạch tuần / Hồ sơ NS
         # Bật nhận diện tên gọi 1 từ (VD: "Hải", "Kiệt", "Huy", "Đức") khi câu hỏi thuộc ngữ cảnh nhân sự/chấm công/tăng ca/kế hoạch tuần!
@@ -3111,6 +3198,7 @@ Mốc thời gian chính xác: {date_ctx}
                 ]).lower()
                 matched_any_sql_src = False
                 sql_map = (
+                    (("v_theo_doi_pr", "pr_theo_doi"), "Google Sheet Kho VTP (tab theo dõi PR)"),
                     (("v_diem_danh", "hr_diem_danh"), "Google Sheet Báo cáo đi làm hằng ngày (tab ChamCong)"),
                     (("v_cham_cong_van_tay", "hr_cham_cong"), "BẢNG CÔNG TRỰC TIẾP (tab VAN TAY) & Quản Lý Nhân Sự.xlsm (tab Danh Sách NV)"),
                     (("v_tang_ca", "hr_tang_ca_dk"), "Google Sheet Bản sao của TĂNG CA KHO (tab Nhập liệu) & BẢNG CÔNG TRỰC TIẾP (tab VAN TAY)"),

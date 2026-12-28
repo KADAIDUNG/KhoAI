@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.0.0",
+  "version": "3.1.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.0.0 — Dòng thời gian Truy xuất Nguồn gốc Lô hàng (Material Timeline): giao diện trục dọc trực quan, tự động ghép ZMM07 + MB51 + Kế hoạch giao hàng, gợi ý mã/lô, xuất Excel QA/QC 2 sheet và tích hợp hỏi thẳng trong khung chat AI."
+  "notes": "KhoAI v3.1.0 — Tích hợp theo dõi PR (tab theo dõi PR Kho VTP, view v_theo_doi_pr), test 100 triệu câu đạt 100%: xử lý ngày hỗn hợp, cột số PR bị ghi đè, cột chưa kéo PO, bảo toàn số PR 10 chữ số dạng TEXT khi xuất Excel, badge màu PR và phục hồi v_cong_no_vo_khi."
 }
