@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.2.0",
+  "version": "3.3.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.2.0 — Tích hợp tính nợ phiếu xuất thép theo từng tấm/cây (View v_no_phieu_thep ghép tab Thép & TienDo_DB): tra cứu số tấm/cây còn nợ theo số phiếu 49xxx, số lệnh, dự án, tháng và tự khử bẫy nhân 1000x / trùng dòng tiến độ."
+  "notes": "KhoAI v3.3.0 — Tích hợp DANH MỤC PKL Xuất Hàng NMVT (View v_danh_muc_pkl — 11.147 dòng, 65 dự án): hiểu dự án (cột C), SL cần xuất (cột J), KL riêng (cột K), SL xuất thực tế (cột Q) để hỏi đáp, lập báo cáo tiến độ xuất hàng cấu kiện & tự động đồng bộ OAuth rclone + CloudCache."
 }

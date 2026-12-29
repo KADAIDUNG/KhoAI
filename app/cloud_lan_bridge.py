@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx
 
+from app.text_utils import strip_accents
+
 CONTROL_SHEET_ID = "1fh4bX6T4WcnQgslo38q4rEo4s0VYGKj2R1T3gZkkeOc"
 CLOUD_CACHE_TAB = "AI_CloudCache"
 WEBAPP_URL = (
@@ -44,7 +46,7 @@ def build_lan_snapshot(data_engine: Any, sop_engine: Any) -> dict[str, Any]:
                 """
                 SELECT table_name, sheet_name, source_file, row_count, columns_json, synced_at
                 FROM _catalog_tables
-                WHERE table_name LIKE 'lan_%' OR table_name LIKE 'hr_%' OR table_name LIKE 'kh_%' OR table_name LIKE 'pr_%'
+                WHERE table_name LIKE 'lan_%' OR table_name LIKE 'hr_%' OR table_name LIKE 'kh_%' OR table_name LIKE 'pr_%' OR table_name LIKE 'pkl_%'
                 ORDER BY table_name
                 """
             ).fetchall()
@@ -60,6 +62,9 @@ def build_lan_snapshot(data_engine: Any, sop_engine: Any) -> dict[str, Any]:
                 col_defs = [[str(p[1]), str(p[2] or "TEXT")] for p in pragma_rows]
                 if not col_defs:
                     continue
+                # Tối ưu dung lượng AI_CloudCache cho pkl_* (11,000+ dòng): bỏ _search_norm khi đẩy, tự tái tạo lúc restore
+                if tname.startswith("pkl_"):
+                    col_defs = [c for c in col_defs if c[0] != "_search_norm"]
                 col_names = [c[0] for c in col_defs]
                 select_cols = ", ".join(_quote_ident(c) for c in col_names)
                 data_rows = cur.execute(f"SELECT {select_cols} FROM {_quote_ident(tname)}").fetchall()
@@ -161,9 +166,9 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                 incoming_names: set[str] = set()
                 for tbl in tables:
                     tname = str(tbl.get("table_name") or "").strip()
-                    if not tname.startswith(("lan_", "hr_", "kh_", "pr_")):
+                    if not tname.startswith(("lan_", "hr_", "kh_", "pr_", "pkl_")):
                         continue
-                    col_defs = tbl.get("col_defs") or []
+                    col_defs = [list(c) for c in (tbl.get("col_defs") or [])]
                     rows = tbl.get("rows") or []
 
                     # Fallback nếu snapshot cũ chỉ có columns_json
@@ -176,6 +181,10 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                             col_defs.append(["_search_norm", "TEXT"])
                         except Exception:
                             continue
+
+                    need_rebuild_search_norm = tname.startswith("pkl_") and not any(c[0] == "_search_norm" for c in col_defs)
+                    if need_rebuild_search_norm:
+                        col_defs.append(["_search_norm", "TEXT"])
 
                     incoming_names.add(tname)
                     cur.execute(f"DROP TABLE IF EXISTS {_quote_ident(tname)}")
@@ -192,18 +201,33 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                         placeholders = ", ".join(["?"] * len(col_defs))
                         col_list = ", ".join(_quote_ident(c[0]) for c in col_defs)
                         expected_len = len(col_defs)
+                        raw_len = expected_len - 1 if need_rebuild_search_norm else expected_len
+                        text_col_indices = [
+                            idx_c
+                            for idx_c, (cn, ct) in enumerate(col_defs[:raw_len])
+                            if cn not in ("_row_id", "stt", "chieu_dai") and str(ct or "TEXT").upper() == "TEXT"
+                        ]
                         norm_rows = []
                         for r in rows:
-                            if len(r) == expected_len:
-                                norm_rows.append(tuple(r))
-                            elif len(r) < expected_len:
-                                norm_rows.append(tuple(list(r) + [None] * (expected_len - len(r))))
-                            else:
-                                norm_rows.append(tuple(r[:expected_len]))
+                            base = list(r[:raw_len])
+                            if len(base) < raw_len:
+                                base.extend([None] * (raw_len - len(base)))
+                            if need_rebuild_search_norm:
+                                s_norm = strip_accents(
+                                    " ".join(str(base[i]) for i in text_col_indices if base[i] not in (None, ""))
+                                )
+                                base.append(s_norm)
+                            norm_rows.append(tuple(base))
                         cur.executemany(
                             f"INSERT INTO {_quote_ident(tname)} ({col_list}) VALUES ({placeholders})",
                             norm_rows,
                         )
+                    if tname == "pkl_danh_muc":
+                        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_du_an ON "pkl_danh_muc"(du_an)')
+                        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_lenh_xuat ON "pkl_danh_muc"(lenh_xuat)')
+                        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_ma_ct ON "pkl_danh_muc"(ma_cong_trinh)')
+                        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_trang_thai ON "pkl_danh_muc"(trang_thai_xuat)')
+                        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_search ON "pkl_danh_muc"(_search_norm)')
 
                     cur.execute(
                         """
@@ -226,7 +250,7 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                 existing_lan = [
                     r[0]
                     for r in cur.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'lan_%' OR name LIKE 'hr_%' OR name LIKE 'kh_%' OR name LIKE 'pr_%')"
+                        "SELECT name FROM sqlite_master WHERE type='table' AND (name LIKE 'lan_%' OR name LIKE 'hr_%' OR name LIKE 'kh_%' OR name LIKE 'pr_%' OR name LIKE 'pkl_%')"
                     ).fetchall()
                 ]
                 for old_t in existing_lan:

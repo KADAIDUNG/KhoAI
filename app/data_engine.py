@@ -12,7 +12,9 @@ import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import threading
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ DIEM_DANH_SHEET_ID = "1LI2jJZ1DpeTGZWDEbCIH5UJsvzqszllbWurS3cBDe-8"
 DIEM_DANH_CHAMCONG_GID = "1084457137"
 VTP_SHEET_ID = "1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw"
 VTP_PR_GID = "383428969"
+PKL_SHEET_ID = "1c3gaSNFEg1jSvESO7o3gZKCuHjqEGTYEol0zrkZkbjY"
 
 LAN_FOLDERS_CONFIG_PATH = DATA_DIR / "lan_folders.json"
 DEFAULT_LAN_HR_FOLDER = r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO"
@@ -139,6 +142,15 @@ DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
         "url": f"https://docs.google.com/spreadsheets/d/{DIEM_DANH_SHEET_ID}/edit?gid={DIEM_DANH_CHAMCONG_GID}#gid={DIEM_DANH_CHAMCONG_GID}",
         "filename": "gs_diem_danh.xlsx",
         "csv_tabs": [{"name": "ChamCong", "gid": DIEM_DANH_CHAMCONG_GID}],
+        "enabled": True,
+    },
+    {
+        "sheet_id": PKL_SHEET_ID,
+        "slug": "pkl",
+        "label": "PKL XUẤT HÀNG NMVT",
+        "url": f"https://docs.google.com/spreadsheets/d/{PKL_SHEET_ID}/edit?gid=0#gid=0",
+        "filename": "gs_pkl.xlsx",
+        "allowed_tabs": ["DANH MỤC PKL"],
         "enabled": True,
     },
 ]
@@ -1211,6 +1223,11 @@ class WarehouseDataEngine:
                 if default_dd:
                     items.append(default_dd)
                     cfg_changed = True
+            if PKL_SHEET_ID not in existing_ids:
+                default_pkl = next((dict(x) for x in DEFAULT_GOOGLE_SHEETS if x["sheet_id"] == PKL_SHEET_ID), None)
+                if default_pkl:
+                    items.append(default_pkl)
+                    cfg_changed = True
             for it in items:
                 if isinstance(it, dict) and str(it.get("sheet_id") or "") == VTP_SHEET_ID:
                     tabs = it.get("allowed_tabs")
@@ -1336,6 +1353,13 @@ class WarehouseDataEngine:
                             pr_meta = self._ingest_pr_theo_doi(cur=cur, rows=rows, now_iso=now_iso)
                             if pr_meta:
                                 loaded_tables.append(pr_meta)
+                            continue
+                        if (
+                            slug == "pkl" or item.get("sheet_id") == PKL_SHEET_ID
+                        ) and "danh muc pkl" in sname_norm:
+                            pkl_meta = self._ingest_pkl_danh_muc(cur=cur, rows=rows, now_iso=now_iso)
+                            if pkl_meta:
+                                loaded_tables.append(pkl_meta)
                             continue
                         if allowed_norm and sname_norm not in allowed_norm:
                             continue
@@ -2007,6 +2031,22 @@ class WarehouseDataEngine:
                 )
                 created.append("v_no_phieu_thep")
 
+            # 11. VIEW v_danh_muc_pkl (PKL Xuất hàng NMVT — tab DANH MỤC PKL từ pkl_danh_muc)
+            conn.execute("DROP VIEW IF EXISTS v_danh_muc_pkl")
+            if "pkl_danh_muc" in tables:
+                conn.execute(
+                    """
+                    CREATE VIEW v_danh_muc_pkl AS
+                    SELECT stt, ma_cong_trinh, du_an, hang_muc, lenh_xuat, ma_cau_kien,
+                        quy_cach, chieu_dai, sl_can_xuat, kl_rieng, kl_can_xuat,
+                        sl_xuat_thuc_te, kl_xuat_thuc_te, sl_con_lai, kl_con_lai,
+                        sl_xuat_vuot, tien_do_pct, trang_thai_xuat,
+                        noi_di, noi_den, noi_dung, ghi_chu, so_xe, _search_norm
+                    FROM "pkl_danh_muc"
+                    """
+                )
+                created.append("v_danh_muc_pkl")
+
             if own_conn:
                 conn.commit()
             return created
@@ -2145,6 +2185,39 @@ class WarehouseDataEngine:
             resp3 = await client.get(f"https://drive.usercontent.google.com/download?id={sheet_id}&export=download&confirm=t")
             if resp3.status_code == 200 and resp3.content.startswith(b"PK\x03\x04"):
                 return resp3.content, 200, ""
+
+        # Fallback OAuth qua rclone (dành cho Google Sheets nội bộ không bật công khai link, VD PKL XUẤT HÀNG NMVT)
+        try:
+            from app.drive_mirror import DriveMirrorEngine
+
+            rclone_exe = DriveMirrorEngine._find_rclone_exe()
+            if rclone_exe:
+                with tempfile.TemporaryDirectory() as td:
+                    tmp_xlsx = Path(td) / f"{sheet_id}.xlsx"
+                    cmd = [
+                        str(rclone_exe),
+                        "backend",
+                        "copyid",
+                        "gdrive:",
+                        sheet_id,
+                        str(tmp_xlsx),
+                        "--drive-export-formats",
+                        "xlsx",
+                    ]
+                    proc = await asyncio.to_thread(
+                        subprocess.run,
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=75,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+                    if proc.returncode == 0 and tmp_xlsx.exists():
+                        raw_bytes = tmp_xlsx.read_bytes()
+                        if raw_bytes.startswith(b"PK\x03\x04"):
+                            return raw_bytes, 200, ""
+        except Exception as exc:
+            logger.warning("[GoogleSheets][rclone] Fallback copyid thất bại cho %s: %s", sheet_id, exc)
 
         if resp.status_code == 200 and not resp.content.startswith(b"PK\x03\x04"):
             return None, 401, "Google Sheets đang ở chế độ Riêng tư (yêu cầu đăng nhập). Vui lòng mở nút 'Chia sẻ' -> chọn 'Bất kỳ ai có đường liên kết (Người xem)'."
@@ -2745,6 +2818,241 @@ class WarehouseDataEngine:
             "row_count": len(records),
         }
 
+    @classmethod
+    def _parse_pkl_danh_muc_rows(cls, rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+        """Parse tab `DANH MỤC PKL` (Google Sheet PKL XUẤT HÀNG NMVT) chuẩn hóa NFC Unicode & tính sẵn KPI tiến độ xuất."""
+        if not rows:
+            return []
+
+        start_idx = 0
+        for idx, r in enumerate(rows[:5]):
+            joined = " ".join(strip_accents(unicodedata.normalize("NFC", str(c or ""))).lower() for c in r[:12])
+            if any(k in joined for k in ("ma cong trinh", "ten cong trinh", "ma cau kien", "lenh xuat")):
+                start_idx = idx + 1
+                break
+        if start_idx == 0 and rows:
+            first_c0 = strip_accents(str(rows[0][0] or "")).strip().lower()
+            if first_c0 in ("stt", "tt"):
+                start_idx = 1
+
+        def _nfc_str(val: Any) -> str:
+            if val is None:
+                return ""
+            s = unicodedata.normalize("NFC", str(val))
+            return re.sub(r"\s+", " ", s).strip()
+
+        def _nfc_code(val: Any) -> str:
+            s = _nfc_str(val)
+            return re.sub(r"\.0$", "", s) if s else ""
+
+        def _num(val: Any) -> float:
+            n = _parse_numeric_value(val)
+            return float(n) if n is not None else 0.0
+
+        records: list[dict[str, Any]] = []
+        for raw_r in rows[start_idx:]:
+            if not raw_r:
+                continue
+            r = list(raw_r)
+            if len(r) < 18:
+                r.extend([None] * (18 - len(r)))
+
+            stt = _nfc_code(r[0])
+            ma_cong_trinh = _nfc_code(r[1])
+            du_an = _nfc_str(r[2])
+            hang_muc = _nfc_str(r[3])
+            lenh_xuat = _nfc_str(r[4])
+            ma_cau_kien = _nfc_code(r[6])
+            quy_cach = _nfc_str(r[7])
+            chieu_dai = _nfc_code(r[8])
+            sl_can_xuat = round(_num(r[9]), 3)
+            kl_rieng_raw = _num(r[10])
+            kl_tong_raw = _num(r[11])
+            noi_di = _nfc_str(r[12])
+            noi_den = _nfc_str(r[13])
+            noi_dung = _nfc_str(r[14])
+            ghi_chu = _nfc_str(r[15])
+            sl_xuat_thuc_te = round(_num(r[16]), 3)
+            so_xe = _nfc_code(r[17])
+
+            if not du_an and not ma_cong_trinh and not lenh_xuat and not ma_cau_kien and sl_can_xuat <= 0:
+                continue
+
+            # Nếu nguồn CSV làm tròn K nhưng L (KL TỔNG) có phần lẻ với J > 0 và |L/J - K| <= 1.0 -> dùng L/J
+            kl_rieng = kl_rieng_raw
+            if sl_can_xuat > 0 and kl_tong_raw > 0:
+                derived = kl_tong_raw / sl_can_xuat
+                if kl_rieng <= 0 or (abs(derived - kl_rieng) <= 1.0 and abs(kl_rieng - round(kl_rieng)) < 1e-9 and abs(derived - round(derived)) > 1e-6):
+                    kl_rieng = derived
+            kl_rieng_stored = round(kl_rieng, 4)
+
+            kl_can_xuat = round(kl_tong_raw if kl_tong_raw > 0 else sl_can_xuat * kl_rieng, 3)
+
+            if sl_can_xuat > 0 and abs(sl_xuat_thuc_te - sl_can_xuat) < 1e-6:
+                kl_xuat_thuc_te = kl_can_xuat
+            else:
+                kl_xuat_thuc_te = round(sl_xuat_thuc_te * kl_rieng, 3)
+
+            sl_con_lai = round(max(0.0, sl_can_xuat - sl_xuat_thuc_te), 3)
+            kl_con_lai = round(max(0.0, kl_can_xuat - kl_xuat_thuc_te), 3)
+            sl_xuat_vuot = round(max(0.0, sl_xuat_thuc_te - sl_can_xuat), 3)
+            tien_do_pct = round(min(100.0, (sl_xuat_thuc_te * 100.0 / sl_can_xuat)), 2) if sl_can_xuat > 0 else 0.0
+
+            if sl_can_xuat <= 0:
+                trang_thai_xuat = "Chưa có SL"
+            elif sl_xuat_thuc_te > sl_can_xuat + 1e-6:
+                trang_thai_xuat = "Xuất vượt"
+            elif abs(sl_xuat_thuc_te - sl_can_xuat) <= 1e-6:
+                trang_thai_xuat = "Đã xuất đủ"
+            elif sl_xuat_thuc_te > 1e-6:
+                trang_thai_xuat = "Đang xuất dở"
+            else:
+                trang_thai_xuat = "Chưa xuất"
+
+            search_norm = strip_accents(
+                f"{ma_cong_trinh} {du_an} {hang_muc} {lenh_xuat} {ma_cau_kien} "
+                f"{quy_cach} {noi_di} {noi_den} {noi_dung} {ghi_chu} {so_xe} {trang_thai_xuat}"
+            )
+            records.append(
+                {
+                    "stt": stt,
+                    "ma_cong_trinh": ma_cong_trinh,
+                    "du_an": du_an,
+                    "hang_muc": hang_muc,
+                    "lenh_xuat": lenh_xuat,
+                    "ma_cau_kien": ma_cau_kien,
+                    "quy_cach": quy_cach,
+                    "chieu_dai": chieu_dai,
+                    "sl_can_xuat": sl_can_xuat,
+                    "kl_rieng": kl_rieng_stored,
+                    "kl_can_xuat": kl_can_xuat,
+                    "sl_xuat_thuc_te": sl_xuat_thuc_te,
+                    "kl_xuat_thuc_te": kl_xuat_thuc_te,
+                    "sl_con_lai": sl_con_lai,
+                    "kl_con_lai": kl_con_lai,
+                    "sl_xuat_vuot": sl_xuat_vuot,
+                    "tien_do_pct": tien_do_pct,
+                    "trang_thai_xuat": trang_thai_xuat,
+                    "noi_di": noi_di,
+                    "noi_den": noi_den,
+                    "noi_dung": noi_dung,
+                    "ghi_chu": ghi_chu,
+                    "so_xe": so_xe,
+                    "_search_norm": search_norm,
+                }
+            )
+        return records
+
+    def _ingest_pkl_danh_muc(
+        self,
+        cur: sqlite3.Cursor,
+        rows: list[tuple[Any, ...]],
+        now_iso: str,
+    ) -> dict[str, Any] | None:
+        """Nạp bảng sạch pkl_danh_muc từ tab DANH MỤC PKL (chỉ ghi đè khi đọc được dữ liệu thật để bảo vệ bản CloudCache)."""
+        records = self._parse_pkl_danh_muc_rows(rows)
+        if not records:
+            return None
+        cur.execute('DROP TABLE IF EXISTS "pkl_danh_muc"')
+        cur.execute(
+            """
+            CREATE TABLE "pkl_danh_muc" (
+                _row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                stt TEXT NOT NULL,
+                ma_cong_trinh TEXT NOT NULL,
+                du_an TEXT NOT NULL,
+                hang_muc TEXT NOT NULL,
+                lenh_xuat TEXT NOT NULL,
+                ma_cau_kien TEXT NOT NULL,
+                quy_cach TEXT NOT NULL,
+                chieu_dai TEXT NOT NULL,
+                sl_can_xuat REAL NOT NULL,
+                kl_rieng REAL NOT NULL,
+                kl_can_xuat REAL NOT NULL,
+                sl_xuat_thuc_te REAL NOT NULL,
+                kl_xuat_thuc_te REAL NOT NULL,
+                sl_con_lai REAL NOT NULL,
+                kl_con_lai REAL NOT NULL,
+                sl_xuat_vuot REAL NOT NULL,
+                tien_do_pct REAL NOT NULL,
+                trang_thai_xuat TEXT NOT NULL,
+                noi_di TEXT NOT NULL,
+                noi_den TEXT NOT NULL,
+                noi_dung TEXT NOT NULL,
+                ghi_chu TEXT NOT NULL,
+                so_xe TEXT NOT NULL,
+                _search_norm TEXT NOT NULL
+            )
+            """
+        )
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_du_an ON "pkl_danh_muc"(du_an)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_lenh_xuat ON "pkl_danh_muc"(lenh_xuat)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_ma_ct ON "pkl_danh_muc"(ma_cong_trinh)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_trang_thai ON "pkl_danh_muc"(trang_thai_xuat)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_pkl_search ON "pkl_danh_muc"(_search_norm)')
+        cur.executemany(
+            """
+            INSERT INTO "pkl_danh_muc" (
+                stt, ma_cong_trinh, du_an, hang_muc, lenh_xuat, ma_cau_kien,
+                quy_cach, chieu_dai, sl_can_xuat, kl_rieng, kl_can_xuat,
+                sl_xuat_thuc_te, kl_xuat_thuc_te, sl_con_lai, kl_con_lai,
+                sl_xuat_vuot, tien_do_pct, trang_thai_xuat,
+                noi_di, noi_den, noi_dung, ghi_chu, so_xe, _search_norm
+            ) VALUES (
+                :stt, :ma_cong_trinh, :du_an, :hang_muc, :lenh_xuat, :ma_cau_kien,
+                :quy_cach, :chieu_dai, :sl_can_xuat, :kl_rieng, :kl_can_xuat,
+                :sl_xuat_thuc_te, :kl_xuat_thuc_te, :sl_con_lai, :kl_con_lai,
+                :sl_xuat_vuot, :tien_do_pct, :trang_thai_xuat,
+                :noi_di, :noi_den, :noi_dung, :ghi_chu, :so_xe, :_search_norm
+            )
+            """,
+            records,
+        )
+        cols_meta = [
+            {"name": "stt", "type": "TEXT", "label": "STT"},
+            {"name": "ma_cong_trinh", "type": "TEXT", "label": "Mã công trình"},
+            {"name": "du_an", "type": "TEXT", "label": "Dự án"},
+            {"name": "hang_muc", "type": "TEXT", "label": "Hạng mục"},
+            {"name": "lenh_xuat", "type": "TEXT", "label": "Lệnh xuất"},
+            {"name": "ma_cau_kien", "type": "TEXT", "label": "Mã cấu kiện"},
+            {"name": "quy_cach", "type": "TEXT", "label": "Quy cách"},
+            {"name": "chieu_dai", "type": "TEXT", "label": "Dài"},
+            {"name": "sl_can_xuat", "type": "REAL", "label": "SL cần xuất"},
+            {"name": "kl_rieng", "type": "REAL", "label": "KL riêng (kg)"},
+            {"name": "kl_can_xuat", "type": "REAL", "label": "KL cần xuất (kg)"},
+            {"name": "sl_xuat_thuc_te", "type": "REAL", "label": "SL xuất thực tế"},
+            {"name": "kl_xuat_thuc_te", "type": "REAL", "label": "KL xuất thực tế (kg)"},
+            {"name": "sl_con_lai", "type": "REAL", "label": "SL còn lại"},
+            {"name": "kl_con_lai", "type": "REAL", "label": "KL còn lại (kg)"},
+            {"name": "sl_xuat_vuot", "type": "REAL", "label": "SL xuất vượt"},
+            {"name": "tien_do_pct", "type": "REAL", "label": "Tiến độ (%)"},
+            {"name": "trang_thai_xuat", "type": "TEXT", "label": "Trạng thái xuất"},
+            {"name": "noi_di", "type": "TEXT", "label": "Nơi đi"},
+            {"name": "noi_den", "type": "TEXT", "label": "Nơi đến"},
+            {"name": "noi_dung", "type": "TEXT", "label": "Nội dung"},
+            {"name": "ghi_chu", "type": "TEXT", "label": "Ghi chú"},
+            {"name": "so_xe", "type": "TEXT", "label": "Số xe"},
+        ]
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO _catalog_tables (table_name, sheet_name, source_file, row_count, columns_json, synced_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "pkl_danh_muc",
+                "DANH MỤC PKL — PKL XUẤT HÀNG NMVT",
+                "Google Sheets: PKL XUẤT HÀNG NMVT",
+                len(records),
+                json.dumps(cols_meta, ensure_ascii=False),
+                now_iso,
+            ),
+        )
+        return {
+            "table_name": "pkl_danh_muc",
+            "sheet_name": "DANH MỤC PKL — PKL XUẤT HÀNG NMVT",
+            "row_count": len(records),
+        }
+
     async def _download_via_csv_tabs(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
         """Tải từng tab Google Sheets qua export?format=csv&gid=...; xử lý êm HTTP 401/403 (sheet chưa bật xem qua link) không crash."""
         sid = item["sheet_id"]
@@ -3123,7 +3431,7 @@ class WarehouseDataEngine:
             if item.get("slug")
         )
         core_lan_prefixes = ("lan_bc_", "lan_vp_")
-        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "hr_diem_danh", "pr_theo_doi", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
+        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "hr_diem_danh", "pr_theo_doi", "pkl_danh_muc", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
 
         def _is_core_table(tname: str) -> bool:
             if tname in core_exact:

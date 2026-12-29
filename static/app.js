@@ -1497,6 +1497,7 @@ const STATUS_BADGE_MAP = {
   "nghỉ không phép": "badge-red",
   "nghỉ ốm": "badge-red",
   "chưa kéo po": "badge-red",
+  "chưa xuất": "badge-red",
   "trễ": "badge-red",
   "sắp hết &amp; cận date": "badge-amber",
   "sắp hết hàng": "badge-amber",
@@ -1508,8 +1509,10 @@ const STATUS_BADGE_MAP = {
   "nghỉ phép": "badge-amber",
   "nghỉ chế độ": "badge-amber",
   "chưa về": "badge-amber",
+  "đang xuất dở": "badge-amber",
   "nghỉ": "badge-amber",
   "hoàn thành": "badge-green",
+  "đã xuất đủ": "badge-green",
   "đủ tồn": "badge-green",
   "đạt chuẩn": "badge-green",
   "khớp tồn": "badge-green",
@@ -1522,10 +1525,11 @@ const STATUS_BADGE_MAP = {
   "tăng ca xuyên đêm": "badge-blue",
   "nghỉ thai sản": "badge-blue",
   "đang về": "badge-blue",
+  "xuất vượt": "badge-blue",
 };
 
 const STATUS_BADGE_RE =
-  /(<[^>]+>)|(?<![\p{L}\p{N}_])(Sắp hết &amp; Cận date|Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép|Nghỉ không phép|Chưa kéo PO|Nghỉ thai sản|Nghỉ chế độ|Nghỉ phép|Nghỉ ốm|Sắp hết hàng|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Chưa về|Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ|Đi làm|Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm|Đang về|Nghỉ|Trễ)(?![\p{L}\p{N}_])/giu;
+  /(<[^>]+>)|(?<![\p{L}\p{N}_])(Sắp hết &amp; Cận date|Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép|Nghỉ không phép|Chưa kéo PO|Nghỉ thai sản|Nghỉ chế độ|Nghỉ phép|Nghỉ ốm|Đang xuất dở|Đã xuất đủ|Chưa xuất|Xuất vượt|Sắp hết hàng|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Chưa về|Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ|Đi làm|Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm|Đang về|Nghỉ|Trễ)(?![\p{L}\p{N}_])/giu;
 
 function decorateWarehouseStatus(cellHtml) {
   return String(cellHtml || "").replace(STATUS_BADGE_RE, (full, tag, status) => {
@@ -1640,8 +1644,8 @@ function renderMarkdown(md) {
         rows.push(parseCells(lines[i]));
         i++;
       }
-      // Cột số: mọi ô không rỗng đều là số → căn phải (KHÔNG áp dụng cho cột Mã VT / Số PR / Lô / Batch / MSNV / Ngày)
-      const TEXT_CODE_HDR_RE = /(?:^|[\s_/(-])(mã|ma|material|lô|lo|batch|msnv|wbs|po|số pr|so pr|mã pr|ma pr|mvt|ngày|date)(?:$|[\s_/):-])|^pr$/i;
+      // Cột số: mọi ô không rỗng đều là số → căn phải (KHÔNG áp dụng cho cột Mã VT / Số PR / Lệnh xuất / Lô / Batch / MSNV / Ngày)
+      const TEXT_CODE_HDR_RE = /(?:^|[\s_/(-])(mã|ma|material|lô|lo|batch|msnv|wbs|po|số pr|so pr|mã pr|ma pr|lệnh xuất|lenh xuat|số lệnh|so lenh|mã ct|ma ct|mã ck|ma ck|số xe|so xe|mvt|ngày|date)(?:$|[\s_/):-])|^pr$/i;
       const numericCols = headers.map((hdr, idx) => {
         if (TEXT_CODE_HDR_RE.test(String(hdr || "").trim())) return false;
         const vals = rows.map((r) => (r[idx] || "").replace(/\*\*/g, "").trim()).filter((v) => v && v !== "-");

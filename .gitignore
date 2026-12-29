@@ -10,6 +10,8 @@ dist_build/
 # Secrets & local runtime cache (NEVER push to Public GitHub)
 .env
 data/sap_config.json
+data/*.db
+data/*.db-*
 data/warehouse_cache.db
 data/warehouse_cache.db-*
 data/desktop_app.log

@@ -34,18 +34,21 @@ RE_MD_CODE = re.compile(r"`([^`]+)`")
 RE_FORBIDDEN_SHEET = re.compile(r"[\[\]:*?/\\]")
 RE_ILLEGAL_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
-# Column name hints that should stay as TEXT (IDs, material codes, batches, PR/PO/WBS, dates, phone numbers, clock timestamps)
+# Column name hints that should stay as TEXT (IDs, material codes, batches, PR/PO/WBS, PKL codes, dates, phone numbers, clock timestamps)
 RE_TEXT_COL_HINT = re.compile(
     r"(?:^|[\s_/(-])("
-    r"ma|ma vt|ma vat tu|ma hang|ma lo|ma pr|material|sku|code|msnv|"
+    r"ma|ma vt|ma vat tu|ma hang|ma lo|ma pr|ma cong trinh|ma ct|ma cau kien|ma ck|material|sku|code|msnv|"
     r"lo|so lo|lo hang|batch|"
-    r"wbs|po|so po|pr|so pr|so phieu|so ib|chung tu|mvt|"
+    r"wbs|po|so po|pr|so pr|so phieu|so ib|chung tu|mvt|lenh xuat|so lenh|quy cach|so xe|"
     r"ngay|date|sdt|dien thoai|phone|gio vao|gio ra|gio quet|thoi gian"
     r")(?:$|[\s_/):-])",
     re.IGNORECASE,
 )
 RE_QTY_COL_OVERRIDE = re.compile(
-    r"(?:^|[\s_/(-])(sl|so luong|tong|ton|blocked|kha dung|chenh lech|gia|thanh tien)(?:$|[\s_/):-])",
+    r"(?:^|[\s_/(-])("
+    r"sl|so luong|tong|ton|blocked|kha dung|chenh lech|gia|thanh tien|"
+    r"kl|khoi luong|kl rieng|can xuat|thuc te|con lai|xuat vuot|tien do|ty le"
+    r")(?:$|[\s_/):-])",
     re.IGNORECASE,
 )
 
