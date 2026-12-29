@@ -237,7 +237,7 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "execute_readonly_sql",
-        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 9 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh, v_theo_doi_pr) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
+        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 10 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh, v_theo_doi_pr, v_no_phieu_thep) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -822,7 +822,7 @@ Mốc thời gian chính xác: {date_ctx}
   4. **Đề xuất hành động cụ thể:** 1–2 gợi ý thực tế sát nghiệp vụ.
 - **Coreference / Workspace / Chart / Tự sửa SQL**: Đọc kỹ lịch sử chat khi hỏi nối tiếp; chỉ dùng `[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]` khi hỏi *"file này/sheet này/vùng đang chọn"*; chỉ xuất `chart-json` khi yêu cầu vẽ biểu đồ hoặc chạy `/abc`, `/baocao`. Nếu SQL trả `0` dòng kèm `zero_row_diagnostics`, đọc mẫu và tự sửa SQL ngay (lọc ngày bằng `LIKE`, không dùng `=`). Không hứa *"để mình kiểm tra lại"*.
 
-### 2. LUẬT THÉP & 9 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
+### 2. LUẬT THÉP & 10 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
 > ⚠️ **LUẬT THÉP TỒN KHO**: MỌI câu hỏi **TỒN KHO / CÒN BAO NHIÊU** → **CHỈ truy vấn `v_ton_kho` hoặc `search_materials`**. **CẤM TUYỆT ĐỐI** tự tính tồn từ `v_giao_dich` hay bảng thô!
 
 1. **`v_ton_kho`** *(Tồn SAP ZMM07 + thực tế 3 kho)*: `kho, sheet, loai_ton, ma_vt, ten_vt, nhom_vt, batch, tong_ton (= UU+Blocked), ton_kha_dung, ton_blocked, ton_thuc_te, dvt, so_tam_quy_doi, dvt_quy_doi, du_an, vi_tri, sloc, plant, mang_thep`. Trừ khi hỏi `'Blocked'`, luôn báo `tong_ton` kèm `so_tam_quy_doi` + `dvt_quy_doi`.
@@ -834,6 +834,7 @@ Mốc thời gian chính xác: {date_ctx}
 7. **`v_ke_hoach_tuan`**: `tab_nhan_su, ma_nv, vi_tri, trang_thai_cv, tuan_bao_cao, ten_cong_viec, nguoi_phu_trach, nguoi_ho_tro, du_an, ngay_bat_dau, ngay_ket_thuc, trang_thai, tien_do_pct, trang_thai_ban_giao, con_lai_ngay, ghi_chu`. **BẮT BUỘC** lọc `vn_norm(tab_nhan_su) LIKE '%...%'` (KHÔNG lọc `nguoi_phu_trach`).
 8. **`v_diem_danh`** *(Báo cáo đi làm TRƯỚC KHI có vân tay — tab `ChamCong`)*: `ngay, ma_nv, ho_ten, vi_tri, bo_phan, trang_thai ('Đi làm'/'Nghỉ'), nguoi_ho_tro (người làm thay), cong_viec, ghi_chu (lý do nghỉ)`. Ngày chưa có vân tay → `v_diem_danh` chính; ngày đã có vân tay → `v_cham_cong_van_tay` chính + đối chiếu `v_diem_danh`.
 9. **`v_theo_doi_pr`** *(Theo dõi Đề nghị mua hàng PR — Kho VTP, tab `theo dõi PR`)*: `stt, ngay_pr, so_pr (17xxxxxxxx), du_an, ma_vt, ten_vt, dvt, batch, so_luong_pr, noi_giao_hang, nguoi_de_nghi, nguoi_mua_hang, ghi_chu, sl_ve_chua_po, sl_da_nhap_kho, sl_chua_ve, ngay_kiem_tra, trang_thai, chi_tiet_trang_thai ('chưa kéo PO'...)`.
+10. **`v_no_phieu_thep`** *(Nợ phiếu xuất thép theo tấm/cây — Kho Thép, tab `Thép` + `TienDo_DB`)*: `ngay_phieu, so_phieu (49xxxxxxxx), so_lenh, du_an, ma_vt, ten_vt, batch, kl_kg, sl_phieu, sl_da_cap, sl_con_no, dvt (TAM/CAY), trang_thai_cap ('Chưa cấp'|'Còn nợ'|'Đã cấp đủ'), vi_tri_xuong, vi_tri_xuat, lan_cap_gan_nhat, lich_su_cap`. Dùng cho mọi câu hỏi nợ tấm/cây theo phiếu xuất thép, số lệnh sản xuất hoặc tiến độ cấp thép.
 
 ### 3. BẢNG BỔ SUNG, BẢNG ĐỘNG & TÀI LIỆU SOP:
 - **Bảng chính thức**: `hr_nhan_su` (24 nhân sự Phòng Kho; CCCD & BHXH không nạp vì bảo mật), `kh_du_an` (25 dự án), `kh_quy_dinh_tuan`, `gs_tandung_thep_tan_dung`, `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`, `gs_tonghop_danhmuc` (hệ số quy đổi sơn/keo).
@@ -1284,6 +1285,7 @@ Mốc thời gian chính xác: {date_ctx}
         "truy xuat", "nguon goc", "vong doi", "timeline", "lich su lo",
         "theo doi pr", "so pr", "keo po", "chua keo po", "chua po", "nguoi mua hang", "de nghi mua",
         "pr tre", "pr nao", "pr hoan thanh", "pr chua ve", "thy linh", "bich tram", "dieu thanh", "huyen vy", "pham thi truyen",
+        "no phieu", "con no", "chua cap", "da cap", "tien do cap", "phieu thep", "so lenh", "tiendo_db",
     )
 
     _GENERAL_NON_WH_CUES = (
@@ -1368,6 +1370,7 @@ Mốc thời gian chính xác: {date_ctx}
             "tang ca", "lam them gio", "overtime", "ke hoach", "ton kho", "nhap xuat",
             "xuat nhap", "xuat kho", "nhap kho", "giao dich", "mb51", "zmm07",
             "theo doi pr", "so pr", "keo po", "nguoi mua hang", "de nghi mua",
+            "no phieu", "con no", "tien do cap", "chua cap", "phieu thep",
             "cong no", "vo khi", "quy trinh", "sop", "sap",
         )
         if any(t in norm for t in explicit_topics) or re.search(r"\b(?:ot|pr|17\d{8})\b", norm):
@@ -1378,7 +1381,8 @@ Mốc thời gian chính xác: {date_ctx}
         )
         has_staff_only = bool(self._match_pk_staff_names(norm, raw_message=message, allow_single_token=True))
         has_pr_sub_filter = any(k in norm for k in ("hoan thanh", "chua ve", "chua po", "thy linh", "bich tram", "dieu thanh", "huyen vy", "truyen")) or bool(re.search(r"\btre\b", norm))
-        if not (has_time_only or has_staff_only or has_pr_sub_filter):
+        has_slip_followup = bool(re.search(r"\b49\d{8}\b", norm))
+        if not (has_time_only or has_staff_only or has_pr_sub_filter or has_slip_followup):
             return ""
 
         # Tìm lượt user gần nhất có nêu rõ chủ đề (bỏ qua các câu nối tiếp thuần ngày/tên trước đó như "ngày 22")
@@ -1393,6 +1397,8 @@ Mốc thời gian chính xác: {date_ctx}
         if not anchor_norm:
             return ""
 
+        if any(k in anchor_norm for k in ("no phieu", "con no", "tien do cap", "chua cap", "phieu thep")) and not any(k in anchor_norm for k in ("vo khi", "argon", "co2", "oxy", "gas")):
+            return f"nợ phiếu thép {message}".strip()
         if any(k in anchor_norm for k in ("theo doi pr", "so pr", "keo po", "nguoi mua hang", "de nghi mua")) or re.search(r"\b(?:pr|17\d{8})\b", anchor_norm):
             return f"theo dõi PR {message}".strip()
 
@@ -1718,7 +1724,13 @@ Mốc thời gian chính xác: {date_ctx}
             any(k in norm for k in ("xu huong", "bien dong", "nhap xuat", "xuat nhap", "bao cao", "tong hop", "tinh hinh", "nhap", "xuat"))
             or bool(re.search(r"\bnx\b", norm))
         )
-        if period and period_intent and "ton kho" not in norm and not (is_vtp_alloc_intent or is_gas_debt_intent or is_hr_attendance_intent or is_doc_intent):
+        is_steel_debt_early = (
+            not is_doc_intent
+            and not is_gas_debt_intent
+            and any(k in norm for k in ("no phieu", "con no", "phieu thep", "chua cap", "tien do cap", "cap du chua", "da cap bao nhieu", "tiendo_db"))
+        )
+        is_pr_early = not is_doc_intent and (bool(re.search(r"\b(?:pr|17\d{8})\b", norm)) or any(k in norm for k in ("theo doi pr", "so pr", "de nghi mua", "keo po", "chua po")))
+        if period and period_intent and "ton kho" not in norm and not (is_vtp_alloc_intent or is_gas_debt_intent or is_hr_attendance_intent or is_doc_intent or is_steel_debt_early or is_pr_early):
             m_code_p = re.search(r"\b((?!20[12]\d[01]\d[0-3]\d)[1-9]\d{7})\b", norm)
             kw_p = m_code_p.group(1) if m_code_p else self._clean_keyword(
                 re.sub(
@@ -1837,6 +1849,116 @@ Mốc thời gian chính xác: {date_ctx}
             res, brief = self._execute_tool("search_images_and_pdfs", {"keyword": kw_img, "limit": 20})
             traces.append({"tool": "search_images_and_pdfs", "label": TOOL_LABELS_VN["search_images_and_pdfs"], "arguments": {"keyword": kw_img}, "summary": f"⚡ {brief}"})
             blocks.append(f"[Danh sách Hình ảnh & Chứng từ PDF (hãy hiển thị link Markdown bấm được)]:\n{self._dump_compact(res)}")
+
+        # 0b. Nợ Phiếu Xuất Thép theo tấm/cây (View #10 v_no_phieu_thep — Kho Thép: tab Thép + TienDo_DB)
+        # Đặt TRƯỚC Section 1 (get_slip_details) để câu hỏi nợ phiếu 49xxxxxxxx trả chuẩn số tấm/cây còn nợ!
+        steel_slip_m = re.search(r"\b(49\d{8})\b", norm)
+        steel_lenh_m = re.search(r"\b(?:so\s+lenh|lenh|reservation)\s*[:#]?\s*(\d{4,10})\b", norm)
+        is_steel_debt_q = (
+            not is_doc_intent
+            and not is_gas_debt_intent
+            and (
+                any(k in norm for k in ("no phieu", "con no", "phieu thep", "chua cap", "tien do cap", "cap du chua", "da cap bao nhieu", "tiendo_db"))
+                or (bool(steel_slip_m) and any(k in norm for k in ("no", "chua cap", "da cap", "tien do", "tam", "cay", "thep")))
+                or bool(steel_lenh_m)
+            )
+        )
+        if is_steel_debt_q and self._has_sqlite_object("v_no_phieu_thep"):
+            try:
+                sd_cols = (
+                    "ngay_phieu, so_phieu, so_lenh, du_an, ma_vt, ten_vt, batch, kl_kg, "
+                    "sl_phieu, sl_da_cap, sl_con_no, dvt, trang_thai_cap, vi_tri_xuong, vi_tri_xuat, lan_cap_gan_nhat, lich_su_cap"
+                )
+                where_sd = ["1=1"]
+                has_specific_slip_or_lenh = False
+                if steel_slip_m:
+                    where_sd.append(f"so_phieu = '{steel_slip_m.group(1)}'")
+                    has_specific_slip_or_lenh = True
+                if steel_lenh_m:
+                    where_sd.append(f"so_lenh = '{steel_lenh_m.group(1)}'")
+                    has_specific_slip_or_lenh = True
+                ma_vt_sd_m = re.search(r"\b((?!20[12]\d[01]\d[0-3]\d)(?!17\d{8})[1-9]\d{7})\b", norm)
+                if ma_vt_sd_m:
+                    where_sd.append(f"ma_vt = '{ma_vt_sd_m.group(1)}'")
+
+                # Lọc theo tháng / ngày nếu hỏi tổng hợp theo kỳ (VD: "trong tháng 12")
+                if not has_specific_slip_or_lenh:
+                    vn_td_sd = dt.datetime.now(dt.timezone(dt.timedelta(hours=7))).date()
+                    m_dmy_sd = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
+                    if m_dmy_sd:
+                        dd_s, mm_s = int(m_dmy_sd.group(1)), int(m_dmy_sd.group(2))
+                        yy_s = (2000 + int(m_dmy_sd.group(3)) if int(m_dmy_sd.group(3)) < 100 else int(m_dmy_sd.group(3))) if m_dmy_sd.group(3) else vn_td_sd.year
+                        if 1 <= mm_s <= 12 and 1 <= dd_s <= 31:
+                            where_sd.append(f"ngay_phieu = '{yy_s:04d}-{mm_s:02d}-{dd_s:02d}'")
+                    elif "thang nay" in norm:
+                        where_sd.append(f"ngay_phieu LIKE '{vn_td_sd.year:04d}-{vn_td_sd.month:02d}%'")
+                    elif "thang truoc" in norm:
+                        pm_s = vn_td_sd.replace(day=1) - dt.timedelta(days=1)
+                        where_sd.append(f"ngay_phieu LIKE '{pm_s.year:04d}-{pm_s.month:02d}%'")
+                    else:
+                        m_mo_sd = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", norm)
+                        if m_mo_sd and 1 <= int(m_mo_sd.group(1)) <= 12:
+                            mm_s = int(m_mo_sd.group(1))
+                            yy_s = (2000 + int(m_mo_sd.group(2)) if int(m_mo_sd.group(2)) < 100 else int(m_mo_sd.group(2))) if m_mo_sd.group(2) else vn_td_sd.year
+                            where_sd.append(f"ngay_phieu LIKE '{yy_s:04d}-{mm_s:02d}%'")
+
+                    # Lọc theo tên dự án nếu có (khớp trực tiếp với danh sách dự án thật trong v_no_phieu_thep)
+                    m_proj_sd = re.search(r"\b(?:du an|cong trinh)\s+([a-z0-9\s\-]{2,35}?)(?:\s+(?:dang|con|no|co|phieu|bao nhieu|la|trong|thang)\b|$)", norm)
+                    if m_proj_sd:
+                        proj_kw = m_proj_sd.group(1).strip()
+                        if proj_kw and len(proj_kw) >= 2:
+                            safe_pk = proj_kw.replace("'", "''")
+                            where_sd.append(f"vn_norm(du_an) LIKE '%{safe_pk}%'")
+
+                    # Mặc định chỉ lấy các dòng còn nợ khi hỏi danh sách phiếu đang còn nợ / chưa cấp
+                    if any(k in norm for k in ("con no", "dang no", "no phieu", "chua cap", "phieu thep")):
+                        where_sd.append("sl_con_no > 0")
+
+                w_sd_sql = " AND ".join(where_sd)
+                sd_sum_res = self.data_engine.execute_readonly_sql(
+                    f"SELECT COUNT(*) AS so_dong, COUNT(DISTINCT so_phieu) AS so_phieu, "
+                    f"ROUND(SUM(sl_phieu), 3) AS tong_sl_phieu, ROUND(SUM(sl_da_cap), 3) AS tong_sl_da_cap, "
+                    f"ROUND(SUM(sl_con_no), 3) AS tong_sl_con_no, "
+                    f"SUM(CASE WHEN trang_thai_cap = 'Chưa cấp' THEN 1 ELSE 0 END) AS so_chua_cap, "
+                    f"SUM(CASE WHEN trang_thai_cap = 'Còn nợ' THEN 1 ELSE 0 END) AS so_con_no, "
+                    f"SUM(CASE WHEN trang_thai_cap = 'Đã cấp đủ' THEN 1 ELSE 0 END) AS so_da_cap_du "
+                    f"FROM v_no_phieu_thep WHERE {w_sd_sql}"
+                )
+                sd_rows_res = self.data_engine.execute_readonly_sql(
+                    f"SELECT {sd_cols} FROM v_no_phieu_thep WHERE {w_sd_sql} "
+                    f"ORDER BY sl_con_no DESC, ngay_phieu DESC, so_phieu DESC LIMIT 40"
+                )
+                sd_rows = sd_rows_res.get("rows", [])
+                sd_stats = (sd_sum_res.get("rows") or [{}])[0]
+                if sd_rows:
+                    sd_payload: dict[str, Any] = {
+                        "tong_hop": sd_stats,
+                        "chi_tiet_dong_vat_tu": sd_rows,
+                    }
+                    if not has_specific_slip_or_lenh and int(sd_stats.get("so_phieu") or 0) > 1:
+                        grp_res = self.data_engine.execute_readonly_sql(
+                            f"SELECT ngay_phieu, so_phieu, du_an, COUNT(*) AS so_ma_no, "
+                            f"ROUND(SUM(sl_phieu), 2) AS sl_phieu, ROUND(SUM(sl_da_cap), 2) AS sl_da_cap, "
+                            f"ROUND(SUM(sl_con_no), 2) AS sl_con_no, MAX(dvt) AS dvt, MAX(trang_thai_cap) AS trang_thai "
+                            f"FROM v_no_phieu_thep WHERE {w_sd_sql} "
+                            f"GROUP BY ngay_phieu, so_phieu, du_an ORDER BY ngay_phieu DESC, sl_con_no DESC LIMIT 30"
+                        )
+                        sd_payload["tong_hop_theo_so_phieu"] = grp_res.get("rows", [])
+                    tr_sd = {
+                        "tool": "execute_readonly_sql",
+                        "label": "🔩 Tra cứu Nợ Phiếu Xuất Thép (v_no_phieu_thep)",
+                        "arguments": {"view": "v_no_phieu_thep", "so_phieu": steel_slip_m.group(1) if steel_slip_m else "", "so_lenh": steel_lenh_m.group(1) if steel_lenh_m else ""},
+                        "summary": f"⚡ Nợ phiếu thép (v_no_phieu_thep): {sd_stats.get('so_phieu', 0)} phiếu / {sd_stats.get('so_dong', len(sd_rows))} dòng (còn nợ {sd_stats.get('tong_sl_con_no', 0)})",
+                    }
+                    return (
+                        f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n"
+                        f"[Dữ liệu Nợ Phiếu Xuất Thép theo Tấm/Cây (`v_no_phieu_thep` — Google Sheet Kho Thép, tab `Thép` & `TienDo_DB`) — trình bày rõ Số phiếu, Số lệnh, Ngày, Dự án, Mã/Tên VT, Batch, SL Phiếu, SL Đã cấp, **SL Còn nợ (tấm/cây)**, Trạng thái (`Chưa cấp`/`Còn nợ`/`Đã cấp đủ`), Lịch sử cấp]:\n"
+                        f"{self._dump_compact(sd_payload, max_list=40)}\n\n"
+                        f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                        [tr_sd],
+                    )
+            except Exception:
+                pass
 
         # 1. Mã phiếu kho / Số chứng từ SAP Material Document / IB / SL-000...
         slip_match = re.search(r"\b(p[nxdk][kc][-_]?\d{4}[-_]?\d+|sl-\d{5,}|49\d{8}|18\d{8}|41\d{8})\b", norm)
@@ -3272,6 +3394,7 @@ Mốc thời gian chính xác: {date_ctx}
                 ]).lower()
                 matched_any_sql_src = False
                 sql_map = (
+                    (("v_no_phieu_thep", "gs_thep_tiendo_db"), "Google Sheet Kho Thép (tab Thép & TienDo_DB)"),
                     (("v_theo_doi_pr", "pr_theo_doi"), "Google Sheet Kho VTP (tab theo dõi PR)"),
                     (("v_diem_danh", "hr_diem_danh"), "Google Sheet Báo cáo đi làm hằng ngày (tab ChamCong)"),
                     (("v_cham_cong_van_tay", "hr_cham_cong"), "BẢNG CÔNG TRỰC TIẾP (tab VAN TAY) & Quản Lý Nhân Sự.xlsm (tab Danh Sách NV)"),

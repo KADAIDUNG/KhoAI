@@ -457,7 +457,13 @@ def resolve_lan_folder_path(raw_path: str) -> str:
     if m_ip:
         host_ip, rest_rel = m_ip.group(1), m_ip.group(2)
         try:
-            res = subprocess.run(["net", "use"], capture_output=True, text=True, timeout=4)
+            res = subprocess.run(
+                ["net", "use"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
             for line in res.stdout.splitlines():
                 m_share = re.search(rf"(\\\\{re.escape(host_ip)}\\[^\s]+(?:\s+[^\s]+)*?)\s+Microsoft Windows Network", line)
                 if m_share:
@@ -1886,6 +1892,120 @@ class WarehouseDataEngine:
                     """
                 )
                 created.append("v_theo_doi_pr")
+
+            # 10. VIEW v_no_phieu_thep (Tính nợ phiếu xuất thép tấm/cây: gs_thep_thep LEFT JOIN gs_thep_tiendo_db)
+            conn.execute("DROP VIEW IF EXISTS v_no_phieu_thep")
+            if "gs_thep_thep" in tables and "gs_thep_tiendo_db" in tables:
+                td_cols = _cols("gs_thep_tiendo_db")
+                col_xuong = "vi_tri_xuong_o" if "vi_tri_xuong_o" in td_cols else ("vi_tri_xuong" if "vi_tri_xuong" in td_cols else "''")
+                col_xuat = "vi_tri_xuat_p" if "vi_tri_xuat_p" in td_cols else ("vi_tri_xuat" if "vi_tri_xuat" in td_cols else "''")
+                col_lcgn = "lan_cap_gan_nhat" if "lan_cap_gan_nhat" in td_cols else "''"
+                lan_exprs = [
+                    f"CASE WHEN TRIM(COALESCE(MAX(CAST({lc} AS TEXT)), '')) != '' THEN ' | L{i}: ' || TRIM(CAST(MAX(CAST({lc} AS TEXT)) AS TEXT)) ELSE '' END"
+                    for i, lc in enumerate(("lan_1", "lan_2", "lan_3", "lan_4", "lan_5", "lan_6", "lan_7"), start=1)
+                    if lc in td_cols
+                ]
+                lich_su_sql = (
+                    f"LTRIM({' || '.join(lan_exprs)}, ' |')" if lan_exprs else "''"
+                )
+                alt_qty_norm = (
+                    f"CASE "
+                    f"WHEN TRIM(COALESCE(CAST(alt_unit AS TEXT), '')) IN ('TAM', 'tam', 'Tam', 'CAY', 'cay', 'Cay', 'Tấm', 'tấm', 'TẤM', 'Cây', 'cây', 'CÂY') "
+                    f" AND ABS({_safe_qty('quantity_in_alt_unit')}) >= 500.0 "
+                    f" AND (ABS({_safe_qty('quantity_in_alt_unit')}) - CAST(ABS({_safe_qty('quantity_in_alt_unit')}) / 1000 AS INTEGER) * 1000.0 < 0.001 "
+                    f"      OR (ABS({_safe_qty('quantity')}) > 0 AND ABS({_safe_qty('quantity')}) / ABS({_safe_qty('quantity_in_alt_unit')}) < 30.0)) "
+                    f"THEN {_safe_qty('quantity_in_alt_unit')} / 1000.0 "
+                    f"ELSE {_safe_qty('quantity_in_alt_unit')} END"
+                )
+                dvt_norm = (
+                    "CASE TRIM(COALESCE(CAST(alt_unit AS TEXT), '')) "
+                    "WHEN 'Tấm' THEN 'TAM' WHEN 'tấm' THEN 'TAM' WHEN 'TẤM' THEN 'TAM' "
+                    "WHEN 'Cây' THEN 'CAY' WHEN 'cây' THEN 'CAY' WHEN 'CÂY' THEN 'CAY' "
+                    "ELSE UPPER(TRIM(COALESCE(CAST(alt_unit AS TEXT), ''))) END"
+                )
+                conn.execute(
+                    f"""
+                    CREATE VIEW v_no_phieu_thep AS
+                    SELECT
+                        ph.ngay_phieu,
+                        ph.so_phieu,
+                        ph.so_lenh,
+                        ph.du_an,
+                        ph.ma_vt,
+                        ph.ten_vt,
+                        ph.batch,
+                        ph.kl_kg,
+                        ph.sl_phieu,
+                        ROUND(COALESCE(td.sl_da_cap_n, 0.0), 3) AS sl_da_cap,
+                        CASE
+                            WHEN (ph.sl_phieu - ROUND(COALESCE(td.sl_da_cap_n, 0.0), 3)) > 0.001
+                            THEN ROUND(ph.sl_phieu - ROUND(COALESCE(td.sl_da_cap_n, 0.0), 3), 3)
+                            ELSE 0.0
+                        END AS sl_con_no,
+                        ph.dvt,
+                        CASE
+                            WHEN ROUND(COALESCE(td.sl_da_cap_n, 0.0), 3) <= 0.001 AND ph.sl_phieu > 0.001 THEN 'Chưa cấp'
+                            WHEN (ph.sl_phieu - ROUND(COALESCE(td.sl_da_cap_n, 0.0), 3)) > 0.001 THEN 'Còn nợ'
+                            ELSE 'Đã cấp đủ'
+                        END AS trang_thai_cap,
+                        COALESCE(td.vi_tri_xuong, '') AS vi_tri_xuong,
+                        COALESCE(td.vi_tri_xuat, '') AS vi_tri_xuat,
+                        COALESCE(td.lan_cap_gan_nhat, '') AS lan_cap_gan_nhat,
+                        COALESCE(td.lich_su_cap, '') AS lich_su_cap,
+                        TRIM(COALESCE(ph._search_norm, '') || ' ' || COALESCE(td._td_norm, '')) AS _search_norm
+                    FROM (
+                        SELECT
+                            {_cid('material_document')} AS so_phieu,
+                            COALESCE(NULLIF({_cid('reservation')}, ''), '0') AS so_lenh,
+                            {_cid('material')} AS ma_vt,
+                            UPPER(TRIM({_cid('batch')})) AS batch,
+                            {dvt_norm} AS dvt,
+                            MAX(substr(CAST(posting_date AS TEXT), 1, 10)) AS ngay_phieu,
+                            MAX(COALESCE(CAST(project_name AS TEXT), '')) AS du_an,
+                            MAX(COALESCE(CAST(material_description AS TEXT), '')) AS ten_vt,
+                            ROUND(ABS(SUM({_safe_qty('quantity')})), 3) AS kl_kg,
+                            ROUND(ABS(SUM({alt_qty_norm})), 3) AS sl_phieu,
+                            GROUP_CONCAT(COALESCE(_search_norm, ''), ' ') AS _search_norm
+                        FROM gs_thep_thep
+                        WHERE COALESCE(CAST(posting_date AS TEXT), '') != 'Posting Date'
+                          AND COALESCE(CAST(quantity AS TEXT), '') != 'Quantity'
+                          AND TRIM(COALESCE(CAST(material_document AS TEXT), '')) != ''
+                          AND ({_safe_qty('quantity')} < 0 OR {_safe_qty('quantity_in_alt_unit')} < 0)
+                        GROUP BY
+                            {_cid('material_document')},
+                            COALESCE(NULLIF({_cid('reservation')}, ''), '0'),
+                            {_cid('material')},
+                            UPPER(TRIM({_cid('batch')})),
+                            {dvt_norm}
+                    ) ph
+                    LEFT JOIN (
+                        SELECT
+                            {_cid('so_phieu')} AS so_phieu,
+                            COALESCE(NULLIF({_cid('so_lenh')}, ''), '0') AS so_lenh,
+                            {_cid('ma_vt')} AS ma_vt,
+                            UPPER(TRIM({_cid('quy_cach_batch')})) AS batch,
+                            MAX({_safe_qty('sl_da_cap_n')}) AS sl_da_cap_n,
+                            MAX(COALESCE(CAST({col_xuong} AS TEXT), '')) AS vi_tri_xuong,
+                            MAX(COALESCE(CAST({col_xuat} AS TEXT), '')) AS vi_tri_xuat,
+                            MAX(COALESCE(CAST({col_lcgn} AS TEXT), '')) AS lan_cap_gan_nhat,
+                            {lich_su_sql} AS lich_su_cap,
+                            MAX(COALESCE(_search_norm, '')) AS _td_norm
+                        FROM gs_thep_tiendo_db
+                        WHERE COALESCE(CAST(so_phieu AS TEXT), '') NOT LIKE 'Material%'
+                          AND TRIM(COALESCE(CAST(so_phieu AS TEXT), '')) != ''
+                        GROUP BY
+                            {_cid('so_phieu')},
+                            COALESCE(NULLIF({_cid('so_lenh')}, ''), '0'),
+                            {_cid('ma_vt')},
+                            UPPER(TRIM({_cid('quy_cach_batch')}))
+                    ) td
+                      ON ph.so_phieu = td.so_phieu
+                     AND ph.so_lenh = td.so_lenh
+                     AND ph.ma_vt = td.ma_vt
+                     AND ph.batch = td.batch
+                    """
+                )
+                created.append("v_no_phieu_thep")
 
             if own_conn:
                 conn.commit()

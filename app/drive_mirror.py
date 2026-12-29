@@ -16,6 +16,7 @@ DRIVE_MIRROR_CONFIG_PATH = DATA_DIR / "drive_mirror.json"
 DRIVE_CACHE_DIR = DATA_DIR / "drive_cache"
 DEFAULT_DRIVE_FOLDER_ID = "1_bCTYGesPqtE10zDbNAgW3E00-V-HS-s"
 DEFAULT_DRIVE_FOLDER_URL = "https://drive.google.com/drive/folders/1_bCTYGesPqtE10zDbNAgW3E00-V-HS-s"
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 DEFAULT_MIRROR_MAP: list[dict[str, Any]] = [
     {
@@ -196,7 +197,13 @@ class DriveMirrorEngine:
                         "desktop.ini",
                     ]
                     try:
-                        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                        proc = subprocess.run(
+                            cmd,
+                            capture_output=True,
+                            text=True,
+                            timeout=180,
+                            creationflags=_NO_WINDOW,
+                        )
                         # Robocopy exit codes 0..7 là thành công (0=không đổi, 1=đã copy, 2=đã xóa extra...)
                         ok = proc.returncode <= 7
                         results.append({"name": fname, "ok": ok, "returncode": proc.returncode, "target": str(dst)})
@@ -231,7 +238,13 @@ class DriveMirrorEngine:
                         "Thumbs.db",
                     ]
                     try:
-                        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+                        proc = subprocess.run(
+                            cmd,
+                            capture_output=True,
+                            text=True,
+                            timeout=300,
+                            creationflags=_NO_WINDOW,
+                        )
                         results.append({"name": fname, "ok": proc.returncode == 0, "returncode": proc.returncode})
                     except Exception as exc:
                         results.append({"name": fname, "ok": False, "reason": str(exc)})
@@ -315,7 +328,13 @@ class DriveMirrorEngine:
                 if use_max_age:
                     cmd.extend(["--max-age", "75d"])
                 try:
-                    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+                    proc = subprocess.run(
+                        cmd,
+                        capture_output=True,
+                        text=True,
+                        timeout=180,
+                        creationflags=_NO_WINDOW,
+                    )
                     ok = proc.returncode == 0
                     if ok:
                         any_ok = True
