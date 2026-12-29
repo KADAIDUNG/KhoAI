@@ -1288,9 +1288,11 @@ Mốc thời gian chính xác: {date_ctx}
         "theo doi pr", "so pr", "keo po", "chua keo po", "chua po", "nguoi mua hang", "de nghi mua",
         "pr tre", "pr nao", "pr hoan thanh", "pr chua ve", "thy linh", "bich tram", "dieu thanh", "huyen vy", "pham thi truyen",
         "no phieu", "con no", "chua cap", "da cap", "tien do cap", "phieu thep", "so lenh", "tiendo_db",
+        "cap thieu", "thieu thep", "thieu may tam", "thieu may cay", "con thieu",
         "pkl", "packing list", "danh muc pkl", "lenh xuat", "lxk-", "lxk ", "ma cau kien", "cau kien",
         "kl rieng", "khoi luong rieng", "sl can xuat", "so luong can xuat", "xuat thuc te", "sl xuat thuc te",
         "tien do xuat hang", "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh",
+        "xuat hang di", "check xuat hang", "kiem tra xuat hang", "xuat duoc bao nhieu",
         "xuat cau kien", "chua xuat du", "dang xuat do", "xuat vuot",
     )
 
@@ -1310,7 +1312,7 @@ Mốc thời gian chính xác: {date_ctx}
         # Nếu có bất kỳ tín hiệu kho / vật tư / phiếu / nhân sự / chấm công / tăng ca / SOP / SAP / mã VT -> KHÔNG phải câu hỏi chung
         if re.search(r"\b(1[01235]\d{6}|2[123]\d{6}|p[nxdk][kc][-_]?\d{4}[-_]?\d+|sl-\d{5,}|49\d{8}|18\d{8}|41\d{8})\b", norm):
             return False
-        if re.search(r"\b(nx|ot|pr|pkl|jd|sow|mvt|po\s*\d+|17\d{8}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|a07|r09|643|671|di la)\b", norm):
+        if re.search(r"\b(nx|ot|pr|pkl|jd|sow|mvt|po\s*\d+|17\d{8}|lenh\s*\d{4,10}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|a07|r09|643|671|di la)\b", norm):
             return False
         if any(cue in norm for cue in self._DOMAIN_SIGNAL_CUES):
             return False
@@ -1376,9 +1378,10 @@ Mốc thời gian chính xác: {date_ctx}
             "tang ca", "lam them gio", "overtime", "ke hoach", "ton kho", "nhap xuat",
             "xuat nhap", "xuat kho", "nhap kho", "giao dich", "mb51", "zmm07",
             "theo doi pr", "so pr", "keo po", "nguoi mua hang", "de nghi mua",
-            "no phieu", "con no", "tien do cap", "chua cap", "phieu thep",
-            "pkl", "packing list", "danh muc pkl", "lenh xuat", "cau kien", "dang xuat do", "xuat vuot",
+            "no phieu", "con no", "tien do cap", "chua cap", "phieu thep", "cap thieu", "con thieu",
+            "pkl", "packing list", "danh muc pkl", "lenh xuat", "cau kien",
             "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh", "tien do xuat hang",
+            "xuat hang di", "check xuat hang", "kiem tra xuat hang",
             "cong no", "vo khi", "quy trinh", "sop", "sap",
         )
         if any(t in norm for t in explicit_topics) or re.search(r"\b(?:ot|pr|pkl|17\d{8}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3})\b", norm):
@@ -1390,7 +1393,7 @@ Mốc thời gian chính xác: {date_ctx}
         has_staff_only = bool(self._match_pk_staff_names(norm, raw_message=message, allow_single_token=True))
         has_pr_sub_filter = any(k in norm for k in ("hoan thanh", "chua ve", "chua po", "thy linh", "bich tram", "dieu thanh", "huyen vy", "truyen")) or bool(re.search(r"\btre\b", norm))
         has_slip_followup = bool(re.search(r"\b49\d{8}\b", norm))
-        has_pkl_sub_filter = any(k in norm for k in ("chua xuat", "xuat du", "apec", "hung vuong", "phu quoc", "nui tuyet", "nui chua chan", "cau di bo", "cau co may", "bison", "khu s3"))
+        has_pkl_sub_filter = any(k in norm for k in ("dang xuat do", "xuat vuot", "chua xuat", "xuat du", "apec", "hung vuong", "phu quoc", "nui tuyet", "nui chua chan", "cau di bo", "cau co may", "bison", "khu s3"))
         if not (has_time_only or has_staff_only or has_pr_sub_filter or has_slip_followup or has_pkl_sub_filter):
             return ""
 
@@ -1400,15 +1403,22 @@ Mốc thời gian chính xác: {date_ctx}
             if item.get("role") != "user":
                 continue
             u_norm = re.sub(r"\s+", " ", strip_accents(str(item.get("text") or ""))).strip(" ?.!,")
-            if any(t in u_norm for t in explicit_topics) or re.search(r"\b(?:ot|pr|pkl|17\d{8}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3})\b", u_norm):
+            if (
+                any(t in u_norm for t in explicit_topics)
+                or re.search(r"\b(?:ot|pr|pkl|17\d{8}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3})\b", u_norm)
+                or (bool(re.search(r"\b(?:49\d{8}|lenh\s*\d{4,10})\b", u_norm)) and "thieu" in u_norm)
+            ):
                 anchor_norm = u_norm
                 break
         if not anchor_norm:
             return ""
 
-        if any(k in anchor_norm for k in ("pkl", "packing list", "danh muc pkl", "lenh xuat", "cau kien", "dang xuat do", "xuat vuot", "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh", "tien do xuat hang")) or re.search(r"\blxk[-_ ]?vt\d{2}/\d{2}-\d{3}\b", anchor_norm):
+        if any(k in anchor_norm for k in ("pkl", "packing list", "danh muc pkl", "lenh xuat", "cau kien", "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh", "tien do xuat hang", "xuat hang di", "check xuat hang", "kiem tra xuat hang")) or re.search(r"\blxk[-_ ]?vt\d{2}/\d{2}-\d{3}\b", anchor_norm):
             return f"PKL {message}".strip()
-        if any(k in anchor_norm for k in ("no phieu", "con no", "tien do cap", "chua cap", "phieu thep")) and not any(k in anchor_norm for k in ("vo khi", "argon", "co2", "oxy", "gas")):
+        if (
+            any(k in anchor_norm for k in ("no phieu", "con no", "tien do cap", "chua cap", "phieu thep", "cap thieu", "con thieu"))
+            or (bool(re.search(r"\b(?:49\d{8}|lenh\s*\d{4,10})\b", anchor_norm)) and "thieu" in anchor_norm)
+        ) and not any(k in anchor_norm for k in ("vo khi", "argon", "co2", "oxy", "gas")):
             return f"nợ phiếu thép {message}".strip()
         if any(k in anchor_norm for k in ("theo doi pr", "so pr", "keo po", "nguoi mua hang", "de nghi mua")) or re.search(r"\b(?:pr|17\d{8})\b", anchor_norm):
             return f"theo dõi PR {message}".strip()
@@ -1743,16 +1753,21 @@ Mốc thời gian chính xác: {date_ctx}
                     "packing list", "danh muc pkl", "lenh xuat", "ma cau kien", "cau kien",
                     "kl rieng", "khoi luong rieng", "sl can xuat", "so luong can xuat",
                     "xuat thuc te", "sl xuat thuc te", "tien do xuat hang", "bao cao xuat hang",
-                    "xuat hang du an", "xuat hang cong trinh", "xuat cau kien",
+                    "xuat hang du an", "xuat hang cong trinh", "xuat hang di",
+                    "check xuat hang", "kiem tra xuat hang", "xuat cau kien",
                     "chua xuat du", "dang xuat do", "xuat vuot",
                 ))
+                or ("xuat duoc" in norm and any(k in norm for k in ("du an", "cong trinh", "tan", "kg", "cau kien")))
             )
         )
         is_steel_debt_early = (
             not is_doc_intent
             and not is_gas_debt_intent
             and not is_pkl_early
-            and any(k in norm for k in ("no phieu", "con no", "phieu thep", "chua cap", "tien do cap", "cap du chua", "da cap bao nhieu", "tiendo_db"))
+            and (
+                any(k in norm for k in ("no phieu", "con no", "phieu thep", "chua cap", "tien do cap", "cap du chua", "da cap bao nhieu", "tiendo_db", "cap thieu", "thieu thep", "thieu may tam", "thieu may cay"))
+                or ("con thieu" in norm and any(k in norm for k in ("phieu", "thep", "tam", "cay", "lenh")))
+            )
         )
         is_pr_early = not is_doc_intent and (bool(re.search(r"\b(?:pr|17\d{8})\b", norm)) or any(k in norm for k in ("theo doi pr", "so pr", "de nghi mua", "keo po", "chua po")))
         if period and period_intent and "ton kho" not in norm and not (is_vtp_alloc_intent or is_gas_debt_intent or is_hr_attendance_intent or is_doc_intent or is_steel_debt_early or is_pr_early or is_pkl_early):
@@ -2090,9 +2105,11 @@ Mốc thời gian chính xác: {date_ctx}
         is_steel_debt_q = (
             not is_doc_intent
             and not is_gas_debt_intent
+            and not is_pkl_early
             and (
-                any(k in norm for k in ("no phieu", "con no", "phieu thep", "chua cap", "tien do cap", "cap du chua", "da cap bao nhieu", "tiendo_db"))
-                or (bool(steel_slip_m) and any(k in norm for k in ("no", "chua cap", "da cap", "tien do", "tam", "cay", "thep")))
+                any(k in norm for k in ("no phieu", "con no", "phieu thep", "chua cap", "tien do cap", "cap du chua", "da cap bao nhieu", "tiendo_db", "cap thieu", "thieu thep", "thieu may tam", "thieu may cay"))
+                or ("con thieu" in norm and any(k in norm for k in ("phieu", "thep", "tam", "cay", "lenh")))
+                or (bool(steel_slip_m) and any(k in norm for k in ("no", "thieu", "chua cap", "da cap", "tien do", "tam", "cay", "thep")))
                 or bool(steel_lenh_m)
             )
         )
@@ -2136,15 +2153,15 @@ Mốc thời gian chính xác: {date_ctx}
                             where_sd.append(f"ngay_phieu LIKE '{yy_s:04d}-{mm_s:02d}%'")
 
                     # Lọc theo tên dự án nếu có (khớp trực tiếp với danh sách dự án thật trong v_no_phieu_thep)
-                    m_proj_sd = re.search(r"\b(?:du an|cong trinh)\s+([a-z0-9\s\-]{2,35}?)(?:\s+(?:dang|con|no|co|phieu|bao nhieu|la|trong|thang)\b|$)", norm)
+                    m_proj_sd = re.search(r"\b(?:du an|cong trinh)\s+([a-z0-9\s\-]{2,35}?)(?:\s+(?:dang|con|no|thieu|co|phieu|bao nhieu|la|trong|thang)\b|$)", norm)
                     if m_proj_sd:
                         proj_kw = m_proj_sd.group(1).strip()
                         if proj_kw and len(proj_kw) >= 2:
                             safe_pk = proj_kw.replace("'", "''")
                             where_sd.append(f"vn_norm(du_an) LIKE '%{safe_pk}%'")
 
-                    # Mặc định chỉ lấy các dòng còn nợ khi hỏi danh sách phiếu đang còn nợ / chưa cấp
-                    if any(k in norm for k in ("con no", "dang no", "no phieu", "chua cap", "phieu thep")):
+                    # Mặc định chỉ lấy các dòng còn nợ khi hỏi danh sách phiếu đang còn nợ / chưa cấp / còn thiếu
+                    if any(k in norm for k in ("con no", "dang no", "no phieu", "chua cap", "phieu thep", "con thieu", "cap thieu", "thieu")):
                         where_sd.append("sl_con_no > 0")
 
                 w_sd_sql = " AND ".join(where_sd)
@@ -2163,6 +2180,32 @@ Mốc thời gian chính xác: {date_ctx}
                 )
                 sd_rows = sd_rows_res.get("rows", [])
                 sd_stats = (sd_sum_res.get("rows") or [{}])[0]
+                # Nếu hỏi nợ phiếu thép của 1 mã VT / dự án / phiếu cụ thể mà sl_con_no > 0 trả 0 dòng (tức là đã cấp đủ hết) -> trả rõ 0 dòng nợ thay vì rơi sang search_materials (ZMM07)!
+                if not sd_rows and "sl_con_no > 0" in where_sd and (ma_vt_sd_m or has_specific_slip_or_lenh or any(w.startswith("vn_norm(du_an)") for w in where_sd)):
+                    w_all_sd = " AND ".join(w for w in where_sd if w != "sl_con_no > 0")
+                    chk_all_res = self.data_engine.execute_readonly_sql(
+                        f"SELECT {sd_cols} FROM v_no_phieu_thep WHERE {w_all_sd} ORDER BY ngay_phieu DESC LIMIT 15"
+                    )
+                    all_sd_rows = chk_all_res.get("rows", [])
+                    tr_sd_zero = {
+                        "tool": "execute_readonly_sql",
+                        "label": "🔩 Tra cứu Nợ Phiếu Xuất Thép (v_no_phieu_thep)",
+                        "arguments": {"view": "v_no_phieu_thep", "ma_vt": ma_vt_sd_m.group(1) if ma_vt_sd_m else "", "so_phieu": steel_slip_m.group(1) if steel_slip_m else ""},
+                        "summary": f"⚡ Nợ phiếu thép (v_no_phieu_thep): 0 dòng còn nợ (tổng {len(all_sd_rows)} dòng lịch sử đã cấp đủ)",
+                    }
+                    zero_payload = {
+                        "ket_luan": "KHÔNG còn nợ phiếu xuất thép (tất cả các phiếu khớp điều kiện đã cấp đủ 100%, sl_con_no = 0).",
+                        "so_dong_con_no": 0,
+                        "tong_sl_con_no": 0.0,
+                        "cac_phieu_da_cap_du_gan_nhat": all_sd_rows,
+                    }
+                    return (
+                        f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n"
+                        f"[Kết quả tra cứu Nợ Phiếu Xuất Thép (`v_no_phieu_thep`) — KHÔNG còn nợ (`sl_con_no = 0`), nêu rõ các phiếu liên quan đã cấp đủ]:\n"
+                        f"{self._dump_compact(zero_payload, max_list=20)}\n\n"
+                        f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                        [tr_sd_zero],
+                    )
                 if sd_rows:
                     sd_payload: dict[str, Any] = {
                         "tong_hop": sd_stats,

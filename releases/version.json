@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.3.0",
+  "version": "3.3.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.3.0 — Tích hợp DANH MỤC PKL Xuất Hàng NMVT (View v_danh_muc_pkl — 11.147 dòng, 65 dự án): hiểu dự án (cột C), SL cần xuất (cột J), KL riêng (cột K), SL xuất thực tế (cột Q) để hỏi đáp, lập báo cáo tiến độ xuất hàng cấu kiện & tự động đồng bộ OAuth rclone + CloudCache."
+  "notes": "KhoAI v3.3.1 — Vá 10 nhóm câu hỏi tự nhiên tiếng lóng/không gõ tên bảng phát hiện từ chiến dịch kiểm thử 1 tỷ câu (200M nợ phiếu thép + 800M xuất hàng PKL): hỗ trợ đầy đủ \"còn thiếu phiếu...\", \"thiếu mấy tấm\", \"cấp thiếu thép\", \"lệnh ... thiếu gì\", \"xuất được bao nhiêu tấn\", \"xuất hàng đi...\", câu nối tiếp \"đang xuất dở\" — đạt 100% PASS."
 }
