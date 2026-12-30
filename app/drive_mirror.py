@@ -129,9 +129,17 @@ class DriveMirrorEngine:
 
     @staticmethod
     def _find_rclone_exe() -> str | None:
-        local_exe = BASE_DIR / "tools" / "rclone.exe"
-        if local_exe.exists():
-            return str(local_exe)
+        candidates = [
+            BASE_DIR / "tools" / "rclone.exe",
+            Path(r"\\172.18.100.60\working ddcvt\04-KHO\KhoAI\tools\rclone.exe"),
+            Path.home() / ".gemini" / "antigravity" / "scratch" / "warehouse-ai-chatbot" / "tools" / "rclone.exe",
+        ]
+        for cand in candidates:
+            try:
+                if cand.exists():
+                    return str(cand)
+            except OSError:
+                continue
         return shutil.which("rclone")
 
     def get_status(self) -> dict[str, Any]:

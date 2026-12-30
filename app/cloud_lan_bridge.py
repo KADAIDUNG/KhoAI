@@ -255,6 +255,9 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                 ]
                 for old_t in existing_lan:
                     if old_t not in incoming_names:
+                        # Không bao giờ xóa bảng pkl_danh_muc hiện có nếu snapshot đến thiếu bảng này (VD máy LAN không có rclone đẩy lên)
+                        if old_t == "pkl_danh_muc":
+                            continue
                         cur.execute(f"DROP TABLE IF EXISTS {_quote_ident(old_t)}")
                         cur.execute("DELETE FROM _catalog_tables WHERE table_name = ?", (old_t,))
 
@@ -278,6 +281,32 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
     }
 
 
+def _fetch_cloud_snapshot_dict() -> dict[str, Any] | None:
+    """Đọc snapshot hiện tại trên `AI_CloudCache` (dùng để bảo toàn `pkl_danh_muc` khi máy đẩy không có rclone)."""
+    csv_url = (
+        f"https://docs.google.com/spreadsheets/d/{CONTROL_SHEET_ID}"
+        f"/gviz/tq?tqx=out:csv&sheet={CLOUD_CACHE_TAB}"
+    )
+    with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+        resp = client.get(csv_url)
+        resp.raise_for_status()
+        csv_text = resp.text
+    parsed_rows: list[tuple[int, str]] = []
+    for row in csv.reader(io.StringIO(csv_text)):
+        if len(row) < 4:
+            continue
+        raw_idx = str(row[0]).strip()
+        if not raw_idx or not raw_idx.lstrip("-").isdigit():
+            continue
+        chunk_b64 = str(row[3]).strip()
+        if chunk_b64:
+            parsed_rows.append((int(raw_idx), chunk_b64))
+    if not parsed_rows:
+        return None
+    parsed_rows.sort(key=lambda x: x[0])
+    return deserialize_snapshot([c for _, c in parsed_rows])
+
+
 def push_lan_snapshot_to_cloud(data_engine: Any, sop_engine: Any, force: bool = False) -> dict[str, Any]:
     """Đẩy snapshot dữ liệu LAN (`lan_*` + SOP/ISO) lên Google Sheet tab `AI_CloudCache` qua Apps Script WebApp."""
     global _last_pushed_hash
@@ -290,6 +319,28 @@ def push_lan_snapshot_to_cloud(data_engine: Any, sop_engine: Any, force: bool = 
                     "skipped": True,
                     "reason": "no_lan_tables",
                 }
+            # Bảo vệ bảng pkl_danh_muc trên AI_CloudCache: nếu máy đang chạy không có pkl_danh_muc (chưa có rclone.exe),
+            # tự giữ lại bảng pkl_danh_muc hiện có trên CloudCache thay vì ghi đè làm mất dữ liệu PKL của Render Cloud!
+            has_local_pkl = any(
+                str(t.get("table_name") or "") == "pkl_danh_muc" and int(t.get("row_count") or len(t.get("rows") or [])) > 0
+                for t in snapshot["tables"]
+            )
+            if not has_local_pkl:
+                try:
+                    existing_snap = _fetch_cloud_snapshot_dict()
+                    if existing_snap and isinstance(existing_snap.get("tables"), list):
+                        cloud_pkl = next(
+                            (
+                                t for t in existing_snap["tables"]
+                                if str(t.get("table_name") or "") == "pkl_danh_muc"
+                                and int(t.get("row_count") or len(t.get("rows") or [])) > 0
+                            ),
+                            None,
+                        )
+                        if cloud_pkl:
+                            snapshot["tables"].append(cloud_pkl)
+                except Exception:
+                    pass
             sha, chunks, gz_size = serialize_snapshot(snapshot)
             if not force and sha == _last_pushed_hash:
                 return {

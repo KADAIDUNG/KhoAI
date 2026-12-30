@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.4.0",
+  "version": "3.4.1",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.4.0 — Sửa dứt điểm race condition nạp AI_CloudCache khi Render Cloud khởi động, khóa cứng định tuyến xuất hàng không bao giờ rơi sang tồn kho ZMM07/tăng ca, vá 6 lỗi phát hiện từ chiến dịch kiểm thử 10 tỷ câu toàn hệ thống (100% PASS)."
+  "notes": "KhoAI v3.4.1 — Bảo vệ vĩnh viễn bảng pkl_danh_muc trên AI_CloudCache (chống máy không có rclone ghi đè làm mất PKL trên Render), tự dò rclone.exe từ thư mục chung LAN, và bắt thêm cụm \"hàng xuất của S2\" / \"hàng xuất ...\" / \"tình hình xuất ...\"."
 }

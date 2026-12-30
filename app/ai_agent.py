@@ -1292,7 +1292,7 @@ Mốc thời gian chính xác: {date_ctx}
         "no phieu", "con no", "chua cap", "da cap", "tien do cap", "phieu thep", "so lenh", "tiendo_db",
         "cap thieu", "thieu thep", "thieu may tam", "thieu may cay", "con thieu",
         "pkl", "packing list", "danh muc pkl", "lenh xuat", "lxk-", "lxk ", "ma cau kien", "cau kien",
-        "apec s2", "apec s3", "apecs3", "khu s3", "phu quoc", "nui chua chan", "cau di bo", "mombasa", "bison", "pomina", "xuat duoc", "xuat bao nhieu",
+        "apec s2", "apec s3", "apecs3", "khu s3", "phu quoc", "nui chua chan", "cau di bo", "mombasa", "bison", "pomina", "xuat duoc", "xuat bao nhieu", "hang xuat", "tinh hinh xuat",
         "kl rieng", "khoi luong rieng", "sl can xuat", "so luong can xuat", "xuat thuc te", "sl xuat thuc te",
         "tien do xuat hang", "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh",
         "xuat hang di", "check xuat hang", "kiem tra xuat hang", "xuat duoc bao nhieu",
@@ -1768,7 +1768,7 @@ Mốc thời gian chính xác: {date_ctx}
             k in norm
             for k in (
                 "xuat duoc", "xuat bao nhieu", "xuat may", "da xuat", "xuat roi", "xuat chua",
-                "con bao nhieu", "con lai bao nhieu", "xuat hang",
+                "con bao nhieu", "con lai bao nhieu", "xuat hang", "hang xuat", "hang da xuat", "tinh hinh xuat", "xuat cua",
             )
         )
         _pkl_explicit_only = (
@@ -1784,6 +1784,7 @@ Mốc thời gian chính xác: {date_ctx}
         )
         _has_hang_proj_pattern = bool(
             re.search(r"\b(?:hang|du an|cong trinh)\s+[a-z0-9][a-z0-9\s\-]{1,35}?\s+(?:xuat|da xuat|con bao nhieu|con lai)\b", norm)
+            or re.search(r"\b(?:hang xuat|xuat hang|hang da xuat|tinh hinh xuat)\s+(?:cua\s+|cho\s+)?[a-z0-9]{2,}", norm)
         )
         _is_multi_domain_proj_export = (
             not is_doc_intent
@@ -2028,9 +2029,9 @@ Mốc thời gian chính xác: {date_ctx}
                             "SELECT DISTINCT du_an FROM v_danh_muc_pkl WHERE TRIM(COALESCE(du_an,'')) != ''"
                         )
                         all_pkl_projs = [str(r.get("du_an") or "").strip() for r in proj_res.get("rows", [])]
-                    # 1) Thử tách cụm sau "du an" / "cong trinh" / "hang"
+                    # 1) Thử tách cụm sau "hang xuat cua" / "du an" / "cong trinh" / "hang"
                     m_pj_pkl = re.search(
-                        r"\b(?:du an|cong trinh|hang)\s+([a-z0-9\s\-_()/]{2,45}?)(?:\s+(?:trong|tai|o|cua|pkl|can xuat|xuat|con|tien do|bao nhieu|la|co|trang thai|chua|dang|nhung|gom|chi tiet|di)\b|$)",
+                        r"\b(?:hang xuat cua|hang da xuat cua|xuat hang cua|tinh hinh xuat cua|hang xuat|du an|cong trinh|hang)\s+([a-z0-9\s\-_()/]{2,45}?)(?:\s+(?:trong|tai|o|cua|pkl|can xuat|xuat|con|tien do|bao nhieu|la|co|trang thai|chua|dang|nhung|gom|chi tiet|di)\b|$)",
                         norm,
                     )
                     cand_pj = re.sub(r"\b(?:trong|pkl|packing list|danh muc)\b", " ", m_pj_pkl.group(1)).strip() if m_pj_pkl else ""
