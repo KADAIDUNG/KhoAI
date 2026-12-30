@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.3.2",
+  "version": "3.3.3",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.3.2 — Bắt trọn câu hỏi ngắn tiếng lóng xuất hàng PKL như \"hàng S2 xuất được bao nhiêu\", \"S2 xuất được bao nhiêu\", \"hàng S3 xuất được bao nhiêu\", \"APEC S2 xuất bao nhiêu rồi\" vào thẳng v_danh_muc_pkl (không nhầm sang Sơn/Dung môi Kho Khí Dầu VLH)."
+  "notes": "KhoAI v3.3.3 — Báo cáo xuất hàng dự án đa miền (mỗi loại 1 bảng riêng: Xuất hàng PKL, Kho Thép, Kho Sơn/Khí/VLH, Kho VTP) khi hỏi tổng thể như \"hàng mobasa xuất được bao nhiêu\", \"hàng S2 xuất được bao nhiêu\" + tự khớp mờ lỗi chính tả tên dự án."
 }

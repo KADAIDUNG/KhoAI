@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import json
 import re
 import threading
@@ -1766,20 +1767,33 @@ Mốc thời gian chính xác: {date_ctx}
                 "con bao nhieu", "con lai bao nhieu", "xuat hang",
             )
         )
+        _pkl_explicit_only = (
+            bool(re.search(r"\b(?:pkl|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|10[567]\d{2}-\d{3}|tctn\.[a-z0-9.]+)\b", norm))
+            or any(k in norm for k in (
+                "packing list", "danh muc pkl", "lenh xuat", "ma cau kien", "cau kien",
+                "kl rieng", "khoi luong rieng", "sl can xuat", "so luong can xuat",
+                "xuat thuc te", "sl xuat thuc te", "tien do xuat hang", "bao cao xuat hang",
+                "xuat hang du an", "xuat hang cong trinh", "xuat hang di",
+                "check xuat hang", "kiem tra xuat hang", "xuat cau kien",
+                "chua xuat du", "dang xuat do", "xuat vuot",
+            ))
+        )
+        _has_hang_proj_pattern = bool(
+            re.search(r"\b(?:hang|du an|cong trinh)\s+[a-z0-9][a-z0-9\s\-]{1,35}?\s+(?:xuat|da xuat|con bao nhieu|con lai)\b", norm)
+        )
+        _is_multi_domain_proj_export = (
+            not is_doc_intent
+            and not _pkl_raw_mat_guard
+            and not _pkl_explicit_only
+            and _pkl_export_progress_cue
+            and (_pkl_short_proj_hit or _has_hang_proj_pattern)
+        )
         is_pkl_early = (
             not is_doc_intent
             and (
-                bool(re.search(r"\b(?:pkl|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|10[567]\d{2}-\d{3}|tctn\.[a-z0-9.]+)\b", norm))
-                or any(k in norm for k in (
-                    "packing list", "danh muc pkl", "lenh xuat", "ma cau kien", "cau kien",
-                    "kl rieng", "khoi luong rieng", "sl can xuat", "so luong can xuat",
-                    "xuat thuc te", "sl xuat thuc te", "tien do xuat hang", "bao cao xuat hang",
-                    "xuat hang du an", "xuat hang cong trinh", "xuat hang di",
-                    "check xuat hang", "kiem tra xuat hang", "xuat cau kien",
-                    "chua xuat du", "dang xuat do", "xuat vuot",
-                ))
+                _pkl_explicit_only
                 or ("xuat duoc" in norm and any(k in norm for k in ("du an", "cong trinh", "tan", "kg", "cau kien")))
-                or (not _pkl_raw_mat_guard and _pkl_export_progress_cue and _pkl_short_proj_hit)
+                or _is_multi_domain_proj_export
             )
         )
         is_steel_debt_early = (
@@ -1954,16 +1968,48 @@ Mốc thời gian chính xác: {date_ctx}
                         pkl_filter_desc.append(f"nơi đến {dest_k}")
                         break
 
-                # Khớp dự án linh hoạt (cả có dấu cách và viết liền: "APEC S3" khớp "DGRP APEC S3" + "APECS3", "khu S3" khớp "THI CÔNG KẾT CẤU THÉP KHU S3")
+                # Khớp dự án linh hoạt (cả có dấu cách, viết liền & mờ lỗi gõ như "mobasa" -> "mombasa")
+                def _match_proj_list(cand: str, pool: list[str]) -> list[str]:
+                    c_clean = re.sub(r"\s+", " ", cand).strip()
+                    if not c_clean:
+                        return []
+                    c_ns = re.sub(r"\s+", "", c_clean)
+                    c_words = [w for w in re.split(r"[\s/\-_()]+", c_clean) if len(w) >= 2]
+                    hits: list[str] = []
+                    for pj in pool:
+                        pj_n = strip_accents(pj)
+                        pj_ns = re.sub(r"\s+", "", pj_n)
+                        if len(c_clean) <= 3:
+                            if re.search(rf"\b{re.escape(c_clean)}\b", pj_n) or (c_clean == "s3" and "apecs3" in pj_ns):
+                                hits.append(pj)
+                        elif (
+                            (c_clean in pj_n)
+                            or (len(c_ns) >= 4 and c_ns in pj_ns)
+                            or (len(c_words) >= 3 and all(w in pj_n for w in c_words))
+                        ):
+                            hits.append(pj)
+                    if not hits and c_words:
+                        # Fallback khớp mờ lỗi chính tả (VD: "mobasa" -> "mombasa", "hung vuon" -> "hung vuong")
+                        long_cw = [w for w in c_words if len(w) >= 4]
+                        if long_cw:
+                            for pj in pool:
+                                pj_tokens = [t for t in re.split(r"[\s/\-_()]+", strip_accents(pj)) if len(t) >= 4]
+                                if pj_tokens and all(
+                                    any(difflib.SequenceMatcher(None, cw, pt).ratio() >= 0.78 for pt in pj_tokens)
+                                    for cw in long_cw
+                                ):
+                                    hits.append(pj)
+                    return hits
+
                 matched_pkl_projects: list[str] = []
+                cand_pj = ""
                 if not lxk_m:
                     norm_nospace = re.sub(r"\s+", "", norm)
-                    # Danh sách cụm tìm nhanh theo tên dự án phổ biến + đối chiếu thực tế DISTINCT du_an
                     proj_res = self.data_engine.execute_readonly_sql(
                         "SELECT DISTINCT du_an FROM v_danh_muc_pkl WHERE TRIM(COALESCE(du_an,'')) != ''"
                     )
                     all_pkl_projs = [str(r.get("du_an") or "").strip() for r in proj_res.get("rows", [])]
-                    # 1) Thử tách cụm sau "du an" / "cong trinh" / "hang" (dừng trước "trong", "pkl", "can xuat", "xuat", ...)
+                    # 1) Thử tách cụm sau "du an" / "cong trinh" / "hang"
                     m_pj_pkl = re.search(
                         r"\b(?:du an|cong trinh|hang)\s+([a-z0-9\s\-_()/]{2,45}?)(?:\s+(?:trong|tai|o|cua|pkl|can xuat|xuat|con|tien do|bao nhieu|la|co|trang thai|chua|dang|nhung|gom|chi tiet|di)\b|$)",
                         norm,
@@ -1971,20 +2017,7 @@ Mốc thời gian chính xác: {date_ctx}
                     cand_pj = re.sub(r"\b(?:trong|pkl|packing list|danh muc)\b", " ", m_pj_pkl.group(1)).strip() if m_pj_pkl else ""
                     cand_pj = re.sub(r"\s+", " ", cand_pj).strip()
                     if cand_pj:
-                        cand_ns = re.sub(r"\s+", "", cand_pj)
-                        cand_words = [w for w in cand_pj.split() if len(w) >= 2]
-                        for pj in all_pkl_projs:
-                            pj_n = strip_accents(pj)
-                            pj_ns = re.sub(r"\s+", "", pj_n)
-                            if len(cand_pj) <= 3:
-                                if re.search(rf"\b{re.escape(cand_pj)}\b", pj_n) or (cand_pj == "s3" and "apecs3" in pj_ns):
-                                    matched_pkl_projects.append(pj)
-                            elif (
-                                (cand_pj in pj_n)
-                                or (len(cand_ns) >= 4 and cand_ns in pj_ns)
-                                or (len(cand_words) >= 3 and all(w in pj_n for w in cand_words))
-                            ):
-                                matched_pkl_projects.append(pj)
+                        matched_pkl_projects = _match_proj_list(cand_pj, all_pkl_projs)
                     if not matched_pkl_projects:
                         for alias in (
                             "apec s2", "apec s3", "apecs3", "khu s3", "hung vuong", "phu quoc",
@@ -1999,15 +2032,7 @@ Mốc thời gian chính xác: {date_ctx}
                             )
                             if alias_hit:
                                 cand_pj = alias
-                                cand_ns = re.sub(r"\s+", "", cand_pj)
-                                for pj in all_pkl_projs:
-                                    pj_n = strip_accents(pj)
-                                    pj_ns = re.sub(r"\s+", "", pj_n)
-                                    if len(cand_pj) <= 3:
-                                        if re.search(rf"\b{re.escape(cand_pj)}\b", pj_n) or (cand_pj == "s3" and "apecs3" in pj_ns):
-                                            matched_pkl_projects.append(pj)
-                                    elif (cand_pj in pj_n) or (len(cand_ns) >= 4 and cand_ns in pj_ns):
-                                        matched_pkl_projects.append(pj)
+                                matched_pkl_projects = _match_proj_list(cand_pj, all_pkl_projs)
                                 if matched_pkl_projects:
                                     break
                     if matched_pkl_projects:
@@ -2122,6 +2147,60 @@ Mốc thời gian chính xác: {date_ctx}
                         "arguments": {"view": "v_danh_muc_pkl", "filter": pkl_payload["bo_loc"]},
                         "summary": f"⚡ PKL NMVT ({pkl_payload['bo_loc']}): {kpi_row.get('tong_dong', 0):,} dòng / {kpi_row.get('so_du_an', 0)} dự án / {kpi_row.get('tong_kl_can_xuat_tan', 0):,.2f} tấn",
                     }
+                    # Nếu người dùng hỏi tổng thể xuất hàng của 1 dự án (VD: "hàng mobasa xuất được bao nhiêu", "hàng S2 xuất được bao nhiêu")
+                    # mà KHÔNG giới hạn riêng 1 loại -> lấy thêm đồng thời Kho Thép + Kho Sơn/VLH + Kho VTP để AI lập MỖI LOẠI 1 BẢNG!
+                    if _is_multi_domain_proj_export and cand_pj and (matched_pkl_projects or mct_m):
+                        tx_projs_res = self.data_engine.execute_readonly_sql(
+                            "SELECT DISTINCT du_an FROM v_giao_dich WHERE is_main = 1 AND loai_gd = 'XUAT' AND TRIM(COALESCE(du_an,'')) != ''"
+                        )
+                        all_tx_projs = [str(r.get("du_an") or "").strip() for r in tx_projs_res.get("rows", [])]
+                        matched_tx_projs = _match_proj_list(cand_pj, all_tx_projs)
+                        multi_tx: dict[str, Any] = {
+                            "du_an_khop_kho_vat_tu": matched_tx_projs[:15],
+                            "kho_thep": {"tong_hop": [], "chi_tiet_top": []},
+                            "kho_son_khi_dau_vlh": {"tong_hop": [], "chi_tiet_top": []},
+                            "kho_vtp": {"tong_hop": [], "chi_tiet_top": []},
+                        }
+                        if matched_tx_projs:
+                            or_tx = " OR ".join(f"du_an = '{p.replace(chr(39), chr(39)*2)}'" for p in matched_tx_projs[:20])
+                            for kho_name, key_out, lim_top in (
+                                ("Kho Thép", "kho_thep", 15),
+                                ("Kho Khí Dầu VLH", "kho_son_khi_dau_vlh", 15),
+                                ("Kho VTP", "kho_vtp", 10),
+                            ):
+                                s_res = self.data_engine.execute_readonly_sql(
+                                    f"SELECT dvt, COUNT(*) AS so_luot, ROUND(SUM(ABS(so_luong)), 2) AS tong_xuat "
+                                    f"FROM v_giao_dich WHERE is_main = 1 AND loai_gd = 'XUAT' AND kho = '{kho_name}' AND ({or_tx}) "
+                                    f"GROUP BY dvt ORDER BY tong_xuat DESC"
+                                )
+                                d_res = self.data_engine.execute_readonly_sql(
+                                    f"SELECT ma_vt, ten_vt, dvt, COUNT(*) AS so_luot, ROUND(SUM(ABS(so_luong)), 2) AS tong_xuat "
+                                    f"FROM v_giao_dich WHERE is_main = 1 AND loai_gd = 'XUAT' AND kho = '{kho_name}' AND ({or_tx}) "
+                                    f"GROUP BY ma_vt, ten_vt, dvt ORDER BY tong_xuat DESC LIMIT {lim_top}"
+                                )
+                                multi_tx[key_out] = {
+                                    "tong_hop": s_res.get("rows", []),
+                                    "chi_tiet_top": d_res.get("rows", []),
+                                }
+                        tr_tx = {
+                            "tool": "execute_readonly_sql",
+                            "label": "🏭 Tổng hợp Xuất vật tư đa kho (Kho Thép, Sơn/VLH, VTP — v_giao_dich)",
+                            "arguments": {"view": "v_giao_dich", "filter": f"dự án '{cand_pj}' ({len(matched_tx_projs)} tên khớp)"},
+                            "summary": f"⚡ Đa kho (Thép + Sơn/VLH + VTP): khớp {len(matched_tx_projs)} tên dự án",
+                        }
+                        return (
+                            f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG — TỔNG HỢP ĐA MIỀN THEO DỰ ÁN]\n"
+                            f"QUY TẮC TRÌNH BÀY BẮT BUỘC: Người dùng hỏi tổng thể tình hình xuất của dự án (không giới hạn riêng 1 loại). "
+                            f"Hãy trình bày **TÁCH RIÊNG MỖI LOẠI 1 BẢNG MARKDOWN ĐỘC LẬP** (không gộp chung các kho vào 1 bảng) theo đúng 4 mục:\n"
+                            f"1. **Bảng 1 — 🚢 Xuất hàng thành phẩm / Cấu kiện (PKL — `DANH MỤC PKL`)**: nêu rõ SL cần xuất (Cột J), SL xuất thực tế (Cột Q), SL còn lại, KL cần xuất / thực tế / còn lại (kg & quy đổi tấn), % tiến độ.\n"
+                            f"2. **Bảng 2 — 🔩 Xuất Kho Thép nguyên liệu (`Kho Thép`)**: tổng khối lượng xuất (Kg & Tấn), số lượt xuất, top mã thép xuất nhiều nhất.\n"
+                            f"3. **Bảng 3 — 🎨 Xuất Kho Sơn / Dung môi / Khí / Vật liệu hàn (`Kho Khí Dầu VLH`)**: tách theo ĐVT (L, Kg, Bình...), top mã sơn/dung môi/VLH.\n"
+                            f"4. **Bảng 4 — 🧰 Xuất Kho Vật tư phụ (`Kho VTP`)**: hiển thị bảng nếu có phát sinh; loại nào bằng 0 thì ghi rõ 1 dòng là chưa phát sinh xuất.\n\n"
+                            f"[KHỐI 1 — XUẤT HÀNG PKL (`v_danh_muc_pkl`)]:\n{self._dump_compact(pkl_payload, max_list=40)}\n\n"
+                            f"[KHỐI 2, 3, 4 — XUẤT KHO THÉP, KHO SƠN/KHÍ/VLH, KHO VTP (`v_giao_dich`)]:\n{self._dump_compact(multi_tx, max_list=20)}\n\n"
+                            f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                            [tr_pkl, tr_tx],
+                        )
                     return (
                         f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n"
                         f"[Dữ liệu Danh mục PKL Xuất hàng NMVT (`v_danh_muc_pkl` — Google Sheet `PKL XUẤT HÀNG NMVT`, tab `DANH MỤC PKL`) — nêu rõ SL cần xuất (Cột J), KL riêng (Cột K), SL xuất thực tế (Cột Q), SL & KL còn lại (ghi rõ kg kèm quy đổi **tấn** cho dự án lớn), và cảnh báo các dòng `Đang xuất dở` / `Xuất vượt` nếu có]:\n"
