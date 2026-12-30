@@ -238,7 +238,7 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "execute_readonly_sql",
-        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 10 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh, v_theo_doi_pr, v_no_phieu_thep) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
+        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 11 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh, v_theo_doi_pr, v_no_phieu_thep, v_xuat_hang_tp) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -720,6 +720,7 @@ class WarehouseAIAgent:
         "kh_",
         "pr_",
         "pkl_",
+        "xuat_hang_tp",
         "lan_bc_",
         "lan_vp_",
         "lan_nhan_su_",
@@ -824,9 +825,9 @@ Mốc thời gian chính xác: {date_ctx}
   4. **Đề xuất hành động cụ thể:** 1–2 gợi ý thực tế sát nghiệp vụ.
 - **Coreference / Workspace / Chart / Tự sửa SQL**: Đọc kỹ lịch sử chat khi hỏi nối tiếp; chỉ dùng `[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]` khi hỏi *"file này/sheet này/vùng đang chọn"*; chỉ xuất `chart-json` khi yêu cầu vẽ biểu đồ hoặc chạy `/abc`, `/baocao`. Nếu SQL trả `0` dòng kèm `zero_row_diagnostics`, đọc mẫu và tự sửa SQL ngay (lọc ngày bằng `LIKE`, không dùng `=`). Không hứa *"để mình kiểm tra lại"*.
 
-### 2. LUẬT THÉP & 10 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
+### 2. LUẬT THÉP & 11 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
 > ⚠️ **LUẬT THÉP TỒN KHO**: MỌI câu hỏi **TỒN KHO / CÒN BAO NHIÊU** → **CHỈ truy vấn `v_ton_kho` hoặc `search_materials`**. **CẤM TUYỆT ĐỐI** tự tính tồn từ `v_giao_dich` hay bảng thô!
-> ⚠️ **LUẬT THÉP XUẤT HÀNG**: MỌI câu hỏi **XUẤT HÀNG / XUẤT ĐƯỢC BAO NHIÊU / ĐÃ XUẤT** (không hỏi `tồn kho`/`ZMM07`/`tăng ca`) → **CHỈ truy vấn `v_giao_dich` (`is_main=1 AND loai_gd='XUAT'`)** hoặc `v_no_phieu_thep`. **CẤM TUYỆT ĐỐI** lấy `v_ton_kho` (`ZMM07`) hay `v_tang_ca` để trả lời!
+> ⚠️ **LUẬT THÉP XUẤT HÀNG**: MỌI câu hỏi **XUẤT HÀNG / XUẤT ĐƯỢC BAO NHIÊU / ĐÃ XUẤT** (không hỏi `tồn kho`/`ZMM07`/`tăng ca`) → **CHỈ truy vấn `v_xuat_hang_tp` (xuất hàng thành phẩm/cấu kiện kèm link ảnh Drive) và/hoặc `v_giao_dich` (`is_main=1 AND loai_gd='XUAT'`)**, hoặc `v_no_phieu_thep`. **CẤM TUYỆT ĐỐI** lấy `v_ton_kho` (`ZMM07`) hay `v_tang_ca` để trả lời!
 
 1. **`v_ton_kho`** *(Tồn SAP ZMM07 + thực tế 3 kho)*: `kho, sheet, loai_ton, ma_vt, ten_vt, nhom_vt, batch, tong_ton (= UU+Blocked), ton_kha_dung, ton_blocked, ton_thuc_te, dvt, so_tam_quy_doi, dvt_quy_doi, du_an, vi_tri, sloc, plant, mang_thep`. Trừ khi hỏi `'Blocked'`, luôn báo `tong_ton` kèm `so_tam_quy_doi` + `dvt_quy_doi`.
 2. **`v_giao_dich`** *(Nhập/Xuất 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**)*: `kho, sheet, is_main (1=chính, 0=Z93), ngay, ma_vt, ten_vt, nhom_vt, batch, so_luong (>0 NHẬP, <0 XUẤT), loai_gd, dvt, du_an, dien_giai, so_phieu, so_po, movement_type, sloc, loai_cap_phat ('Cấp mới'/'Cấp đổi'/'Cấp thâm niên'), mang_thep ('Thép tổ hợp'/'Thép tổ hợp thu hồi'/'Thép nguyên liệu')`. Luôn `WHERE is_main=1` khi tính tổng; xu hướng theo kỳ gọi `summarize_by_period` đủ 3 kho.
@@ -838,6 +839,7 @@ Mốc thời gian chính xác: {date_ctx}
 8. **`v_diem_danh`** *(Báo cáo đi làm TRƯỚC KHI có vân tay — tab `ChamCong`)*: `ngay, ma_nv, ho_ten, vi_tri, bo_phan, trang_thai ('Đi làm'/'Nghỉ'), nguoi_ho_tro (người làm thay), cong_viec, ghi_chu (lý do nghỉ)`. Ngày chưa có vân tay → `v_diem_danh` chính; ngày đã có vân tay → `v_cham_cong_van_tay` chính + đối chiếu `v_diem_danh`.
 9. **`v_theo_doi_pr`** *(Theo dõi Đề nghị mua hàng PR — Kho VTP, tab `theo dõi PR`)*: `stt, ngay_pr, so_pr (17xxxxxxxx), du_an, ma_vt, ten_vt, dvt, batch, so_luong_pr, noi_giao_hang, nguoi_de_nghi, nguoi_mua_hang, ghi_chu, sl_ve_chua_po, sl_da_nhap_kho, sl_chua_ve, ngay_kiem_tra, trang_thai, chi_tiet_trang_thai ('chưa kéo PO'...)`.
 10. **`v_no_phieu_thep`** *(Nợ phiếu xuất thép tấm/cây nguyên liệu ra xưởng — Kho Thép, tab `Thép` + `TienDo_DB`)*: `ngay_phieu, so_phieu (49xxxxxxxx), so_lenh, du_an, ma_vt, ten_vt, batch, kl_kg, sl_phieu, sl_da_cap, sl_con_no, dvt (TAM/CAY), trang_thai_cap ('Chưa cấp'|'Còn nợ'|'Đã cấp đủ'), vi_tri_xuong, vi_tri_xuat, lan_cap_gan_nhat, lich_su_cap`.
+11. **`v_xuat_hang_tp`** *(Báo cáo Xuất Hàng Thành Phẩm NMVT — Google Sheet tab `Trang tính1`, 100% có link ảnh Drive)*: `ngay_xuat (YYYY-MM-DD), thang (YYYY-MM), so_phieu, ma_du_an, du_an, ben_giao, noi_nhan, tai_xe, so_xe, loai_hinh, ma_hang, quy_cach, chieu_dai_mm, dvt, so_luong, kl_don_vi_kg, tong_kl_kg, hang_muc, ghi_chu, link_anh_drive`. Luôn quy đổi kèm **tấn (`kg/1.000`)** và hiển thị link ảnh bấm được `[Xem ảnh](url)` khi có `link_anh_drive`.
 
 ### 3. BẢNG BỔ SUNG, BẢNG ĐỘNG & TÀI LIỆU SOP:
 - **Bảng chính thức**: `hr_nhan_su` (24 nhân sự Phòng Kho; CCCD & BHXH không nạp vì bảo mật), `kh_du_an` (25 dự án), `kh_quy_dinh_tuan`, `gs_tandung_thep_tan_dung`, `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`, `gs_tonghop_danhmuc` (hệ số quy đổi sơn/keo).
@@ -1296,6 +1298,10 @@ Mốc thời gian chính xác: {date_ctx}
         "tien do xuat hang", "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh",
         "xuat hang di", "check xuat hang", "kiem tra xuat hang", "xuat duoc bao nhieu",
         "xuat cau kien", "chua xuat du", "dang xuat do", "xuat vuot",
+        "xuat hang", "xuat hang thanh pham", "xuat thanh pham", "thanh pham",
+        "tai xe", "lai xe", "so xe", "bien so", "chuyen xe", "xe nao cho", "nhung xe nao", "noi nhan", "ben giao",
+        "kingpost", "cao toc vin", "shiplift", "svd hung vuong", "san van dong hung vuong", "hung vuong",
+        "cau so 1", "cau vuot bien", "can gio", "ga t2", "san bay phu quoc", "nui tuyet", "link anh",
     )
 
     _GENERAL_NON_WH_CUES = (
@@ -1317,7 +1323,7 @@ Mốc thời gian chính xác: {date_ctx}
         # Nếu có bất kỳ tín hiệu kho / vật tư / phiếu / nhân sự / chấm công / tăng ca / SOP / SAP / mã VT -> KHÔNG phải câu hỏi chung
         if re.search(r"\b(1[01235]\d{6}|2[123]\d{6}|p[nxdk][kc][-_]?\d{4}[-_]?\d+|sl-\d{5,}|49\d{8}|18\d{8}|41\d{8})\b", norm):
             return False
-        if re.search(r"\b(nx|ot|pr|pkl|jd|sow|mvt|po\s*\d+|17\d{8}|lenh\s*\d{4,10}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|10[567]\d{2}-\d{3}|tctn\.[a-z0-9.]+|a07|r09|643|671|di la)\b", norm):
+        if re.search(r"\b(nx|ot|pr|pkl|jd|sow|mvt|po\s*\d+|17\d{8}|lenh\s*\d{4,10}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|10[567]\d{2}-\d{3}|tctn\.[a-z0-9.]+|2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|ah\d{2}[a-z0-9/\-]{2,12}|\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5}|a07|r09|643|671|di la)\b", norm):
             return False
         if any(cue in norm for cue in self._DOMAIN_SIGNAL_CUES):
             return False
@@ -1387,9 +1393,11 @@ Mốc thời gian chính xác: {date_ctx}
             "pkl", "packing list", "danh muc pkl", "lenh xuat", "cau kien",
             "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh", "tien do xuat hang",
             "xuat hang di", "check xuat hang", "kiem tra xuat hang",
+            "xuat hang thanh pham", "xuat thanh pham", "hang xuat", "xuat duoc",
+            "tai xe", "lai xe", "so xe", "chuyen xe",
             "cong no", "vo khi", "quy trinh", "sop", "sap",
         )
-        if any(t in norm for t in explicit_topics) or re.search(r"\b(?:ot|pr|pkl|17\d{8}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3})\b", norm):
+        if any(t in norm for t in explicit_topics) or re.search(r"\b(?:ot|pr|pkl|17\d{8}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5})\b", norm):
             return ""
         has_time_only = bool(
             re.search(r"\b(?:ngay\s+\d{1,2}|\d{1,2}[./-]\d{1,2}(?:[./-]\d{2,4})?|thang\s*\d{1,2}|t\d{1,2})\b", norm)
@@ -1398,7 +1406,14 @@ Mốc thời gian chính xác: {date_ctx}
         has_staff_only = bool(self._match_pk_staff_names(norm, raw_message=message, allow_single_token=True))
         has_pr_sub_filter = any(k in norm for k in ("hoan thanh", "chua ve", "chua po", "thy linh", "bich tram", "dieu thanh", "huyen vy", "truyen")) or bool(re.search(r"\btre\b", norm))
         has_slip_followup = bool(re.search(r"\b49\d{8}\b", norm))
-        has_pkl_sub_filter = any(k in norm for k in ("dang xuat do", "xuat vuot", "chua xuat", "xuat du", "apec", "hung vuong", "phu quoc", "nui tuyet", "nui chua chan", "cau di bo", "cau co may", "bison", "khu s3"))
+        has_pkl_sub_filter = (
+            any(k in norm for k in (
+                "dang xuat do", "xuat vuot", "chua xuat", "xuat du", "apec", "hung vuong", "phu quoc",
+                "nui tuyet", "nui chua chan", "cau di bo", "cau co may", "bison", "khu s3",
+                "can gio", "shiplift", "kingpost", "cao toc vin", "pomina",
+            ))
+            or bool(re.search(r"\b(?:s2|s3)\b", norm))
+        )
         if not (has_time_only or has_staff_only or has_pr_sub_filter or has_slip_followup or has_pkl_sub_filter):
             return ""
 
@@ -1410,7 +1425,7 @@ Mốc thời gian chính xác: {date_ctx}
             u_norm = re.sub(r"\s+", " ", strip_accents(str(item.get("text") or ""))).strip(" ?.!,")
             if (
                 any(t in u_norm for t in explicit_topics)
-                or re.search(r"\b(?:ot|pr|pkl|17\d{8}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3})\b", u_norm)
+                or re.search(r"\b(?:ot|pr|pkl|17\d{8}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5})\b", u_norm)
                 or (bool(re.search(r"\b(?:49\d{8}|lenh\s*\d{4,10})\b", u_norm)) and "thieu" in u_norm)
             ):
                 anchor_norm = u_norm
@@ -1418,7 +1433,16 @@ Mốc thời gian chính xác: {date_ctx}
         if not anchor_norm:
             return ""
 
-        if any(k in anchor_norm for k in ("pkl", "packing list", "danh muc pkl", "lenh xuat", "cau kien", "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh", "tien do xuat hang", "xuat hang di", "check xuat hang", "kiem tra xuat hang")) or re.search(r"\blxk[-_ ]?vt\d{2}/\d{2}-\d{3}\b", anchor_norm):
+        if (
+            any(k in anchor_norm for k in (
+                "xuat hang thanh pham", "xuat thanh pham", "hang xuat", "xuat duoc",
+                "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh", "tien do xuat hang",
+                "check xuat hang", "kiem tra xuat hang", "tai xe", "lai xe", "so xe", "chuyen xe",
+            ))
+            or re.search(r"\b(?:2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5})\b", anchor_norm)
+        ):
+            return f"xuất hàng thành phẩm {message}".strip()
+        if any(k in anchor_norm for k in ("pkl", "packing list", "danh muc pkl", "lenh xuat", "cau kien", "xuat hang di")) or re.search(r"\blxk[-_ ]?vt\d{2}/\d{2}-\d{3}\b", anchor_norm):
             return f"PKL {message}".strip()
         if (
             any(k in anchor_norm for k in ("no phieu", "con no", "tien do cap", "chua cap", "phieu thep", "cap thieu", "con thieu"))
@@ -1759,7 +1783,7 @@ Mốc thời gian chính xác: {date_ctx}
         )
         _pkl_short_proj_hit = bool(
             re.search(
-                r"\b(?:apec\s*s2|apec\s*s3|apecs3|khu\s*s3|s2|s3|hung vuong|phu quoc|nui chua chan|cau di bo|song sai gon|nui tuyet|cau co may|bison|rmg|shiplift|facade|mombasa|pomina|can gio|truong sa)\b",
+                r"\b(?:apec\s*s2|apec\s*s3|apecs3|khu\s*s3|s2|s3|svd hung vuong|san van dong hung vuong|hung vuong|san bay phu quoc|ga t2|phu quoc|nui chua chan|cau di bo|song sai gon|nui tuyet|cau co may|bison|rmg|shiplift|facade|mombasa|pomina|cau so 1|cau vuot bien|can gio|truong sa|kingpost|cao toc vin)\b",
                 norm,
             )
         )
@@ -1768,6 +1792,35 @@ Mốc thời gian chính xác: {date_ctx}
             for k in (
                 "xuat duoc", "xuat bao nhieu", "xuat may", "da xuat", "xuat roi", "xuat chua",
                 "con bao nhieu", "con lai bao nhieu", "xuat hang", "hang xuat", "hang da xuat", "tinh hinh xuat", "xuat cua",
+            )
+        )
+        xhtp_slip_m = re.search(r"\b(2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|ah\d{2}[a-z0-9/\-]{2,12})\b", norm)
+        _has_ck_not_plate = any(k in norm for k in ("cau kien", "ma hang")) and not any(k in norm for k in ("so xe", "bien so", "xe "))
+        xhtp_plate_m = None if _has_ck_not_plate else re.search(r"\b(\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5})\b", norm)
+        is_xhtp_driver_q = any(k in norm for k in ("tai xe", "lai xe"))
+        xhtp_ck_m = None
+        if not xhtp_slip_m and not xhtp_plate_m and not _pkl_raw_mat_guard:
+            for _m_ck_cand in re.finditer(r"\b([a-z0-9]{2,8}-[a-z0-9]{2,10}(?:-[a-z0-9]{1,8})?)\b", norm):
+                _ck_raw = _m_ck_cand.group(1)
+                if (
+                    re.search(r"[a-z]", _ck_raw)
+                    and re.search(r"\d", _ck_raw)
+                    and not re.match(r"^(?:lxk|sl|pnk|pxk|pdk|10[567]\d{2}|sg)-", _ck_raw)
+                    and any(k in norm for k in ("ma ", "cau kien", "xuat", "xe nao", "ngay nao", "phieu nao", "link anh"))
+                ):
+                    xhtp_ck_m = _m_ck_cand
+                    break
+        is_xhtp_explicit = (
+            not is_doc_intent
+            and (
+                bool(xhtp_slip_m or xhtp_plate_m or is_xhtp_driver_q or xhtp_ck_m)
+                or any(k in norm for k in (
+                    "xuat hang thanh pham", "xuat thanh pham", "bao cao xuat hang", "tien do xuat hang",
+                    "xuat hang cac du an", "xuat hang tat ca", "xuat hang toan bo",
+                    "nhung xe nao", "xe nao cho", "xuat xe nao", "chuyen xe", "so xe", "bien so",
+                    "link anh phieu", "anh phieu xuat",
+                ))
+                or ("xuat hang" in norm and has_date_or_month and not _pkl_raw_mat_guard)
             )
         )
         _pkl_explicit_only = (
@@ -1789,13 +1842,15 @@ Mốc thời gian chính xác: {date_ctx}
             not is_doc_intent
             and not _pkl_raw_mat_guard
             and not _pkl_explicit_only
+            and not is_xhtp_explicit
             and _pkl_export_progress_cue
             and (_pkl_short_proj_hit or _has_hang_proj_pattern)
         )
         is_pkl_early = (
             not is_doc_intent
             and (
-                _pkl_explicit_only
+                is_xhtp_explicit
+                or _pkl_explicit_only
                 or ("xuat duoc" in norm and any(k in norm for k in ("du an", "cong trinh", "tan", "kg", "cau kien")))
                 or _is_multi_domain_proj_export
             )
@@ -1928,8 +1983,8 @@ Mốc thời gian chính xác: {date_ctx}
             or bool(re.search(r"\bnx\b", norm))
         )
 
-        # 0. Tra cứu Hình ảnh & Chứng từ PDF (Google Drive links — bỏ qua nếu đang hỏi nội dung tài liệu PDF hướng dẫn)
-        if not is_doc_pdf_q and any(k in norm for k in ("hinh anh", "link anh", "file anh", "pdf", "chung tu anh", "anh du an")):
+        # 0. Tra cứu Hình ảnh & Chứng từ PDF (Google Drive links — bỏ qua nếu đang hỏi nội dung tài liệu PDF hướng dẫn hoặc phiếu xuất hàng thành phẩm)
+        if not is_doc_pdf_q and not is_xhtp_explicit and any(k in norm for k in ("hinh anh", "link anh", "file anh", "pdf", "chung tu anh", "anh du an")):
             kw_img = re.sub(
                 r"\b(tim|tra|cuu|xem|lay|cho|toi|hinh|anh|link|file|pdf|chung|tu|du|an|trong|kho|kem|duong|dan|danh|sach|cua|ngay)\b",
                 " ",
@@ -1940,7 +1995,386 @@ Mốc thời gian chính xác: {date_ctx}
             traces.append({"tool": "search_images_and_pdfs", "label": TOOL_LABELS_VN["search_images_and_pdfs"], "arguments": {"keyword": kw_img}, "summary": f"⚡ {brief}"})
             blocks.append(f"[Danh sách Hình ảnh & Chứng từ PDF (hãy hiển thị link Markdown bấm được)]:\n{self._dump_compact(res)}")
 
-        # 0a. Danh mục PKL Xuất hàng NMVT (View #11 v_danh_muc_pkl) + Tổng hợp xuất đa kho (v_giao_dich)
+        # 0a-tp. Báo cáo Xuất Hàng Thành Phẩm NMVT (View #11 v_xuat_hang_tp — 6,256+ dòng, 15 dự án, 100% có link ảnh Drive)
+        # Hỗ trợ cả Kiểu 1 (Báo cáo Đa miền 4 bảng theo dự án) và Kiểu 2 (Số phiếu / Số xe / Tài xế / Ngày-Tháng / Mã cấu kiện / Toàn bộ 15 dự án)
+        has_xhtp_view = self._has_sqlite_object("v_xuat_hang_tp")
+        if has_xhtp_view and is_pkl_early and not re.search(r"\b(?:pkl|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|10[567]\d{2}-\d{3}|tctn\.[a-z0-9.]+)\b", norm):
+            try:
+                def _match_xhtp_proj_list(cand: str, pool: list[str]) -> list[str]:
+                    c_clean = re.sub(r"\s+", " ", cand).strip()
+                    if not c_clean:
+                        return []
+                    # Chuẩn hóa tên rút gọn / viết tắt phổ biến (VD: "sân vận động hùng vương" -> "hung vuong" khớp "DG SVĐ HÙNG VƯƠNG")
+                    c_clean = re.sub(r"\b(?:san van dong|svd)\s+", "", c_clean).strip()
+                    c_ns = re.sub(r"\s+", "", c_clean)
+                    c_words = [w for w in re.split(r"[\s/\-_()]+", c_clean) if len(w) >= 2]
+                    hits: list[str] = []
+                    for pj in pool:
+                        pj_n = strip_accents(pj)
+                        pj_ns = re.sub(r"\s+", "", pj_n)
+                        if len(c_clean) <= 3:
+                            if re.search(rf"\b{re.escape(c_clean)}\b", pj_n) or (c_clean == "s3" and "apecs3" in pj_ns):
+                                hits.append(pj)
+                        elif (
+                            (c_clean in pj_n)
+                            or (len(c_ns) >= 4 and c_ns in pj_ns)
+                            or (len(c_words) >= 2 and all(w in pj_n for w in c_words))
+                        ):
+                            hits.append(pj)
+                    if not hits and c_words:
+                        long_cw = [w for w in c_words if len(w) >= 4 and not w.isdigit()]
+                        if long_cw:
+                            for pj in pool:
+                                pj_tokens = [t for t in re.split(r"[\s/\-_()]+", strip_accents(pj)) if len(t) >= 4 and not t.isdigit()]
+                                if pj_tokens and all(
+                                    any(difflib.SequenceMatcher(None, cw, pt).ratio() >= 0.78 for pt in pj_tokens)
+                                    for cw in long_cw
+                                ):
+                                    hits.append(pj)
+                    return hits
+
+                where_tp: list[str] = ["1=1"]
+                tp_desc: list[str] = []
+                tp_is_specific = False
+
+                # 1) Số phiếu (25080P00506, 26024P00054, VTPX12/26-036...)
+                if xhtp_slip_m:
+                    slip_v = xhtp_slip_m.group(1).upper().replace(" ", "")
+                    where_tp.append(f"UPPER(REPLACE(so_phieu, ' ', '')) LIKE '%{slip_v}%'")
+                    tp_desc.append(f"số phiếu {slip_v}")
+                    tp_is_specific = True
+
+                # 2) Biển số xe (50H-29130, 63H-02910, SG-6866...)
+                if xhtp_plate_m:
+                    plate_clean = re.sub(r"[\s\-]+", "", xhtp_plate_m.group(1).upper())
+                    where_tp.append(f"UPPER(REPLACE(REPLACE(so_xe, '-', ''), ' ', '')) LIKE '%{plate_clean}%'")
+                    tp_desc.append(f"số xe {xhtp_plate_m.group(1).upper()}")
+                    tp_is_specific = True
+
+                # 3) Tài xế
+                matched_driver = ""
+                if is_xhtp_driver_q:
+                    drv_res = self.data_engine.execute_readonly_sql(
+                        "SELECT DISTINCT tai_xe FROM v_xuat_hang_tp WHERE TRIM(COALESCE(tai_xe,'')) != ''"
+                    )
+                    for dr in drv_res.get("rows", []):
+                        raw_d = str(dr.get("tai_xe") or "").strip()
+                        d_n = strip_accents(raw_d)
+                        d_parts = d_n.split()
+                        tail2 = " ".join(d_parts[-2:]) if len(d_parts) >= 2 else d_n
+                        if (len(d_n) >= 4 and d_n in norm) or (len(tail2) >= 5 and tail2 in norm):
+                            matched_driver = raw_d
+                            break
+                    if matched_driver:
+                        where_tp.append(f"vn_norm(tai_xe) LIKE '%{strip_accents(matched_driver).replace(chr(39), chr(39)*2)}%'")
+                        tp_desc.append(f"tài xế {matched_driver}")
+                        tp_is_specific = True
+
+                # 4) Mã cấu kiện / Mã hàng (Z324-TS106, 18BO-1004...)
+                tp_ck_code = ""
+                if xhtp_ck_m:
+                    tp_ck_code = xhtp_ck_m.group(1).upper()
+                    where_tp.append(f"UPPER(ma_hang) LIKE '%{tp_ck_code}%'")
+                    tp_desc.append(f"mã hàng {tp_ck_code}")
+                    tp_is_specific = True
+
+                # 5) Lọc ngày / tháng xuất
+                tp_date_clause = ""
+                tp_date_fallback = ""
+                m_dmy_tp = re.search(r"\b(\d{1,2})[./-](\d{1,2})(?:[./-](20\d{2}|\d{2}))?\b", norm)
+                if m_dmy_tp and not xhtp_slip_m:
+                    dd_t, mm_t = int(m_dmy_tp.group(1)), int(m_dmy_tp.group(2))
+                    if 1 <= mm_t <= 12 and 1 <= dd_t <= 31:
+                        if m_dmy_tp.group(3):
+                            yr_r = int(m_dmy_tp.group(3))
+                            yy_t = 2000 + yr_r if yr_r < 100 else yr_r
+                            tp_date_clause = f"ngay_xuat = '{yy_t:04d}-{mm_t:02d}-{dd_t:02d}'"
+                            tp_desc.append(f"ngày {dd_t:02d}/{mm_t:02d}/{yy_t}")
+                        else:
+                            yy_t = dt.date.today().year
+                            tp_date_clause = f"ngay_xuat = '{yy_t:04d}-{mm_t:02d}-{dd_t:02d}'"
+                            tp_date_fallback = f"ngay_xuat LIKE '%-{mm_t:02d}-{dd_t:02d}'"
+                            tp_desc.append(f"ngày {dd_t:02d}/{mm_t:02d}")
+                        tp_is_specific = True
+                elif "hom qua" in norm:
+                    d_iso = (dt.date.today() - dt.timedelta(days=1)).isoformat()
+                    tp_date_clause = f"ngay_xuat = '{d_iso}'"
+                    tp_desc.append(f"ngày {d_iso}")
+                    tp_is_specific = True
+                elif "hom nay" in norm:
+                    d_iso = dt.date.today().isoformat()
+                    tp_date_clause = f"ngay_xuat = '{d_iso}'"
+                    tp_desc.append(f"ngày {d_iso}")
+                    tp_is_specific = True
+                elif self._extract_short_day_iso(norm):
+                    d_iso = self._extract_short_day_iso(norm)
+                    tp_date_clause = f"ngay_xuat = '{d_iso}'"
+                    tp_date_fallback = f"ngay_xuat LIKE '%-{d_iso[-2:]}'"
+                    tp_desc.append(f"ngày {d_iso}")
+                    tp_is_specific = True
+                else:
+                    m_mo_tp = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})(?:\s*(?:[/-]|nam\s*)(20\d{2}|\d{2}))?\b", norm)
+                    if m_mo_tp and 1 <= int(m_mo_tp.group(1)) <= 12:
+                        mm_t = int(m_mo_tp.group(1))
+                        if m_mo_tp.group(2):
+                            yr_r = int(m_mo_tp.group(2))
+                            yy_t = 2000 + yr_r if yr_r < 100 else yr_r
+                            tp_date_clause = f"thang = '{yy_t:04d}-{mm_t:02d}'"
+                            tp_desc.append(f"tháng {mm_t:02d}/{yy_t}")
+                        else:
+                            yy_t = dt.date.today().year
+                            tp_date_clause = f"thang = '{yy_t:04d}-{mm_t:02d}'"
+                            tp_date_fallback = f"thang LIKE '%-{mm_t:02d}'"
+                            tp_desc.append(f"tháng {mm_t:02d}")
+                        tp_is_specific = True
+                    elif "thang nay" in norm:
+                        td = dt.date.today()
+                        tp_date_clause = f"thang = '{td.year:04d}-{td.month:02d}'"
+                        tp_desc.append(f"tháng {td.month:02d}/{td.year}")
+                        tp_is_specific = True
+                    elif "thang truoc" in norm:
+                        pm = dt.date.today().replace(day=1) - dt.timedelta(days=1)
+                        tp_date_clause = f"thang = '{pm.year:04d}-{pm.month:02d}'"
+                        tp_desc.append(f"tháng {pm.month:02d}/{pm.year}")
+                        tp_is_specific = True
+
+                # 6) Lọc dự án (15 dự án chuẩn + biến thể rút gọn)
+                matched_tp_projs: list[str] = []
+                cand_tp_pj = ""
+                _tp_generic_cands = {
+                    "cac du an", "tat ca du an", "tat ca cac du an", "toan bo du an", "toan bo cac du an",
+                    "cac cong trinh", "du an", "cong trinh", "tat ca", "toan bo", "cac", "nhung", "thanh pham", "xuat", "xuat cua",
+                }
+                if not xhtp_slip_m and not xhtp_plate_m and not tp_ck_code:
+                    norm_ns_tp = re.sub(r"\s+", "", norm)
+                    tp_pj_res = self.data_engine.execute_readonly_sql(
+                        "SELECT DISTINCT du_an FROM v_xuat_hang_tp WHERE TRIM(COALESCE(du_an,'')) != ''"
+                    )
+                    all_tp_projs = [str(r.get("du_an") or "").strip() for r in tp_pj_res.get("rows", [])]
+                    m_pj_tp = re.search(
+                        r"\b(?:du an|cong trinh|hang xuat cua|hang xuat|xuat cua|hang)\s+([a-z0-9\s\-_()/]{2,45}?)(?:\s+(?:trong|tai|o|cua|can xuat|xuat|con|tien do|bao nhieu|la|co|trang thai|chua|dang|nhung|gom|chi tiet|di|thang|ngay)\b|$)",
+                        norm,
+                    )
+                    cand_tp_pj = re.sub(r"\b(?:thanh pham|trong|cua)\b", " ", m_pj_tp.group(1)).strip() if m_pj_tp else ""
+                    cand_tp_pj = re.sub(r"\s+", " ", cand_tp_pj).strip()
+                    if cand_tp_pj in _tp_generic_cands or cand_tp_pj.startswith("di "):
+                        cand_tp_pj = ""
+                    if cand_tp_pj and all_tp_projs:
+                        matched_tp_projs = _match_xhtp_proj_list(cand_tp_pj, all_tp_projs)
+                    if not matched_tp_projs:
+                        first_tp_alias = ""
+                        for alias in (
+                            "apec s2", "apec s3", "apecs3", "khu s3", "svd hung vuong", "san van dong hung vuong", "hung vuong",
+                            "facade", "ga t2", "san bay phu quoc", "phu quoc", "cau so 1", "cau vuot bien", "can gio",
+                            "nui chua chan", "cau di bo", "nui tuyet", "shiplift", "kingpost", "cao toc vin", "pomina",
+                            "bison", "mombasa", "cau co may", "s2", "s3",
+                        ):
+                            alias_hit = (
+                                bool(re.search(rf"\b{re.escape(alias)}\b", norm))
+                                if len(alias) <= 3
+                                else (alias in norm or alias.replace(" ", "") in norm_ns_tp)
+                            )
+                            if alias_hit:
+                                if not first_tp_alias:
+                                    first_tp_alias = alias
+                                matched_tp_projs = _match_xhtp_proj_list(alias, all_tp_projs)
+                                if matched_tp_projs:
+                                    cand_tp_pj = alias
+                                    break
+                        if not cand_tp_pj and first_tp_alias:
+                            cand_tp_pj = first_tp_alias
+                    if matched_tp_projs:
+                        or_tp = " OR ".join(f"du_an = '{p.replace(chr(39), chr(39)*2)}'" for p in matched_tp_projs[:15])
+                        where_tp.append(f"({or_tp})")
+                        tp_desc.append(f"dự án '{cand_tp_pj}' ({len(matched_tp_projs)} tên khớp)")
+
+                # Ghép điều kiện ngày/tháng với fallback tự động (VD: "ngày 24/12" hoặc "tháng 12" tự tìm đúng năm có dữ liệu!)
+                where_tp_eff = list(where_tp)
+                if tp_date_clause:
+                    where_tp_eff.append(tp_date_clause)
+
+                should_query_tp = not (
+                    _is_multi_domain_proj_export and cand_tp_pj and not matched_tp_projs and not tp_is_specific
+                )
+                tp_kpi: dict[str, Any] = {"tong_dong": 0}
+                w_tp_sql = " AND ".join(where_tp_eff)
+                if should_query_tp:
+                    tp_kpi_res = self.data_engine.execute_readonly_sql(
+                        f"SELECT COUNT(*) AS tong_dong, COUNT(DISTINCT du_an) AS so_du_an, "
+                        f"COUNT(DISTINCT so_phieu) AS so_phieu, COUNT(DISTINCT so_xe) AS so_xe_khac_nhau, "
+                        f"ROUND(SUM(so_luong), 2) AS tong_sl, ROUND(SUM(tong_kl_kg), 2) AS tong_kl_kg, "
+                        f"ROUND(SUM(tong_kl_kg) / 1000.0, 3) AS tong_kl_tan, "
+                        f"MIN(ngay_xuat) AS tu_ngay, MAX(ngay_xuat) AS den_ngay "
+                        f"FROM v_xuat_hang_tp WHERE {w_tp_sql}"
+                    )
+                    tp_kpi = (tp_kpi_res.get("rows") or [{}])[0]
+                    if int(tp_kpi.get("tong_dong") or 0) == 0 and tp_date_fallback:
+                        where_tp_eff = list(where_tp) + [tp_date_fallback]
+                        w_tp_sql = " AND ".join(where_tp_eff)
+                        tp_kpi_res = self.data_engine.execute_readonly_sql(
+                            f"SELECT COUNT(*) AS tong_dong, COUNT(DISTINCT du_an) AS so_du_an, "
+                            f"COUNT(DISTINCT so_phieu) AS so_phieu, COUNT(DISTINCT so_xe) AS so_xe_khac_nhau, "
+                            f"ROUND(SUM(so_luong), 2) AS tong_sl, ROUND(SUM(tong_kl_kg), 2) AS tong_kl_kg, "
+                            f"ROUND(SUM(tong_kl_kg) / 1000.0, 3) AS tong_kl_tan, "
+                            f"MIN(ngay_xuat) AS tu_ngay, MAX(ngay_xuat) AS den_ngay "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql}"
+                        )
+                        tp_kpi = (tp_kpi_res.get("rows") or [{}])[0]
+
+                has_tp_rows = int(tp_kpi.get("tong_dong") or 0) > 0
+                tp_payload: dict[str, Any] = {
+                    "bo_loc": ", ".join(tp_desc) or (f"dự án '{cand_tp_pj}'" if cand_tp_pj else "Toàn bộ Báo cáo Xuất Hàng Thành Phẩm (15 dự án)"),
+                    "tong_kpi": tp_kpi,
+                }
+                tr_tp: dict[str, Any] | None = None
+                if has_tp_rows:
+                    if xhtp_slip_m or tp_ck_code:
+                        det_tp = self.data_engine.execute_readonly_sql(
+                            f"SELECT ngay_xuat, so_phieu, du_an, ben_giao, noi_nhan, tai_xe, so_xe, loai_hinh, "
+                            f"ma_hang, quy_cach, chieu_dai_mm, dvt, so_luong, kl_don_vi_kg, tong_kl_kg, hang_muc, ghi_chu, link_anh_drive "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} ORDER BY ngay_xuat DESC, so_phieu, ma_hang LIMIT 60"
+                        )
+                        tp_payload["chi_tiet_phieu_va_cau_kien"] = det_tp.get("rows", [])
+                    elif xhtp_plate_m or matched_driver or tp_date_clause:
+                        phieu_tp = self.data_engine.execute_readonly_sql(
+                            f"SELECT ngay_xuat, so_phieu, du_an, noi_nhan, tai_xe, so_xe, loai_hinh, "
+                            f"COUNT(*) AS so_dong, ROUND(SUM(so_luong), 2) AS tong_sl, "
+                            f"ROUND(SUM(tong_kl_kg), 2) AS tong_kl_kg, ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan, "
+                            f"MAX(link_anh_drive) AS link_anh_drive "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} "
+                            f"GROUP BY ngay_xuat, so_phieu, du_an, noi_nhan, tai_xe, so_xe, loai_hinh "
+                            f"ORDER BY ngay_xuat DESC, tong_kl_kg DESC LIMIT 45"
+                        )
+                        pj_tp = self.data_engine.execute_readonly_sql(
+                            f"SELECT du_an, COUNT(DISTINCT so_phieu) AS so_phieu, COUNT(DISTINCT so_xe) AS so_xe, "
+                            f"ROUND(SUM(so_luong), 2) AS tong_sl, ROUND(SUM(tong_kl_kg), 2) AS tong_kl_kg, "
+                            f"ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} GROUP BY du_an ORDER BY tong_kl_kg DESC LIMIT 25"
+                        )
+                        tp_payload["tong_hop_theo_du_an"] = pj_tp.get("rows", [])
+                        tp_payload["danh_sach_phieu_va_chuyen_xe"] = phieu_tp.get("rows", [])
+                    elif matched_tp_projs:
+                        pj_tp = self.data_engine.execute_readonly_sql(
+                            f"SELECT du_an, ma_du_an, COUNT(*) AS so_dong, COUNT(DISTINCT so_phieu) AS so_phieu, "
+                            f"COUNT(DISTINCT so_xe) AS so_xe, ROUND(SUM(so_luong), 2) AS tong_sl, "
+                            f"ROUND(SUM(tong_kl_kg), 2) AS tong_kl_kg, ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan, "
+                            f"MIN(ngay_xuat) AS tu_ngay, MAX(ngay_xuat) AS den_ngay "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} GROUP BY du_an, ma_du_an ORDER BY tong_kl_kg DESC"
+                        )
+                        hm_tp = self.data_engine.execute_readonly_sql(
+                            f"SELECT du_an, hang_muc, COUNT(DISTINCT so_phieu) AS so_phieu, ROUND(SUM(so_luong), 2) AS tong_sl, "
+                            f"ROUND(SUM(tong_kl_kg), 2) AS tong_kl_kg, ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} GROUP BY du_an, hang_muc ORDER BY tong_kl_kg DESC LIMIT 25"
+                        )
+                        mo_tp = self.data_engine.execute_readonly_sql(
+                            f"SELECT thang, COUNT(DISTINCT so_phieu) AS so_phieu, ROUND(SUM(so_luong), 2) AS tong_sl, "
+                            f"ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} GROUP BY thang ORDER BY thang DESC LIMIT 12"
+                        )
+                        sample_ph = self.data_engine.execute_readonly_sql(
+                            f"SELECT ngay_xuat, so_phieu, tai_xe, so_xe, noi_nhan, ROUND(SUM(so_luong), 2) AS tong_sl, "
+                            f"ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan, MAX(link_anh_drive) AS link_anh_drive "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} GROUP BY ngay_xuat, so_phieu, tai_xe, so_xe, noi_nhan "
+                            f"ORDER BY ngay_xuat DESC, so_phieu DESC LIMIT 10"
+                        )
+                        tp_payload["tong_hop_theo_du_an"] = pj_tp.get("rows", [])
+                        tp_payload["tong_hop_theo_hang_muc"] = hm_tp.get("rows", [])
+                        tp_payload["tong_hop_theo_thang"] = mo_tp.get("rows", [])
+                        tp_payload["phieu_xuat_gan_nhat_kem_link_anh"] = sample_ph.get("rows", [])
+                    else:
+                        all_tp = self.data_engine.execute_readonly_sql(
+                            f"SELECT du_an, ma_du_an, COUNT(*) AS so_dong, COUNT(DISTINCT so_phieu) AS so_phieu, "
+                            f"COUNT(DISTINCT so_xe) AS so_xe, ROUND(SUM(so_luong), 2) AS tong_sl, "
+                            f"ROUND(SUM(tong_kl_kg), 2) AS tong_kl_kg, ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan, "
+                            f"MIN(ngay_xuat) AS tu_ngay, MAX(ngay_xuat) AS den_ngay "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} GROUP BY du_an, ma_du_an ORDER BY tong_kl_kg DESC LIMIT 30"
+                        )
+                        mo_all = self.data_engine.execute_readonly_sql(
+                            f"SELECT thang, COUNT(DISTINCT so_phieu) AS so_phieu, ROUND(SUM(so_luong), 2) AS tong_sl, "
+                            f"ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan "
+                            f"FROM v_xuat_hang_tp WHERE {w_tp_sql} GROUP BY thang ORDER BY thang DESC LIMIT 12"
+                        )
+                        tp_payload["tong_hop_toan_bo_du_an"] = all_tp.get("rows", [])
+                        tp_payload["tong_hop_theo_thang"] = mo_all.get("rows", [])
+
+                    tr_tp = {
+                        "tool": "execute_readonly_sql",
+                        "label": "🚢 Tra cứu Báo cáo Xuất Hàng Thành Phẩm (v_xuat_hang_tp)",
+                        "arguments": {"view": "v_xuat_hang_tp", "filter": tp_payload["bo_loc"]},
+                        "summary": f"⚡ Xuất hàng TP ({tp_payload['bo_loc']}): {tp_kpi.get('so_phieu', 0):,} phiếu / {tp_kpi.get('tong_dong', 0):,} dòng / {tp_kpi.get('tong_kl_tan', 0):,.2f} tấn",
+                    }
+
+                # Kiểu 1: Báo cáo Xuất hàng Đa miền 4 bảng khi hỏi tổng thể 1 dự án (VD: "hàng S2 xuất được bao nhiêu", "hàng xuất của S2", "hàng Hùng Vương xuất bao nhiêu")
+                if _is_multi_domain_proj_export and cand_tp_pj and self._has_sqlite_object("v_giao_dich"):
+                    tx_projs_res = self.data_engine.execute_readonly_sql(
+                        "SELECT DISTINCT du_an FROM v_giao_dich WHERE is_main = 1 AND loai_gd = 'XUAT' AND TRIM(COALESCE(du_an,'')) != ''"
+                    )
+                    all_tx_projs = [str(r.get("du_an") or "").strip() for r in tx_projs_res.get("rows", [])]
+                    matched_tx_projs = _match_xhtp_proj_list(cand_tp_pj, all_tx_projs)
+                    multi_tx_tp: dict[str, Any] = {
+                        "du_an_khop_kho_vat_tu": matched_tx_projs[:15],
+                        "kho_thep": {"tong_hop": [], "chi_tiet_top": []},
+                        "kho_son_khi_dau_vlh": {"tong_hop": [], "chi_tiet_top": []},
+                        "kho_vtp": {"tong_hop": [], "chi_tiet_top": []},
+                    }
+                    if matched_tx_projs:
+                        or_tx = " OR ".join(f"du_an = '{p.replace(chr(39), chr(39)*2)}'" for p in matched_tx_projs[:20])
+                        for kho_name, key_out, lim_top in (
+                            ("Kho Thép", "kho_thep", 15),
+                            ("Kho Khí Dầu VLH", "kho_son_khi_dau_vlh", 15),
+                            ("Kho VTP", "kho_vtp", 10),
+                        ):
+                            s_res = self.data_engine.execute_readonly_sql(
+                                f"SELECT dvt, COUNT(*) AS so_luot, ROUND(SUM(ABS(so_luong)), 2) AS tong_xuat "
+                                f"FROM v_giao_dich WHERE is_main = 1 AND loai_gd = 'XUAT' AND kho = '{kho_name}' AND ({or_tx}) "
+                                f"GROUP BY dvt ORDER BY tong_xuat DESC"
+                            )
+                            d_res = self.data_engine.execute_readonly_sql(
+                                f"SELECT ma_vt, ten_vt, dvt, COUNT(*) AS so_luot, ROUND(SUM(ABS(so_luong)), 2) AS tong_xuat "
+                                f"FROM v_giao_dich WHERE is_main = 1 AND loai_gd = 'XUAT' AND kho = '{kho_name}' AND ({or_tx}) "
+                                f"GROUP BY ma_vt, ten_vt, dvt ORDER BY tong_xuat DESC LIMIT {lim_top}"
+                            )
+                            multi_tx_tp[key_out] = {
+                                "tong_hop": s_res.get("rows", []),
+                                "chi_tiet_top": d_res.get("rows", []),
+                            }
+                    if has_tp_rows or matched_tx_projs:
+                        if not has_tp_rows:
+                            tp_payload["ghi_chu"] = f"Chưa có dữ liệu xuất hàng thành phẩm cho dự án '{cand_tp_pj}' trong `v_xuat_hang_tp`."
+                        tr_tx_tp = {
+                            "tool": "execute_readonly_sql",
+                            "label": "🏭 Tổng hợp Xuất vật tư đa kho (Kho Thép, Sơn/VLH, VTP — v_giao_dich)",
+                            "arguments": {"view": "v_giao_dich", "filter": f"dự án '{cand_tp_pj}' ({len(matched_tx_projs)} tên khớp)"},
+                            "summary": f"⚡ Đa kho (Thép + Sơn/VLH + VTP): khớp {len(matched_tx_projs)} tên dự án",
+                        }
+                        traces_m = ([tr_tp] if tr_tp else []) + [tr_tx_tp]
+                        return (
+                            f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG — TỔNG HỢP ĐA MIỀN THEO DỰ ÁN]\n"
+                            f"QUY TẮC TRÌNH BÀY BẮT BUỘC: Người dùng hỏi tổng thể tình hình xuất của dự án (không giới hạn riêng 1 loại). "
+                            f"TUYỆT ĐỐI KHÔNG lấy dữ liệu tồn kho SAP ZMM07 (`v_ton_kho`) hay phiếu tăng ca (`v_tang_ca`). "
+                            f"Hãy trình bày **TÁCH RIÊNG MỖI LOẠI 1 BẢNG MARKDOWN ĐỘC LẬP** theo đúng 4 mục:\n"
+                            f"1. **Bảng 1 — 🚢 Xuất hàng thành phẩm / Cấu kiện (`v_xuat_hang_tp` — Báo cáo Xuất Hàng Thành Phẩm NMVT)**: nêu rõ tổng số phiếu, tổng chuyến/xe, tổng SL (PCS), tổng KL (kg & quy đổi **tấn**), bảng theo hạng mục / tháng gần nhất kèm link ảnh phiếu mẫu bấm được `[Xem ảnh](url)` (nếu dự án chưa có dòng thành phẩm thì ghi rõ 1 dòng).\n"
+                            f"2. **Bảng 2 — 🔩 Xuất Kho Thép nguyên liệu (`Kho Thép`)**: tổng khối lượng xuất (Kg & Tấn), số lượt xuất, top mã thép xuất nhiều nhất.\n"
+                            f"3. **Bảng 3 — 🎨 Xuất Kho Sơn / Dung môi / Khí / Vật liệu hàn (`Kho Khí Dầu VLH`)**: tách theo ĐVT (L, Kg, Bình...), top mã sơn/dung môi/VLH.\n"
+                            f"4. **Bảng 4 — 🧰 Xuất Kho Vật tư phụ (`Kho VTP`)**: hiển thị bảng nếu có phát sinh; loại nào bằng 0 thì ghi rõ 1 dòng là chưa phát sinh xuất.\n\n"
+                            f"[KHỐI 1 — XUẤT HÀNG THÀNH PHẨM (`v_xuat_hang_tp`)]:\n{self._dump_compact(tp_payload, max_list=30)}\n\n"
+                            f"[KHỐI 2, 3, 4 — XUẤT KHO THÉP, KHO SƠN/KHÍ/VLH, KHO VTP (`v_giao_dich`)]:\n{self._dump_compact(multi_tx_tp, max_list=20)}\n\n"
+                            f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                            traces_m,
+                        )
+                # Kiểu 2: Tra cứu chuyên sâu v_xuat_hang_tp (KHÔNG trộn kho vật tư!)
+                if has_tp_rows and tr_tp:
+                    return (
+                        f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n"
+                        f"[Dữ liệu Báo cáo Xuất Hàng Thành Phẩm NMVT (`v_xuat_hang_tp` — Google Sheet `Báo cáo Xuất Hàng Thành Phẩm`, tab `Trang tính1`) — nêu rõ tổng số phiếu, số chuyến/xe, tổng SL, tổng KL (kg kèm quy đổi **tấn**), bảng chi tiết đầy đủ và BẮT BUỘC chèn link ảnh Drive bấm được dạng `[Xem ảnh](url)` cho các phiếu/dòng có `link_anh_drive`]:\n"
+                        f"{self._dump_compact(tp_payload, max_list=50)}\n\n"
+                        f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                        [tr_tp],
+                    )
+            except Exception:
+                pass
+
+        # 0a. Danh mục PKL Xuất hàng NMVT (fallback nếu v_danh_muc_pkl còn tồn tại) + Tổng hợp xuất đa kho (v_giao_dich)
         has_pkl_view = self._has_sqlite_object("v_danh_muc_pkl")
         if is_pkl_early and (has_pkl_view or _is_multi_domain_proj_export):
             try:
@@ -3841,6 +4275,7 @@ Mốc thời gian chính xác: {date_ctx}
                 ]).lower()
                 matched_any_sql_src = False
                 sql_map = (
+                    (("v_xuat_hang_tp", "xuat_hang_tp"), "Google Sheet Báo cáo Xuất Hàng Thành Phẩm (tab Trang tính1)"),
                     (("v_no_phieu_thep", "gs_thep_tiendo_db"), "Google Sheet Kho Thép (tab Thép & TienDo_DB)"),
                     (("v_theo_doi_pr", "pr_theo_doi"), "Google Sheet Kho VTP (tab theo dõi PR)"),
                     (("v_diem_danh", "hr_diem_danh"), "Google Sheet Báo cáo đi làm hằng ngày (tab ChamCong)"),

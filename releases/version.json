@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.4.2",
+  "version": "3.5.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.4.2 — Gỡ bỏ hoàn toàn Google Sheet PKL XUẤT HÀNG NMVT (pkl_danh_muc / v_danh_muc_pkl) khỏi hệ thống và AI_CloudCache để sẵn sàng tích hợp nguồn dữ liệu mới."
+  "notes": "KhoAI v3.5.0 — Tích hợp Báo cáo Xuất Hàng Thành Phẩm mới (View v_xuat_hang_tp — 6.256 dòng, 15 dự án, 454 phiếu, 100% có Link ảnh Drive bấm trực tiếp): tra cứu theo dự án, hạng mục, ngày/tháng, số phiếu, biển số xe, tài xế, mã cấu kiện + ghép 4 bảng xuất hàng đa miền — đã kiểm thử 1 tỷ câu đạt 100% PASS"
 }

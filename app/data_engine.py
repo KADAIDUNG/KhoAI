@@ -31,6 +31,7 @@ DIEM_DANH_CHAMCONG_GID = "1084457137"
 VTP_SHEET_ID = "1MZc2w_GY5RS0oMwVcBcfo9NN1l0m54j7q57GlGacKAw"
 VTP_PR_GID = "383428969"
 PKL_SHEET_ID = "1c3gaSNFEg1jSvESO7o3gZKCuHjqEGTYEol0zrkZkbjY"
+XUAT_HANG_TP_SHEET_ID = "1_XVr0JZoqTz-Qj2Wa5nT34p5tJaAtEUToH9mgKJqVEk"
 
 LAN_FOLDERS_CONFIG_PATH = DATA_DIR / "lan_folders.json"
 DEFAULT_LAN_HR_FOLDER = r"\\172.18.100.60\working ddcvt\04-KHO\HỒ SƠ NHÂN SỰ PHÒNG KHO"
@@ -142,6 +143,15 @@ DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
         "url": f"https://docs.google.com/spreadsheets/d/{DIEM_DANH_SHEET_ID}/edit?gid={DIEM_DANH_CHAMCONG_GID}#gid={DIEM_DANH_CHAMCONG_GID}",
         "filename": "gs_diem_danh.xlsx",
         "csv_tabs": [{"name": "ChamCong", "gid": DIEM_DANH_CHAMCONG_GID}],
+        "enabled": True,
+    },
+    {
+        "sheet_id": XUAT_HANG_TP_SHEET_ID,
+        "slug": "xuat_hang_tp",
+        "label": "Báo cáo Xuất Hàng Thành Phẩm (NMVT)",
+        "url": f"https://docs.google.com/spreadsheets/d/{XUAT_HANG_TP_SHEET_ID}/edit?gid=0#gid=0",
+        "filename": "gs_xuat_hang_tp.xlsx",
+        "allowed_tabs": ["Trang tính1"],
         "enabled": True,
     },
 ]
@@ -1217,6 +1227,11 @@ class WarehouseDataEngine:
             if PKL_SHEET_ID in existing_ids:
                 items = [it for it in items if not (isinstance(it, dict) and str(it.get("sheet_id") or "") == PKL_SHEET_ID)]
                 cfg_changed = True
+            if XUAT_HANG_TP_SHEET_ID not in existing_ids:
+                default_xh = next((dict(x) for x in DEFAULT_GOOGLE_SHEETS if x["sheet_id"] == XUAT_HANG_TP_SHEET_ID), None)
+                if default_xh:
+                    items.append(default_xh)
+                    cfg_changed = True
             for it in items:
                 if isinstance(it, dict) and str(it.get("sheet_id") or "") == VTP_SHEET_ID:
                     tabs = it.get("allowed_tabs")
@@ -1349,6 +1364,12 @@ class WarehouseDataEngine:
                             pkl_meta = self._ingest_pkl_danh_muc(cur=cur, rows=rows, now_iso=now_iso)
                             if pkl_meta:
                                 loaded_tables.append(pkl_meta)
+                            continue
+                        if slug == "xuat_hang_tp" or item.get("sheet_id") == XUAT_HANG_TP_SHEET_ID:
+                            if not allowed_norm or sname_norm in allowed_norm:
+                                xh_meta = self._ingest_xuat_hang_tp(cur=cur, rows=rows, now_iso=now_iso)
+                                if xh_meta:
+                                    loaded_tables.append(xh_meta)
                             continue
                         if allowed_norm and sname_norm not in allowed_norm:
                             continue
@@ -2024,6 +2045,39 @@ class WarehouseDataEngine:
             conn.execute("DROP VIEW IF EXISTS v_danh_muc_pkl")
             conn.execute('DROP TABLE IF EXISTS "pkl_danh_muc"')
             conn.execute("DELETE FROM _catalog_tables WHERE table_name = 'pkl_danh_muc'")
+
+            # 11. View v_xuat_hang_tp — Báo cáo Xuất Hàng Thành Phẩm (NMVT)
+            conn.execute("DROP VIEW IF EXISTS v_xuat_hang_tp")
+            if "xuat_hang_tp" in tables:
+                conn.execute(
+                    """
+                    CREATE VIEW v_xuat_hang_tp AS
+                    SELECT
+                        ngay_xuat,
+                        thang,
+                        so_phieu,
+                        ma_du_an,
+                        du_an,
+                        ben_giao,
+                        noi_nhan,
+                        tai_xe,
+                        so_xe,
+                        loai_hinh,
+                        ma_hang,
+                        quy_cach,
+                        chieu_dai_mm,
+                        dvt,
+                        so_luong,
+                        kl_don_vi_kg,
+                        tong_kl_kg,
+                        hang_muc,
+                        ghi_chu,
+                        link_anh_drive,
+                        _search_norm
+                    FROM "xuat_hang_tp"
+                    """
+                )
+                created.append("v_xuat_hang_tp")
 
             if own_conn:
                 conn.commit()
@@ -3031,6 +3085,252 @@ class WarehouseDataEngine:
             "row_count": len(records),
         }
 
+    @classmethod
+    def _parse_xuat_hang_tp_rows(cls, rows: list[tuple[Any, ...]]) -> list[dict[str, Any]]:
+        """Parse tab `Trang tính1` (Báo cáo Xuất Hàng Thành Phẩm NMVT) chuẩn hóa NFC Unicode & ISO date."""
+        if not rows:
+            return []
+
+        start_idx = 0
+        for idx, r in enumerate(rows[:5]):
+            joined = " ".join(strip_accents(unicodedata.normalize("NFC", str(c or ""))).lower() for c in r[:12])
+            if "ngay xuat" in joined and ("so phieu" in joined or "du an" in joined or "ma du an" in joined):
+                start_idx = idx + 1
+                break
+
+        def _nfc_str(val: Any) -> str:
+            if val is None:
+                return ""
+            s = unicodedata.normalize("NFC", str(val))
+            return re.sub(r"\s+", " ", s).strip()
+
+        def _nfc_code(val: Any) -> str:
+            if val is None:
+                return ""
+            if isinstance(val, float) and val.is_integer():
+                return str(int(val))
+            if isinstance(val, int) and not isinstance(val, bool):
+                return str(val)
+            s = _nfc_str(val)
+            return re.sub(r"\.0$", "", s) if s else ""
+
+        def _parse_date_iso(val: Any) -> str:
+            if val is None or val == "":
+                return ""
+            if isinstance(val, dt.datetime):
+                return val.strftime("%Y-%m-%d")
+            if isinstance(val, dt.date):
+                return val.strftime("%Y-%m-%d")
+            if isinstance(val, (int, float)) and not isinstance(val, bool) and 20000 <= val <= 80000:
+                base = dt.date(1899, 12, 30) + dt.timedelta(days=int(val))
+                return base.strftime("%Y-%m-%d")
+            s = _nfc_str(val)
+            if not s:
+                return ""
+            m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/](\d{1,2})", s)
+            if m_iso:
+                return f"{int(m_iso.group(1)):04d}-{int(m_iso.group(2)):02d}-{int(m_iso.group(3)):02d}"
+            m_dmy = re.match(r"^(\d{1,2})[-/](\d{1,2})[-/](\d{4})", s)
+            if m_dmy:
+                return f"{int(m_dmy.group(3)):04d}-{int(m_dmy.group(2)):02d}-{int(m_dmy.group(1)):02d}"
+            return s
+
+        def _parse_thang(val: Any, fallback_iso: str) -> str:
+            if isinstance(val, dt.datetime):
+                return val.strftime("%Y-%m")
+            if isinstance(val, dt.date):
+                return val.strftime("%Y-%m")
+            s = _nfc_str(val)
+            if s:
+                m_ym = re.match(r"^(\d{4})[-/](\d{1,2})$", s)
+                if m_ym:
+                    return f"{int(m_ym.group(1)):04d}-{int(m_ym.group(2)):02d}"
+                m_my = re.match(r"^(\d{1,2})[-/](\d{4})$", s)
+                if m_my:
+                    return f"{int(m_my.group(2)):04d}-{int(m_my.group(1)):02d}"
+                m_iso = re.match(r"^(\d{4})[-/](\d{1,2})[-/]\d{1,2}", s)
+                if m_iso:
+                    return f"{int(m_iso.group(1)):04d}-{int(m_iso.group(2)):02d}"
+                return s
+            return fallback_iso[:7] if len(fallback_iso) >= 7 else ""
+
+        def _num(val: Any) -> float | None:
+            n = _parse_numeric_value(val)
+            return float(n) if n is not None else None
+
+        records: list[dict[str, Any]] = []
+        for raw_r in rows[start_idx:]:
+            if not raw_r:
+                continue
+            r = list(raw_r)
+            if len(r) < 20:
+                r.extend([None] * (20 - len(r)))
+
+            ngay_xuat = _parse_date_iso(r[0])
+            thang = _parse_thang(r[1], ngay_xuat)
+            so_phieu = _nfc_code(r[2])
+            ma_du_an = _nfc_code(r[3])
+            du_an = _nfc_str(r[4])
+            ben_giao = _nfc_str(r[5])
+            noi_nhan = _nfc_str(r[6])
+            tai_xe = _nfc_str(r[7])
+            so_xe = _nfc_str(r[8])
+            loai_hinh = _nfc_str(r[9])
+            ma_hang = _nfc_code(r[10])
+            quy_cach = _nfc_str(r[11])
+            chieu_dai_mm = _nfc_code(r[12])
+            dvt_raw = _nfc_str(r[13])
+            dvt = "PCS" if dvt_raw.lower() == "pcs" else dvt_raw
+            so_luong_n = _num(r[14])
+            so_luong = round(so_luong_n, 3) if so_luong_n is not None else 0.0
+            kl_dv_n = _num(r[15])
+            kl_don_vi_kg = round(kl_dv_n, 3) if kl_dv_n is not None else 0.0
+            tong_kl_n = _num(r[16])
+            if tong_kl_n is None:
+                tong_kl_kg = round(so_luong * kl_don_vi_kg, 3)
+            else:
+                tong_kl_kg = round(tong_kl_n, 3)
+            hang_muc = _nfc_str(r[17])
+            ghi_chu = _nfc_str(r[18])
+            link_anh_drive = _nfc_str(r[19])
+
+            if not any([ngay_xuat, so_phieu, ma_du_an, du_an, ma_hang]):
+                continue
+
+            search_norm = strip_accents(
+                f"{ngay_xuat} {thang} {so_phieu} {ma_du_an} {du_an} {ben_giao} {noi_nhan} "
+                f"{tai_xe} {so_xe} {loai_hinh} {ma_hang} {quy_cach} {hang_muc} {ghi_chu}"
+            ).lower()
+
+            records.append(
+                {
+                    "ngay_xuat": ngay_xuat,
+                    "thang": thang,
+                    "so_phieu": so_phieu,
+                    "ma_du_an": ma_du_an,
+                    "du_an": du_an,
+                    "ben_giao": ben_giao,
+                    "noi_nhan": noi_nhan,
+                    "tai_xe": tai_xe,
+                    "so_xe": so_xe,
+                    "loai_hinh": loai_hinh,
+                    "ma_hang": ma_hang,
+                    "quy_cach": quy_cach,
+                    "chieu_dai_mm": chieu_dai_mm,
+                    "dvt": dvt,
+                    "so_luong": so_luong,
+                    "kl_don_vi_kg": kl_don_vi_kg,
+                    "tong_kl_kg": tong_kl_kg,
+                    "hang_muc": hang_muc,
+                    "ghi_chu": ghi_chu,
+                    "link_anh_drive": link_anh_drive,
+                    "_search_norm": search_norm,
+                }
+            )
+        return records
+
+    def _ingest_xuat_hang_tp(
+        self,
+        cur: sqlite3.Cursor,
+        rows: list[tuple[Any, ...]],
+        now_iso: str,
+    ) -> dict[str, Any] | None:
+        """Nạp bảng chuẩn hóa xuat_hang_tp từ Google Sheet Báo cáo Xuất Hàng Thành Phẩm (NMVT)."""
+        records = self._parse_xuat_hang_tp_rows(rows)
+        cur.execute('DROP TABLE IF EXISTS "xuat_hang_tp"')
+        cur.execute(
+            """
+            CREATE TABLE "xuat_hang_tp" (
+                _row_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ngay_xuat TEXT NOT NULL,
+                thang TEXT NOT NULL,
+                so_phieu TEXT NOT NULL,
+                ma_du_an TEXT NOT NULL,
+                du_an TEXT NOT NULL,
+                ben_giao TEXT NOT NULL,
+                noi_nhan TEXT NOT NULL,
+                tai_xe TEXT NOT NULL,
+                so_xe TEXT NOT NULL,
+                loai_hinh TEXT NOT NULL,
+                ma_hang TEXT NOT NULL,
+                quy_cach TEXT NOT NULL,
+                chieu_dai_mm TEXT NOT NULL,
+                dvt TEXT NOT NULL,
+                so_luong REAL NOT NULL,
+                kl_don_vi_kg REAL NOT NULL,
+                tong_kl_kg REAL NOT NULL,
+                hang_muc TEXT NOT NULL,
+                ghi_chu TEXT NOT NULL,
+                link_anh_drive TEXT NOT NULL,
+                _search_norm TEXT NOT NULL
+            )
+            """
+        )
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_xhtp_ngay ON "xuat_hang_tp"(ngay_xuat)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_xhtp_thang ON "xuat_hang_tp"(thang)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_xhtp_phieu ON "xuat_hang_tp"(so_phieu)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_xhtp_du_an ON "xuat_hang_tp"(du_an)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_xhtp_so_xe ON "xuat_hang_tp"(so_xe)')
+        cur.execute('CREATE INDEX IF NOT EXISTS idx_xhtp_search ON "xuat_hang_tp"(_search_norm)')
+        if records:
+            cur.executemany(
+                """
+                INSERT INTO "xuat_hang_tp" (
+                    ngay_xuat, thang, so_phieu, ma_du_an, du_an, ben_giao, noi_nhan,
+                    tai_xe, so_xe, loai_hinh, ma_hang, quy_cach, chieu_dai_mm, dvt,
+                    so_luong, kl_don_vi_kg, tong_kl_kg, hang_muc, ghi_chu, link_anh_drive,
+                    _search_norm
+                ) VALUES (
+                    :ngay_xuat, :thang, :so_phieu, :ma_du_an, :du_an, :ben_giao, :noi_nhan,
+                    :tai_xe, :so_xe, :loai_hinh, :ma_hang, :quy_cach, :chieu_dai_mm, :dvt,
+                    :so_luong, :kl_don_vi_kg, :tong_kl_kg, :hang_muc, :ghi_chu, :link_anh_drive,
+                    :_search_norm
+                )
+                """,
+                records,
+            )
+        cols_meta = [
+            {"name": "ngay_xuat", "type": "TEXT", "label": "Ngày xuất"},
+            {"name": "thang", "type": "TEXT", "label": "Tháng"},
+            {"name": "so_phieu", "type": "TEXT", "label": "Số phiếu"},
+            {"name": "ma_du_an", "type": "TEXT", "label": "Mã dự án"},
+            {"name": "du_an", "type": "TEXT", "label": "Dự án"},
+            {"name": "ben_giao", "type": "TEXT", "label": "Bên giao"},
+            {"name": "noi_nhan", "type": "TEXT", "label": "Nơi nhận"},
+            {"name": "tai_xe", "type": "TEXT", "label": "Tài xế"},
+            {"name": "so_xe", "type": "TEXT", "label": "Số xe"},
+            {"name": "loai_hinh", "type": "TEXT", "label": "Loại hình"},
+            {"name": "ma_hang", "type": "TEXT", "label": "Mã / Mặt hàng"},
+            {"name": "quy_cach", "type": "TEXT", "label": "Quy cách"},
+            {"name": "chieu_dai_mm", "type": "TEXT", "label": "Chiều dài (mm)"},
+            {"name": "dvt", "type": "TEXT", "label": "ĐVT"},
+            {"name": "so_luong", "type": "REAL", "label": "Số lượng"},
+            {"name": "kl_don_vi_kg", "type": "REAL", "label": "KL đơn vị (kg)"},
+            {"name": "tong_kl_kg", "type": "REAL", "label": "Tổng KL (kg)"},
+            {"name": "hang_muc", "type": "TEXT", "label": "Hạng mục"},
+            {"name": "ghi_chu", "type": "TEXT", "label": "Ghi chú"},
+            {"name": "link_anh_drive", "type": "TEXT", "label": "Link ảnh Drive"},
+        ]
+        cur.execute(
+            """
+            INSERT OR REPLACE INTO _catalog_tables (table_name, sheet_name, source_file, row_count, columns_json, synced_at)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "xuat_hang_tp",
+                "Trang tính1 — Báo cáo Xuất Hàng Thành Phẩm (NMVT)",
+                "Google Sheets: Báo cáo Xuất Hàng Thành Phẩm (NMVT)",
+                len(records),
+                json.dumps(cols_meta, ensure_ascii=False),
+                now_iso,
+            ),
+        )
+        return {
+            "table_name": "xuat_hang_tp",
+            "sheet_name": "Trang tính1 — Báo cáo Xuất Hàng Thành Phẩm (NMVT)",
+            "row_count": len(records),
+        }
+
     async def _download_via_csv_tabs(self, client: httpx.AsyncClient, item: dict[str, Any]) -> dict[str, Any]:
         """Tải từng tab Google Sheets qua export?format=csv&gid=...; xử lý êm HTTP 401/403 (sheet chưa bật xem qua link) không crash."""
         sid = item["sheet_id"]
@@ -3409,7 +3709,7 @@ class WarehouseDataEngine:
             if item.get("slug")
         )
         core_lan_prefixes = ("lan_bc_", "lan_vp_")
-        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "hr_diem_danh", "pr_theo_doi", "pkl_danh_muc", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
+        core_exact = {"hr_nhan_su", "hr_cham_cong", "hr_tang_ca_dk", "hr_diem_danh", "pr_theo_doi", "pkl_danh_muc", "xuat_hang_tp", "kh_du_an", "kh_quy_dinh_tuan", "kh_ke_hoach_tuan", "lan_nhan_su_phong_kho"}
 
         def _is_core_table(tname: str) -> bool:
             if tname in core_exact:
