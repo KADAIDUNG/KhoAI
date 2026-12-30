@@ -74,10 +74,15 @@ def _has_lan_hr_table() -> bool:
     try:
         conn = data_engine._connect(readonly=True)
         try:
-            row = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name IN ('hr_nhan_su', 'lan_nhan_su_phong_kho')"
-            ).fetchone()
-            return row is not None
+            names = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('hr_nhan_su', 'lan_nhan_su_phong_kho', 'pkl_danh_muc')"
+                ).fetchall()
+            }
+            has_hr = ("hr_nhan_su" in names) or ("lan_nhan_su_phong_kho" in names)
+            has_pkl = "pkl_danh_muc" in names
+            return has_hr and has_pkl
         finally:
             conn.close()
     except Exception:
@@ -168,13 +173,19 @@ async def lifespan(app: FastAPI):
     # Xuất địa chỉ LAN Server & bộ mở nhanh ra 04-KHO\KhoAI + đồng bộ LAN / Google Drive Cloud & Google Sheets bất đồng bộ
     async def _startup_drive_or_lan_sync() -> None:
         if _has_office_lan():
+            asyncio.create_task(data_engine.sync_all_google_sheets(False))
             await asyncio.to_thread(data_engine.sync_lan_folders, False)
             await asyncio.to_thread(sop_engine.reload_if_changed)
             await asyncio.to_thread(push_lan_snapshot_to_cloud, data_engine, sop_engine, False)
         else:
-            # 1. Nạp ngay bản sao lưu nén từ AI_CloudCache (~0.3s -> có ngay Nhân sự + v_cham_cong_van_tay + 14 SOP/ISO)
-            await asyncio.to_thread(pull_lan_snapshot_from_cloud, data_engine, sop_engine, False)
-            # 2. Sau đó mới đồng bộ nền Google Drive Cache (chỉ 3 thư mục thiết yếu)
+            # 1. Trên Cloud: NẠP TRƯỚC bản sao lưu nén từ AI_CloudCache (~1s -> có ngay pkl_danh_muc + v_danh_muc_pkl + Nhân sự + PR + 14 SOP)
+            try:
+                await asyncio.to_thread(pull_lan_snapshot_from_cloud, data_engine, sop_engine, False)
+            except Exception:
+                pass
+            # 2. Sau khi CloudCache đã sẵn sàng mới chạy sync Google Sheets (không tranh chấp event loop/lock lúc khởi động!)
+            asyncio.create_task(data_engine.sync_all_google_sheets(False))
+            # 3. Đồng bộ nền Google Drive Cache (chỉ 3 thư mục thiết yếu)
             await asyncio.to_thread(drive_mirror.pull_from_drive_to_cache)
             await asyncio.to_thread(sop_engine.reload_if_changed)
             await asyncio.to_thread(data_engine.sync_lan_folders, False)
@@ -182,7 +193,6 @@ async def lifespan(app: FastAPI):
     asyncio.create_task(asyncio.to_thread(publish_lan_server_info, 8000))
     asyncio.create_task(asyncio.to_thread(ai_agent.warm_up))
     asyncio.create_task(_startup_drive_or_lan_sync())
-    asyncio.create_task(data_engine.sync_all_google_sheets(False))
     asyncio.create_task(asyncio.to_thread(memory_engine.pull_from_google_sheet))
     asyncio.create_task(asyncio.to_thread(memory_engine.push_pending_to_sheet))
     _bg_sync_task = asyncio.create_task(_periodic_google_sheet_sync())
@@ -198,7 +208,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="3.3.5",
+    version="3.4.0",
     lifespan=lifespan,
 )
 

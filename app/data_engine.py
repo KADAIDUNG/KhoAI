@@ -3315,7 +3315,7 @@ class WarehouseDataEngine:
                 it["last_error"] = r["error"]
         self.save_google_sheets_config(items)
 
-        ingest_res = self.ingest_google_sheets_cache(force=force_reload or any_updated)
+        ingest_res = await asyncio.to_thread(self.ingest_google_sheets_cache, force_reload or any_updated)
         return {
             "synced_at": now_iso,
             "total_configured": len(enabled_items),

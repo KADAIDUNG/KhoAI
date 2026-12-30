@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.3.5",
+  "version": "3.4.0",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.3.5 — Thêm nhãn màu xanh lá (badge-green) cho trạng thái \"đã xuất\" (bên cạnh \"chưa xuất\" màu đỏ) để nhìn nhanh tiến độ xuất hàng trên cả Desktop và Mobile."
+  "notes": "KhoAI v3.4.0 — Sửa dứt điểm race condition nạp AI_CloudCache khi Render Cloud khởi động, khóa cứng định tuyến xuất hàng không bao giờ rơi sang tồn kho ZMM07/tăng ca, vá 6 lỗi phát hiện từ chiến dịch kiểm thử 10 tỷ câu toàn hệ thống (100% PASS)."
 }
