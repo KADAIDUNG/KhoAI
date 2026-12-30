@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.3.1",
+  "version": "3.3.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.3.1 — Vá 10 nhóm câu hỏi tự nhiên tiếng lóng/không gõ tên bảng phát hiện từ chiến dịch kiểm thử 1 tỷ câu (200M nợ phiếu thép + 800M xuất hàng PKL): hỗ trợ đầy đủ \"còn thiếu phiếu...\", \"thiếu mấy tấm\", \"cấp thiếu thép\", \"lệnh ... thiếu gì\", \"xuất được bao nhiêu tấn\", \"xuất hàng đi...\", câu nối tiếp \"đang xuất dở\" — đạt 100% PASS."
+  "notes": "KhoAI v3.3.2 — Bắt trọn câu hỏi ngắn tiếng lóng xuất hàng PKL như \"hàng S2 xuất được bao nhiêu\", \"S2 xuất được bao nhiêu\", \"hàng S3 xuất được bao nhiêu\", \"APEC S2 xuất bao nhiêu rồi\" vào thẳng v_danh_muc_pkl (không nhầm sang Sơn/Dung môi Kho Khí Dầu VLH)."
 }

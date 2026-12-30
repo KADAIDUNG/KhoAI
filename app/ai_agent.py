@@ -1290,6 +1290,7 @@ Mốc thời gian chính xác: {date_ctx}
         "no phieu", "con no", "chua cap", "da cap", "tien do cap", "phieu thep", "so lenh", "tiendo_db",
         "cap thieu", "thieu thep", "thieu may tam", "thieu may cay", "con thieu",
         "pkl", "packing list", "danh muc pkl", "lenh xuat", "lxk-", "lxk ", "ma cau kien", "cau kien",
+        "apec s2", "apec s3", "apecs3", "khu s3", "phu quoc", "nui chua chan", "cau di bo", "mombasa", "bison", "pomina", "xuat duoc", "xuat bao nhieu",
         "kl rieng", "khoi luong rieng", "sl can xuat", "so luong can xuat", "xuat thuc te", "sl xuat thuc te",
         "tien do xuat hang", "bao cao xuat hang", "xuat hang du an", "xuat hang cong trinh",
         "xuat hang di", "check xuat hang", "kiem tra xuat hang", "xuat duoc bao nhieu",
@@ -1745,6 +1746,26 @@ Mốc thời gian chính xác: {date_ctx}
             any(k in norm for k in ("xu huong", "bien dong", "nhap xuat", "xuat nhap", "bao cao", "tong hop", "tinh hinh", "nhap", "xuat"))
             or bool(re.search(r"\bnx\b", norm))
         )
+        _pkl_raw_mat_guard = (
+            bool(re.search(r"\b(1[0123456]\d{6}|2[123]\d{6}|49\d{8}|17\d{8}|son|thinner|khi|argon|co2|oxy|dau|nhot|vtp|bhld|zmm07|mb51)\b", norm))
+            or any(k in norm for k in (
+                "dung moi", "day han", "que han", "thep tam", "thep ong", "thep hinh", "bulong", "bu long",
+                "gang tay", "ton kho", "nhap kho", "kho cam ly", "kho vtp", "kho thep", "kho khi", "vo khi",
+            ))
+        )
+        _pkl_short_proj_hit = bool(
+            re.search(
+                r"\b(?:apec\s*s2|apec\s*s3|apecs3|khu\s*s3|s2|s3|hung vuong|phu quoc|nui chua chan|cau di bo|song sai gon|nui tuyet|cau co may|bison|rmg|shiplift|facade|mombasa|pomina|can gio|truong sa)\b",
+                norm,
+            )
+        )
+        _pkl_export_progress_cue = any(
+            k in norm
+            for k in (
+                "xuat duoc", "xuat bao nhieu", "xuat may", "da xuat", "xuat roi", "xuat chua",
+                "con bao nhieu", "con lai bao nhieu", "xuat hang",
+            )
+        )
         is_pkl_early = (
             not is_doc_intent
             and (
@@ -1758,6 +1779,7 @@ Mốc thời gian chính xác: {date_ctx}
                     "chua xuat du", "dang xuat do", "xuat vuot",
                 ))
                 or ("xuat duoc" in norm and any(k in norm for k in ("du an", "cong trinh", "tan", "kg", "cau kien")))
+                or (not _pkl_raw_mat_guard and _pkl_export_progress_cue and _pkl_short_proj_hit)
             )
         )
         is_steel_debt_early = (
@@ -1941,9 +1963,9 @@ Mốc thời gian chính xác: {date_ctx}
                         "SELECT DISTINCT du_an FROM v_danh_muc_pkl WHERE TRIM(COALESCE(du_an,'')) != ''"
                     )
                     all_pkl_projs = [str(r.get("du_an") or "").strip() for r in proj_res.get("rows", [])]
-                    # 1) Thử tách cụm sau "du an" / "cong trinh" (dừng trước "trong", "pkl", "can xuat", ...)
+                    # 1) Thử tách cụm sau "du an" / "cong trinh" / "hang" (dừng trước "trong", "pkl", "can xuat", "xuat", ...)
                     m_pj_pkl = re.search(
-                        r"\b(?:du an|cong trinh)\s+([a-z0-9\s\-_()/]{2,45}?)(?:\s+(?:trong|tai|o|cua|pkl|can xuat|xuat|con|tien do|bao nhieu|la|co|trang thai|chua|dang|nhung|gom|chi tiet)\b|$)",
+                        r"\b(?:du an|cong trinh|hang)\s+([a-z0-9\s\-_()/]{2,45}?)(?:\s+(?:trong|tai|o|cua|pkl|can xuat|xuat|con|tien do|bao nhieu|la|co|trang thai|chua|dang|nhung|gom|chi tiet|di)\b|$)",
                         norm,
                     )
                     cand_pj = re.sub(r"\b(?:trong|pkl|packing list|danh muc)\b", " ", m_pj_pkl.group(1)).strip() if m_pj_pkl else ""
@@ -1954,7 +1976,10 @@ Mốc thời gian chính xác: {date_ctx}
                         for pj in all_pkl_projs:
                             pj_n = strip_accents(pj)
                             pj_ns = re.sub(r"\s+", "", pj_n)
-                            if (
+                            if len(cand_pj) <= 3:
+                                if re.search(rf"\b{re.escape(cand_pj)}\b", pj_n) or (cand_pj == "s3" and "apecs3" in pj_ns):
+                                    matched_pkl_projects.append(pj)
+                            elif (
                                 (cand_pj in pj_n)
                                 or (len(cand_ns) >= 4 and cand_ns in pj_ns)
                                 or (len(cand_words) >= 3 and all(w in pj_n for w in cand_words))
@@ -1964,15 +1989,24 @@ Mốc thời gian chính xác: {date_ctx}
                         for alias in (
                             "apec s2", "apec s3", "apecs3", "khu s3", "hung vuong", "phu quoc",
                             "nui chua chan", "cau di bo", "song sai gon", "nui tuyet", "cau co may",
-                            "bison", "rmg", "shiplift", "facade",
+                            "bison", "rmg", "shiplift", "facade", "mombasa", "pomina", "can gio", "truong sa",
+                            "s2", "s3",
                         ):
-                            if alias in norm or alias.replace(" ", "") in norm_nospace:
+                            alias_hit = (
+                                bool(re.search(rf"\b{re.escape(alias)}\b", norm))
+                                if len(alias) <= 3
+                                else (alias in norm or alias.replace(" ", "") in norm_nospace)
+                            )
+                            if alias_hit:
                                 cand_pj = alias
                                 cand_ns = re.sub(r"\s+", "", cand_pj)
                                 for pj in all_pkl_projs:
                                     pj_n = strip_accents(pj)
                                     pj_ns = re.sub(r"\s+", "", pj_n)
-                                    if (cand_pj in pj_n) or (len(cand_ns) >= 4 and cand_ns in pj_ns):
+                                    if len(cand_pj) <= 3:
+                                        if re.search(rf"\b{re.escape(cand_pj)}\b", pj_n) or (cand_pj == "s3" and "apecs3" in pj_ns):
+                                            matched_pkl_projects.append(pj)
+                                    elif (cand_pj in pj_n) or (len(cand_ns) >= 4 and cand_ns in pj_ns):
                                         matched_pkl_projects.append(pj)
                                 if matched_pkl_projects:
                                     break
