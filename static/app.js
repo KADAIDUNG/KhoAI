@@ -1513,6 +1513,7 @@ const STATUS_BADGE_MAP = {
   "nghỉ": "badge-amber",
   "hoàn thành": "badge-green",
   "đã xuất đủ": "badge-green",
+  "đã xuất": "badge-green",
   "đủ tồn": "badge-green",
   "đạt chuẩn": "badge-green",
   "khớp tồn": "badge-green",
@@ -1529,7 +1530,7 @@ const STATUS_BADGE_MAP = {
 };
 
 const STATUS_BADGE_RE =
-  /(<[^>]+>)|(?<![\p{L}\p{N}_])(Sắp hết &amp; Cận date|Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép|Nghỉ không phép|Chưa kéo PO|Nghỉ thai sản|Nghỉ chế độ|Nghỉ phép|Nghỉ ốm|Đang xuất dở|Đã xuất đủ|Chưa xuất|Xuất vượt|Sắp hết hàng|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Chưa về|Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ|Đi làm|Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm|Đang về|Nghỉ|Trễ)(?![\p{L}\p{N}_])/giu;
+  /(<[^>]+>)|(?<![\p{L}\p{N}_])(Sắp hết &amp; Cận date|Cần nhập gấp|Lệch thiếu|Thiếu checkout|Quên checkout|Đi trễ|Về sớm hơn ĐK|Vắng không phép|Nghỉ không phép|Chưa kéo PO|Nghỉ thai sản|Nghỉ chế độ|Nghỉ phép|Nghỉ ốm|Đang xuất dở|Đã xuất đủ|Đã xuất|Chưa xuất|Xuất vượt|Sắp hết hàng|Cận date|Tạm hoãn|Chờ duyệt|Chưa ĐK|Vượt ĐK|Chưa về|Hoàn thành|Đủ tồn|Đạt chuẩn|Khớp tồn|Đang làm việc|Đúng giờ|Đi làm|Đang xử lý|Đang kiểm QC|Đang nhặt hàng|Tăng ca xuyên đêm|Đang về|Nghỉ|Trễ)(?![\p{L}\p{N}_])/giu;
 
 function decorateWarehouseStatus(cellHtml) {
   return String(cellHtml || "").replace(STATUS_BADGE_RE, (full, tag, status) => {

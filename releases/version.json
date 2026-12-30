@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.3.4",
+  "version": "3.3.5",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.3.4 — Sửa lỗi bỏ qua fast-prefetch ở lượt hỏi thứ 2+ trong cùng phiên chat (đảm bảo mọi câu hỏi mới như \"hàng mombasa xuất được bao nhiêu\" ngay trong cuộc trò chuyện cũ vẫn trả đủ 4 bảng riêng biệt: PKL, Kho Thép, Kho Sơn/VLH, Kho VTP trong ~4 giây)."
+  "notes": "KhoAI v3.3.5 — Thêm nhãn màu xanh lá (badge-green) cho trạng thái \"đã xuất\" (bên cạnh \"chưa xuất\" màu đỏ) để nhìn nhanh tiến độ xuất hàng trên cả Desktop và Mobile."
 }
