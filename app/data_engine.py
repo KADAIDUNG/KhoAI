@@ -144,15 +144,6 @@ DEFAULT_GOOGLE_SHEETS: list[dict[str, Any]] = [
         "csv_tabs": [{"name": "ChamCong", "gid": DIEM_DANH_CHAMCONG_GID}],
         "enabled": True,
     },
-    {
-        "sheet_id": PKL_SHEET_ID,
-        "slug": "pkl",
-        "label": "PKL XUẤT HÀNG NMVT",
-        "url": f"https://docs.google.com/spreadsheets/d/{PKL_SHEET_ID}/edit?gid=0#gid=0",
-        "filename": "gs_pkl.xlsx",
-        "allowed_tabs": ["DANH MỤC PKL"],
-        "enabled": True,
-    },
 ]
 
 
@@ -1223,11 +1214,9 @@ class WarehouseDataEngine:
                 if default_dd:
                     items.append(default_dd)
                     cfg_changed = True
-            if PKL_SHEET_ID not in existing_ids:
-                default_pkl = next((dict(x) for x in DEFAULT_GOOGLE_SHEETS if x["sheet_id"] == PKL_SHEET_ID), None)
-                if default_pkl:
-                    items.append(default_pkl)
-                    cfg_changed = True
+            if PKL_SHEET_ID in existing_ids:
+                items = [it for it in items if not (isinstance(it, dict) and str(it.get("sheet_id") or "") == PKL_SHEET_ID)]
+                cfg_changed = True
             for it in items:
                 if isinstance(it, dict) and str(it.get("sheet_id") or "") == VTP_SHEET_ID:
                     tabs = it.get("allowed_tabs")
@@ -2031,21 +2020,10 @@ class WarehouseDataEngine:
                 )
                 created.append("v_no_phieu_thep")
 
-            # 11. VIEW v_danh_muc_pkl (PKL Xuất hàng NMVT — tab DANH MỤC PKL từ pkl_danh_muc)
+            # Dọn sạch view/bảng PKL cũ đã gỡ bỏ theo yêu cầu người dùng
             conn.execute("DROP VIEW IF EXISTS v_danh_muc_pkl")
-            if "pkl_danh_muc" in tables:
-                conn.execute(
-                    """
-                    CREATE VIEW v_danh_muc_pkl AS
-                    SELECT stt, ma_cong_trinh, du_an, hang_muc, lenh_xuat, ma_cau_kien,
-                        quy_cach, chieu_dai, sl_can_xuat, kl_rieng, kl_can_xuat,
-                        sl_xuat_thuc_te, kl_xuat_thuc_te, sl_con_lai, kl_con_lai,
-                        sl_xuat_vuot, tien_do_pct, trang_thai_xuat,
-                        noi_di, noi_den, noi_dung, ghi_chu, so_xe, _search_norm
-                    FROM "pkl_danh_muc"
-                    """
-                )
-                created.append("v_danh_muc_pkl")
+            conn.execute('DROP TABLE IF EXISTS "pkl_danh_muc"')
+            conn.execute("DELETE FROM _catalog_tables WHERE table_name = 'pkl_danh_muc'")
 
             if own_conn:
                 conn.commit()

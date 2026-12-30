@@ -46,7 +46,7 @@ def build_lan_snapshot(data_engine: Any, sop_engine: Any) -> dict[str, Any]:
                 """
                 SELECT table_name, sheet_name, source_file, row_count, columns_json, synced_at
                 FROM _catalog_tables
-                WHERE table_name LIKE 'lan_%' OR table_name LIKE 'hr_%' OR table_name LIKE 'kh_%' OR table_name LIKE 'pr_%' OR table_name LIKE 'pkl_%'
+                WHERE table_name LIKE 'lan_%' OR table_name LIKE 'hr_%' OR table_name LIKE 'kh_%' OR table_name LIKE 'pr_%'
                 ORDER BY table_name
                 """
             ).fetchall()
@@ -166,7 +166,7 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                 incoming_names: set[str] = set()
                 for tbl in tables:
                     tname = str(tbl.get("table_name") or "").strip()
-                    if not tname.startswith(("lan_", "hr_", "kh_", "pr_", "pkl_")):
+                    if not tname.startswith(("lan_", "hr_", "kh_", "pr_")):
                         continue
                     col_defs = [list(c) for c in (tbl.get("col_defs") or [])]
                     rows = tbl.get("rows") or []
@@ -255,9 +255,6 @@ def restore_lan_snapshot(data_engine: Any, sop_engine: Any, snapshot: dict[str, 
                 ]
                 for old_t in existing_lan:
                     if old_t not in incoming_names:
-                        # Không bao giờ xóa bảng pkl_danh_muc hiện có nếu snapshot đến thiếu bảng này (VD máy LAN không có rclone đẩy lên)
-                        if old_t == "pkl_danh_muc":
-                            continue
                         cur.execute(f"DROP TABLE IF EXISTS {_quote_ident(old_t)}")
                         cur.execute("DELETE FROM _catalog_tables WHERE table_name = ?", (old_t,))
 
@@ -319,28 +316,6 @@ def push_lan_snapshot_to_cloud(data_engine: Any, sop_engine: Any, force: bool = 
                     "skipped": True,
                     "reason": "no_lan_tables",
                 }
-            # Bảo vệ bảng pkl_danh_muc trên AI_CloudCache: nếu máy đang chạy không có pkl_danh_muc (chưa có rclone.exe),
-            # tự giữ lại bảng pkl_danh_muc hiện có trên CloudCache thay vì ghi đè làm mất dữ liệu PKL của Render Cloud!
-            has_local_pkl = any(
-                str(t.get("table_name") or "") == "pkl_danh_muc" and int(t.get("row_count") or len(t.get("rows") or [])) > 0
-                for t in snapshot["tables"]
-            )
-            if not has_local_pkl:
-                try:
-                    existing_snap = _fetch_cloud_snapshot_dict()
-                    if existing_snap and isinstance(existing_snap.get("tables"), list):
-                        cloud_pkl = next(
-                            (
-                                t for t in existing_snap["tables"]
-                                if str(t.get("table_name") or "") == "pkl_danh_muc"
-                                and int(t.get("row_count") or len(t.get("rows") or [])) > 0
-                            ),
-                            None,
-                        )
-                        if cloud_pkl:
-                            snapshot["tables"].append(cloud_pkl)
-                except Exception:
-                    pass
             sha, chunks, gz_size = serialize_snapshot(snapshot)
             if not force and sha == _last_pushed_hash:
                 return {

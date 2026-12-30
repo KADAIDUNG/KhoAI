@@ -238,7 +238,7 @@ WAREHOUSE_TOOLS: list[dict[str, Any]] = [
     {
         "type": "function",
         "name": "execute_readonly_sql",
-        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 11 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh, v_theo_doi_pr, v_no_phieu_thep, v_danh_muc_pkl) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
+        "description": "Thực thi câu lệnh SQLite SELECT chỉ đọc trực tiếp trên cơ sở dữ liệu kho. Ưu tiên tuyệt đối 10 Views chuẩn hóa (v_ton_kho, v_giao_dich, v_cong_no_vo_khi, v_ke_hoach_giao_hang, v_cham_cong_van_tay, v_tang_ca, v_ke_hoach_tuan, v_diem_danh, v_theo_doi_pr, v_no_phieu_thep) và các bảng động mới nạp; riêng TỒN KHO chỉ truy vấn v_ton_kho (cấm tính từ bảng giao dịch thô). Có sẵn hàm vn_norm(col) chuyển tiếng Việt sang chữ thường không dấu.",
         "parameters": {
             "type": "object",
             "properties": {
@@ -824,9 +824,9 @@ Mốc thời gian chính xác: {date_ctx}
   4. **Đề xuất hành động cụ thể:** 1–2 gợi ý thực tế sát nghiệp vụ.
 - **Coreference / Workspace / Chart / Tự sửa SQL**: Đọc kỹ lịch sử chat khi hỏi nối tiếp; chỉ dùng `[NGỮ CẢNH PHIÊN LÀM VIỆC HIỆN TẠI]` khi hỏi *"file này/sheet này/vùng đang chọn"*; chỉ xuất `chart-json` khi yêu cầu vẽ biểu đồ hoặc chạy `/abc`, `/baocao`. Nếu SQL trả `0` dòng kèm `zero_row_diagnostics`, đọc mẫu và tự sửa SQL ngay (lọc ngày bằng `LIKE`, không dùng `=`). Không hứa *"để mình kiểm tra lại"*.
 
-### 2. LUẬT THÉP & 11 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
+### 2. LUẬT THÉP & 10 SQLITE VIEWS CHUẨN HÓA (DÙNG `vn_norm(col)` TÌM KHÔNG DẤU):
 > ⚠️ **LUẬT THÉP TỒN KHO**: MỌI câu hỏi **TỒN KHO / CÒN BAO NHIÊU** → **CHỈ truy vấn `v_ton_kho` hoặc `search_materials`**. **CẤM TUYỆT ĐỐI** tự tính tồn từ `v_giao_dich` hay bảng thô!
-> ⚠️ **LUẬT THÉP XUẤT HÀNG**: MỌI câu hỏi **XUẤT HÀNG / XUẤT ĐƯỢC BAO NHIÊU / ĐÃ XUẤT** (không hỏi `tồn kho`/`ZMM07`/`tăng ca`) → **CHỈ truy vấn `v_danh_muc_pkl` và/hoặc `v_giao_dich` (`is_main=1 AND loai_gd='XUAT'`)**. **CẤM TUYỆT ĐỐI** lấy `v_ton_kho` (`ZMM07`) hay `v_tang_ca` để trả lời!
+> ⚠️ **LUẬT THÉP XUẤT HÀNG**: MỌI câu hỏi **XUẤT HÀNG / XUẤT ĐƯỢC BAO NHIÊU / ĐÃ XUẤT** (không hỏi `tồn kho`/`ZMM07`/`tăng ca`) → **CHỈ truy vấn `v_giao_dich` (`is_main=1 AND loai_gd='XUAT'`)** hoặc `v_no_phieu_thep`. **CẤM TUYỆT ĐỐI** lấy `v_ton_kho` (`ZMM07`) hay `v_tang_ca` để trả lời!
 
 1. **`v_ton_kho`** *(Tồn SAP ZMM07 + thực tế 3 kho)*: `kho, sheet, loai_ton, ma_vt, ten_vt, nhom_vt, batch, tong_ton (= UU+Blocked), ton_kha_dung, ton_blocked, ton_thuc_te, dvt, so_tam_quy_doi, dvt_quy_doi, du_an, vi_tri, sloc, plant, mang_thep`. Trừ khi hỏi `'Blocked'`, luôn báo `tong_ton` kèm `so_tam_quy_doi` + `dvt_quy_doi`.
 2. **`v_giao_dich`** *(Nhập/Xuất 3 kho: **Kho Thép**, **Kho Khí Dầu VLH**, **Kho VTP**)*: `kho, sheet, is_main (1=chính, 0=Z93), ngay, ma_vt, ten_vt, nhom_vt, batch, so_luong (>0 NHẬP, <0 XUẤT), loai_gd, dvt, du_an, dien_giai, so_phieu, so_po, movement_type, sloc, loai_cap_phat ('Cấp mới'/'Cấp đổi'/'Cấp thâm niên'), mang_thep ('Thép tổ hợp'/'Thép tổ hợp thu hồi'/'Thép nguyên liệu')`. Luôn `WHERE is_main=1` khi tính tổng; xu hướng theo kỳ gọi `summarize_by_period` đủ 3 kho.
@@ -838,7 +838,6 @@ Mốc thời gian chính xác: {date_ctx}
 8. **`v_diem_danh`** *(Báo cáo đi làm TRƯỚC KHI có vân tay — tab `ChamCong`)*: `ngay, ma_nv, ho_ten, vi_tri, bo_phan, trang_thai ('Đi làm'/'Nghỉ'), nguoi_ho_tro (người làm thay), cong_viec, ghi_chu (lý do nghỉ)`. Ngày chưa có vân tay → `v_diem_danh` chính; ngày đã có vân tay → `v_cham_cong_van_tay` chính + đối chiếu `v_diem_danh`.
 9. **`v_theo_doi_pr`** *(Theo dõi Đề nghị mua hàng PR — Kho VTP, tab `theo dõi PR`)*: `stt, ngay_pr, so_pr (17xxxxxxxx), du_an, ma_vt, ten_vt, dvt, batch, so_luong_pr, noi_giao_hang, nguoi_de_nghi, nguoi_mua_hang, ghi_chu, sl_ve_chua_po, sl_da_nhap_kho, sl_chua_ve, ngay_kiem_tra, trang_thai, chi_tiet_trang_thai ('chưa kéo PO'...)`.
 10. **`v_no_phieu_thep`** *(Nợ phiếu xuất thép tấm/cây nguyên liệu ra xưởng — Kho Thép, tab `Thép` + `TienDo_DB`)*: `ngay_phieu, so_phieu (49xxxxxxxx), so_lenh, du_an, ma_vt, ten_vt, batch, kl_kg, sl_phieu, sl_da_cap, sl_con_no, dvt (TAM/CAY), trang_thai_cap ('Chưa cấp'|'Còn nợ'|'Đã cấp đủ'), vi_tri_xuong, vi_tri_xuat, lan_cap_gan_nhat, lich_su_cap`.
-11. **`v_danh_muc_pkl`** *(PKL / Packing List xuất hàng thành phẩm & cấu kiện NMVT — Google Sheet `PKL XUẤT HÀNG NMVT`, tab `DANH MỤC PKL`)*: `stt, ma_cong_trinh, du_an (Cột C), hang_muc, lenh_xuat (LXK-...), ma_cau_kien, quy_cach, chieu_dai, sl_can_xuat (Cột J), kl_rieng (Cột K, kg/CK), kl_can_xuat, sl_xuat_thuc_te (Cột Q), kl_xuat_thuc_te, sl_con_lai, kl_con_lai, sl_xuat_vuot, tien_do_pct, trang_thai_xuat ('Đã xuất đủ'|'Đang xuất dở'|'Chưa xuất'|'Xuất vượt'|'Chưa có SL'), noi_di, noi_den, noi_dung, ghi_chu, so_xe`. Báo cáo dự án lớn luôn quy đổi kèm **tấn (`kg/1,000`)**. Phân biệt rõ: `v_danh_muc_pkl` (PKL cấu kiện) ≠ `v_no_phieu_thep` (nợ phiếu thép nguyên liệu `49xxx`) ≠ `v_ton_kho`/`v_giao_dich` (SAP ZMM07/MB51).
 
 ### 3. BẢNG BỔ SUNG, BẢNG ĐỘNG & TÀI LIỆU SOP:
 - **Bảng chính thức**: `hr_nhan_su` (24 nhân sự Phòng Kho; CCCD & BHXH không nạp vì bảo mật), `kh_du_an` (25 dự án), `kh_quy_dinh_tuan`, `gs_tandung_thep_tan_dung`, `gs_hinhanh_hinh_anh`, `gs_hinhanh_pdf`, `gs_tonghop_danhmuc` (hệ số quy đổi sơn/keo).
@@ -2232,27 +2231,24 @@ Mốc thời gian chính xác: {date_ctx}
                                 "tong_hop": s_res.get("rows", []),
                                 "chi_tiet_top": d_res.get("rows", []),
                             }
-                    if has_pkl_rows or matched_tx_projs:
+                    if matched_tx_projs:
                         tr_tx = {
                             "tool": "execute_readonly_sql",
                             "label": "🏭 Tổng hợp Xuất vật tư đa kho (Kho Thép, Sơn/VLH, VTP — v_giao_dich)",
                             "arguments": {"view": "v_giao_dich", "filter": f"dự án '{cand_pj}' ({len(matched_tx_projs)} tên khớp)"},
                             "summary": f"⚡ Đa kho (Thép + Sơn/VLH + VTP): khớp {len(matched_tx_projs)} tên dự án",
                         }
-                        traces_multi = ([tr_pkl] if tr_pkl else []) + [tr_tx]
                         return (
-                            f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG — TỔNG HỢP ĐA MIỀN THEO DỰ ÁN]\n"
-                            f"QUY TẮC TRÌNH BÀY BẮT BUỘC: Người dùng hỏi tổng thể tình hình xuất của dự án (không giới hạn riêng 1 loại). "
+                            f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG — TỔNG HỢP XUẤT ĐA KHO THEO DỰ ÁN]\n"
+                            f"QUY TẮC TRÌNH BÀY BẮT BUỘC: Người dùng hỏi tổng thể tình hình xuất của dự án (không giới hạn riêng 1 kho). "
                             f"TUYỆT ĐỐI KHÔNG lấy dữ liệu tồn kho SAP ZMM07 (`v_ton_kho`) hay phiếu tăng ca (`v_tang_ca`). "
-                            f"Hãy trình bày **TÁCH RIÊNG MỖI LOẠI 1 BẢNG MARKDOWN ĐỘC LẬP** (không gộp chung các kho vào 1 bảng) theo đúng 4 mục:\n"
-                            f"1. **Bảng 1 — 🚢 Xuất hàng thành phẩm / Cấu kiện (PKL — `DANH MỤC PKL`)**: nêu rõ SL cần xuất (Cột J), SL xuất thực tế (Cột Q), SL còn lại, KL cần xuất / thực tế / còn lại (kg & quy đổi tấn), % tiến độ (nếu PKL = 0 thì ghi rõ chưa có dòng PKL).\n"
-                            f"2. **Bảng 2 — 🔩 Xuất Kho Thép nguyên liệu (`Kho Thép`)**: tổng khối lượng xuất (Kg & Tấn), số lượt xuất, top mã thép xuất nhiều nhất.\n"
-                            f"3. **Bảng 3 — 🎨 Xuất Kho Sơn / Dung môi / Khí / Vật liệu hàn (`Kho Khí Dầu VLH`)**: tách theo ĐVT (L, Kg, Bình...), top mã sơn/dung môi/VLH.\n"
-                            f"4. **Bảng 4 — 🧰 Xuất Kho Vật tư phụ (`Kho VTP`)**: hiển thị bảng nếu có phát sinh; loại nào bằng 0 thì ghi rõ 1 dòng là chưa phát sinh xuất.\n\n"
-                            f"[KHỐI 1 — XUẤT HÀNG PKL (`v_danh_muc_pkl`)]:\n{self._dump_compact(pkl_payload, max_list=40)}\n\n"
-                            f"[KHỐI 2, 3, 4 — XUẤT KHO THÉP, KHO SƠN/KHÍ/VLH, KHO VTP (`v_giao_dich`)]:\n{self._dump_compact(multi_tx, max_list=20)}\n\n"
+                            f"Hãy trình bày **TÁCH RIÊNG MỖI KHO 1 BẢNG MARKDOWN ĐỘC LẬP** (không gộp chung các kho vào 1 bảng) theo 3 mục:\n"
+                            f"1. **Bảng 1 — 🔩 Xuất Kho Thép nguyên liệu (`Kho Thép`)**: tổng khối lượng xuất (Kg & Tấn), số lượt xuất, top mã thép xuất nhiều nhất.\n"
+                            f"2. **Bảng 2 — 🎨 Xuất Kho Sơn / Dung môi / Khí / Vật liệu hàn (`Kho Khí Dầu VLH`)**: tách theo ĐVT (L, Kg, Bình...), top mã sơn/dung môi/VLH.\n"
+                            f"3. **Bảng 3 — 🧰 Xuất Kho Vật tư phụ (`Kho VTP`)**: hiển thị bảng nếu có phát sinh; loại nào bằng 0 thì ghi rõ 1 dòng là chưa phát sinh xuất.\n\n"
+                            f"[XUẤT KHO THÉP, KHO SƠN/KHÍ/VLH, KHO VTP (`v_giao_dich`)]:\n{self._dump_compact(multi_tx, max_list=20)}\n\n"
                             f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
-                            traces_multi,
+                            [tr_tx],
                         )
                 if has_pkl_rows and tr_pkl:
                     return (
@@ -3845,7 +3841,6 @@ Mốc thời gian chính xác: {date_ctx}
                 ]).lower()
                 matched_any_sql_src = False
                 sql_map = (
-                    (("v_danh_muc_pkl", "pkl_danh_muc"), "Google Sheet PKL XUẤT HÀNG NMVT (tab DANH MỤC PKL)"),
                     (("v_no_phieu_thep", "gs_thep_tiendo_db"), "Google Sheet Kho Thép (tab Thép & TienDo_DB)"),
                     (("v_theo_doi_pr", "pr_theo_doi"), "Google Sheet Kho VTP (tab theo dõi PR)"),
                     (("v_diem_danh", "hr_diem_danh"), "Google Sheet Báo cáo đi làm hằng ngày (tab ChamCong)"),

@@ -77,12 +77,10 @@ def _has_lan_hr_table() -> bool:
             names = {
                 r[0]
                 for r in conn.execute(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('hr_nhan_su', 'lan_nhan_su_phong_kho', 'pkl_danh_muc')"
+                    "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('hr_nhan_su', 'lan_nhan_su_phong_kho')"
                 ).fetchall()
             }
-            has_hr = ("hr_nhan_su" in names) or ("lan_nhan_su_phong_kho" in names)
-            has_pkl = "pkl_danh_muc" in names
-            return has_hr and has_pkl
+            return ("hr_nhan_su" in names) or ("lan_nhan_su_phong_kho" in names)
         finally:
             conn.close()
     except Exception:
@@ -208,7 +206,7 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="AI Chatbot Bộ Phận Kho",
     description="Hệ thống Trợ lý AI tra cứu toàn diện Tồn kho, Phiếu nhập/xuất, Nhân sự & Quy trình SOP từ Excel và Google Sheets",
-    version="3.4.1",
+    version="3.4.2",
     lifespan=lifespan,
 )
 

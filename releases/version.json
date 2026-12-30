@@ -1,5 +1,5 @@
 ﻿{
-  "version": "3.4.1",
+  "version": "3.4.2",
   "zip": "KhoAI_Portable.zip",
-  "notes": "KhoAI v3.4.1 — Bảo vệ vĩnh viễn bảng pkl_danh_muc trên AI_CloudCache (chống máy không có rclone ghi đè làm mất PKL trên Render), tự dò rclone.exe từ thư mục chung LAN, và bắt thêm cụm \"hàng xuất của S2\" / \"hàng xuất ...\" / \"tình hình xuất ...\"."
+  "notes": "KhoAI v3.4.2 — Gỡ bỏ hoàn toàn Google Sheet PKL XUẤT HÀNG NMVT (pkl_danh_muc / v_danh_muc_pkl) khỏi hệ thống và AI_CloudCache để sẵn sàng tích hợp nguồn dữ liệu mới."
 }

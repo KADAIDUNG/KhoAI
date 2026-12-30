@@ -16,7 +16,7 @@
       "TienDoNhap_DB"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
+    "last_synced_at": "2026-12-30 09:59:23",
     "last_error": ""
   },
   {
@@ -39,7 +39,7 @@
       "TienDoNhap_DB"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
+    "last_synced_at": "2026-12-30 09:59:23",
     "last_error": ""
   },
   {
@@ -55,7 +55,7 @@
       "theo dõi PR"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
+    "last_synced_at": "2026-12-30 09:59:23",
     "last_error": ""
   },
   {
@@ -71,7 +71,7 @@
       }
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
+    "last_synced_at": "2026-12-30 09:59:23",
     "last_error": ""
   },
   {
@@ -85,7 +85,7 @@
       "LICH_SU_THEP"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
+    "last_synced_at": "2026-12-30 09:59:23",
     "last_error": ""
   },
   {
@@ -99,7 +99,7 @@
       "PDF"
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
+    "last_synced_at": "2026-12-30 09:59:23",
     "last_error": ""
   },
   {
@@ -109,7 +109,7 @@
     "url": "https://docs.google.com/spreadsheets/d/1QwyxoGHvyrd0EIIrzGjVYsXRQUdQ2SqqvBvCA1xGuHU/edit",
     "filename": "gs_theo_doi_grating_1Qwyxo.xlsx",
     "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
+    "last_synced_at": "2026-12-30 09:59:23",
     "last_error": ""
   },
   {
@@ -125,20 +125,7 @@
       }
     ],
     "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
-    "last_error": ""
-  },
-  {
-    "sheet_id": "1c3gaSNFEg1jSvESO7o3gZKCuHjqEGTYEol0zrkZkbjY",
-    "slug": "pkl",
-    "label": "PKL XUẤT HÀNG NMVT",
-    "url": "https://docs.google.com/spreadsheets/d/1c3gaSNFEg1jSvESO7o3gZKCuHjqEGTYEol0zrkZkbjY/edit?gid=0#gid=0",
-    "filename": "gs_pkl.xlsx",
-    "allowed_tabs": [
-      "DANH MỤC PKL"
-    ],
-    "enabled": true,
-    "last_synced_at": "2026-12-29 16:24:09",
+    "last_synced_at": "2026-12-30 09:59:23",
     "last_error": ""
   }
 ]
