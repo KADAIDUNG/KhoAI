@@ -4065,7 +4065,19 @@ Mốc thời gian chính xác: {date_ctx}
         inherited_fu_query = ""
         if is_followup and not is_general_q and not is_complex_analytical and not is_ws_query and not active_skill:
             inherited_fu_query = self._inherit_followup_topic(effective_message, session_id)
-        if is_general_q or (is_followup and not inherited_fu_query) or is_complex_analytical or is_ws_query or active_skill:
+        # Chỉ bỏ qua fast-prefetch ở lượt nối tiếp khi câu hỏi thực sự phụ thuộc ngữ cảnh/đại từ của câu trả lời trước
+        # (VD: "cái đó", "những mã trên", "vừa rồi", "giải thích thêm"); mọi câu hỏi độc lập mới ở lượt 2+
+        # (VD: "hàng mombasa xuất được bao nhiêu", "phiếu 4900206043 thiếu bao nhiêu") vẫn chạy fast-prefetch chuẩn 100%!
+        _msg_norm_fu = strip_accents(effective_message)
+        _is_pronoun_followup = is_followup and not inherited_fu_query and any(
+            k in _msg_norm_fu
+            for k in (
+                "cai do", "cai nay", "nhung cai", "o tren", "vua roi", "vua nay", "truoc do",
+                "giai thich them", "noi ro hon", "chi tiet hon", "loc lai", "viet lai", "tom tat lai",
+                "loai nay", "loai do", "ma nay", "ma do", "du an nay", "du an do", "phieu nay", "phieu do",
+            )
+        )
+        if is_general_q or _is_pronoun_followup or is_complex_analytical or is_ws_query or active_skill:
             enriched_input, prefetched_traces = "", []
             collected: list[tuple[str, dict[str, Any]]] = []
         else:
@@ -4077,12 +4089,12 @@ Mốc thời gian chính xác: {date_ctx}
                 self._tl.collect = None
         is_fast_direct = bool(prefetched_traces)
 
-        # 2) Tối ưu tốc độ Turbo: mọi câu hỏi độc lập hoặc câu nối tiếp ngắn đã kế thừa chủ đề và trích xuất đủ dữ liệu qua fast-path
-        # đều dùng oneshot gọn nhẹ; câu hỏi kiến thức chung ngoài kho dùng prompt đa năng tự nhiên (tools=None)!
-        # Câu hỏi nối tiếp phức tạp, phân tích, bảng động mới nạp, Skill Plugin hoặc hỏi màn hình đang mở luôn mở đầy đủ công cụ.
+        # 2) Tối ưu tốc độ Turbo: mọi câu hỏi độc lập (kể cả ở lượt 2+ trong cùng phiên chat!) hoặc câu nối tiếp ngắn đã kế thừa chủ đề
+        # và trích xuất đủ dữ liệu qua fast-path đều dùng oneshot gọn nhẹ; câu hỏi kiến thức chung ngoài kho dùng prompt đa năng tự nhiên (tools=None)!
+        # Câu hỏi nối tiếp đại từ/phân tích phức tạp, bảng động mới nạp, Skill Plugin hoặc hỏi màn hình đang mở luôn mở đầy đủ công cụ.
         is_exact_oneshot = is_general_q or (
             is_fast_direct
-            and (not is_followup or bool(inherited_fu_query))
+            and not _is_pronoun_followup
             and not is_complex_analytical
             and not is_ws_query
             and not active_skill
