@@ -112,7 +112,14 @@ def check_for_update() -> dict[str, Any]:
         "error": "",
     }
     try:
-        found = _check_github_release() or _check_github_branch() or _check_lan_folder()
+        lan_found = _check_lan_folder()
+        gh_found = _check_github_release() or _check_github_branch()
+        # Ưu tiên ổ mạng chung LAN 172.18.100.60 (copy 48MB mất <1 giây, không bị treo/0-byte như tải GitHub qua mạng công ty)
+        # nếu LAN có phiên bản bằng hoặc mới hơn GitHub.
+        if lan_found and gh_found:
+            found = lan_found if _parse_ver(lan_found["latest_version"]) >= _parse_ver(gh_found["latest_version"]) else gh_found
+        else:
+            found = lan_found or gh_found
         if not found:
             return info
         info["latest_version"] = found["latest_version"]
@@ -140,11 +147,21 @@ def stage_and_launch_updater(zip_path_or_url: str) -> tuple[bool, str]:
         local_zip = work_dir / "KhoAI_Portable.zip"
 
         if zip_path_or_url.lower().startswith(("http://", "https://")):
-            with httpx.stream("GET", zip_path_or_url, headers={"User-Agent": "KhoAI-Updater"}, timeout=180.0, follow_redirects=True) as resp:
-                resp.raise_for_status()
-                with local_zip.open("wb") as f:
-                    for chunk in resp.iter_bytes(chunk_size=1024 * 256):
-                        f.write(chunk)
+            try:
+                with httpx.stream("GET", zip_path_or_url, headers={"User-Agent": "KhoAI-Updater"}, timeout=180.0, follow_redirects=True) as resp:
+                    resp.raise_for_status()
+                    with local_zip.open("wb") as f:
+                        for chunk in resp.iter_bytes(chunk_size=1024 * 256):
+                            f.write(chunk)
+            except Exception:
+                local_zip.unlink(missing_ok=True)
+            # Nếu tải từ GitHub bị đứt/0 byte -> tự động lấy bản dự phòng trên ổ mạng LAN 172.18.100.60 (<1 giây)
+            if not local_zip.exists() or local_zip.stat().st_size < 1024 * 1024:
+                lan_zip = get_releases_dir() / "KhoAI_Portable.zip"
+                if lan_zip.exists() and lan_zip.stat().st_size >= 1024 * 1024:
+                    shutil.copy2(lan_zip, local_zip)
+                else:
+                    return False, "Tải gói cập nhật từ GitHub bị gián đoạn (file rỗng). Vui lòng thử lại hoặc kết nối mạng LAN 172.18.100.60."
         else:
             src_zip = Path(zip_path_or_url)
             if not src_zip.exists():
