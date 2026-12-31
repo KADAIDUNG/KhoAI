@@ -1302,6 +1302,9 @@ Mốc thời gian chính xác: {date_ctx}
         "tai xe", "lai xe", "so xe", "bien so", "chuyen xe", "xe nao cho", "nhung xe nao", "noi nhan", "ben giao",
         "kingpost", "cao toc vin", "shiplift", "svd hung vuong", "san van dong hung vuong", "hung vuong",
         "cau so 1", "cau vuot bien", "can gio", "ga t2", "san bay phu quoc", "nui tuyet", "link anh",
+        "xuat chua", "xuat dc", "mobasa", "bac tai", "cho hang", "giao may xe", "may xe",
+        "sap het han", "het han", "thep tan dung", "grating", "vi tri", "trong kho", "con du khong",
+        "thp tm", "nui chua chn", "shplift", "pomna", "cau co may", "rmg",
     )
 
     _GENERAL_NON_WH_CUES = (
@@ -1317,13 +1320,15 @@ Mốc thời gian chính xác: {date_ctx}
         """Nhận diện câu hỏi ngoài phạm vi dữ liệu kho (toán học, dịch thuật, kiến thức chung, Excel, trò chuyện) để trả lời tự nhiên như Gemini/ChatGPT mà KHÔNG tra DB kho."""
         if not norm:
             return True
-        # Ưu tiên câu yêu cầu dịch thuật (VD: "dịch sang tiếng Anh: kiểm kê tồn kho cuối tháng") dù nội dung cần dịch có chứa từ khóa kho
+        # Ưu tiên câu yêu cầu dịch thuật hoặc soạn mẫu thư/đơn hành chính (VD: "dịch sang tiếng Anh: kiểm kê tồn kho", "viết email xin nghỉ phép")
         if re.match(r"^(?:dich\s+(?:sang\s+tieng|cau\s+nay|doan\s+nay|tu\s+nay|giup|gium)|translate\b)", norm):
+            return True
+        if re.match(r"^(?:viet|soan|mau)\s+(?:email|thu|don)\s+xin\b", norm) and not re.search(r"\b(?:ton kho|zmm07|mb51|pkl|pr|49\d{8}|17\d{8})\b", norm):
             return True
         # Nếu có bất kỳ tín hiệu kho / vật tư / phiếu / nhân sự / chấm công / tăng ca / SOP / SAP / mã VT -> KHÔNG phải câu hỏi chung
         if re.search(r"\b(1[01235]\d{6}|2[123]\d{6}|p[nxdk][kc][-_]?\d{4}[-_]?\d+|sl-\d{5,}|49\d{8}|18\d{8}|41\d{8})\b", norm):
             return False
-        if re.search(r"\b(nx|ot|pr|pkl|jd|sow|mvt|po\s*\d+|17\d{8}|lenh\s*\d{4,10}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|10[567]\d{2}-\d{3}|tctn\.[a-z0-9.]+|2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|ah\d{2}[a-z0-9/\-]{2,12}|\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5}|a07|r09|643|671|di la)\b", norm):
+        if re.search(r"\b(nx|ot|pr|pkl|jd|sow|mvt|po\s*\d+|17\d{8}|lenh\s*\d{4,10}|lxk[-_ ]?vt\d{2}/\d{2}-\d{3}|10[567]\d{2}-\d{3}|tctn\.[a-z0-9.]+|2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|ah\d{2}[a-z0-9/\-]{2,12}|\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5}|[a-z]{1,4}\d+x\d+(?:x\d+)?|a07|r09|643|671|di la)\b", norm):
             return False
         if any(cue in norm for cue in self._DOMAIN_SIGNAL_CUES):
             return False
@@ -1411,6 +1416,7 @@ Mốc thời gian chính xác: {date_ctx}
                 "dang xuat do", "xuat vuot", "chua xuat", "xuat du", "apec", "hung vuong", "phu quoc",
                 "nui tuyet", "nui chua chan", "cau di bo", "cau co may", "bison", "khu s3",
                 "can gio", "shiplift", "kingpost", "cao toc vin", "pomina",
+                "link anh", "xin anh", "xem anh", "anh chung tu", "anh phieu",
             ))
             or bool(re.search(r"\b(?:s2|s3)\b", norm))
         )
@@ -1441,6 +1447,9 @@ Mốc thời gian chính xác: {date_ctx}
             ))
             or re.search(r"\b(?:2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5})\b", anchor_norm)
         ):
+            m_anc_slip = re.search(r"\b(2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|ah\d{2}[a-z0-9/\-]{2,12})\b", anchor_norm)
+            if m_anc_slip and any(k in norm for k in ("link anh", "xin anh", "xem anh", "anh chung tu", "anh phieu")):
+                return f"xuất hàng thành phẩm phiếu {m_anc_slip.group(1).upper()} {message}".strip()
             return f"xuất hàng thành phẩm {message}".strip()
         if any(k in anchor_norm for k in ("pkl", "packing list", "danh muc pkl", "lenh xuat", "cau kien", "xuat hang di")) or re.search(r"\blxk[-_ ]?vt\d{2}/\d{2}-\d{3}\b", anchor_norm):
             return f"PKL {message}".strip()
@@ -1697,10 +1706,17 @@ Mốc thời gian chính xác: {date_ctx}
     def _fast_prefetch_context(self, message: str) -> tuple[str, list[dict[str, Any]]]:
         """Định tuyến & trích xuất trước dữ liệu kho từ SQLite/SOP trong ~3ms để AI trả lời ngay ở lượt đầu tiên (cắt bỏ vòng lặp gọi hàm thừa)."""
         norm = strip_accents(message)
-        # Chuẩn hóa lỗi gõ phổ biến của mã T-Code SAP trước khi phân luồng
+        # Chuẩn hóa lỗi gõ phổ biến của mã T-Code SAP & tiếng lóng/viết tắt kho trước khi phân luồng
         norm = re.sub(r"\bmig0\b", "migo", norm)
         norm = re.sub(r"\bvl060\b", "vl06o", norm)
         norm = re.sub(r"\bme23\b", "me23n", norm)
+        norm = re.sub(r"\bthp\s+tm\b", "thep tam", norm)
+        norm = re.sub(r"\b(thep\s+tam\s+\d{1,3})m\b", r"\1mm", norm)
+        norm = re.sub(r"\bxuat\s+dc\b", "xuat duoc", norm)
+        norm = re.sub(r"\bbnhiu\b", "bao nhieu", norm)
+        norm = re.sub(r"\bnui\s+chua\s+chn\b", "nui chua chan", norm)
+        norm = re.sub(r"\bshplift\b", "shiplift", norm)
+        norm = re.sub(r"\bpomna\b", "pomina", norm)
 
         # Nhường cho vòng gọi công cụ khi người dùng yêu cầu mở SAP GUI, hỏi phân tích/so sánh phức tạp, hoặc câu hỏi kiến thức chung ngoài kho
         if any(k in norm for k in ("vao sap", "mo sap", "app sap", "sap gui", "dang nhap sap", "truc tiep sap")):
@@ -1712,6 +1728,38 @@ Mốc thời gian chính xác: {date_ctx}
 
         matched_dynamic_table, matched_doc = self._match_dynamic_sheet_or_doc(norm)
         if matched_dynamic_table and not any(k in norm for k in ("kings grating", "xuat hang di", "danh muc pkl", "packing list")):
+            # Trích xuất nhanh bảng động khớp (VD: "kiểm tra bảng theo dõi Grating" -> gs_theo_doi_grating_*)
+            try:
+                dyn_hits = []
+                for t in self.data_engine.get_catalog():
+                    tn = str(t.get("table_name") or "")
+                    if not self._is_dynamic_table(tn):
+                        continue
+                    sn = strip_accents(f"{tn.replace('_', ' ')} {t.get('sheet_name', '')} {t.get('source_file', '')}")
+                    toks = [w for w in re.split(r"[\s_\-/]+", sn) if len(w) >= 5 and w not in ("sheet", "google", "sheets", "theo", "duong", "share")]
+                    if any(tok in norm for tok in toks):
+                        dyn_hits.append(t)
+                if dyn_hits:
+                    dyn_payload = {}
+                    dyn_traces = []
+                    for dt_info in dyn_hits[:3]:
+                        tn = dt_info["table_name"]
+                        r_cnt = self.data_engine.execute_readonly_sql(f'SELECT COUNT(*) AS tong_dong FROM "{tn}"')
+                        r_top = self.data_engine.execute_readonly_sql(f'SELECT * FROM "{tn}" LIMIT 25')
+                        cnt_v = int(((r_cnt.get("rows") or [{}])[0]).get("tong_dong") or 0)
+                        dyn_payload[tn] = {"sheet": dt_info.get("sheet_name"), "tong_dong": cnt_v, "mau_du_lieu": r_top.get("rows", [])}
+                        dyn_traces.append({
+                            "tool": "execute_readonly_sql",
+                            "label": f"📊 Tra cứu bảng động ({dt_info.get('sheet_name') or tn})",
+                            "arguments": {"table": tn},
+                            "summary": f"⚡ Bảng `{tn}`: {cnt_v:,} dòng",
+                        })
+                    return (
+                        f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n[Dữ liệu Bảng động khớp trực tiếp]:\n{self._dump_compact(dyn_payload, max_list=25)}\n\n[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                        dyn_traces,
+                    )
+            except Exception:
+                pass
             return "", []
 
         # Nhận diện sớm ý định tài liệu / SOP / SAP MM & ý định chuyên biệt (VTP, Công nợ vỏ khí, HR/OT/Vân tay/Nghỉ phép/Kế hoạch tuần)
@@ -1729,14 +1777,14 @@ Mốc thời gian chính xác: {date_ctx}
             any(
                 k in norm
                 for k in (
-                    "quy trinh", "sop", "noi quy", "an toan", "pccc", "fifo", "fefo", "co/cq", "co cq", "tran do", "lech ton",
+                    "quy trinh", "sop", "noi quy", "an toan", "pccc", "fifo", "fefo", "co/cq", "co cq", "lech ton",
                     "huong dan", "thao tac", "tai lieu", "mo ta cong viec", "chuc nang nhiem vu", "so do to chuc",
                     "migo", "me23n", "vl06o", "vl02n", "mb23", "mb25", "mb52", "mmbe", "tcode", "t-code",
                     "inbound delivery", "outbound delivery", "reservation", "transfer posting", "movement type",
                     "goods issue", "goods receipt", "po dau", "ref doc", "action a0", "xuat ban noi bo", "sap mm",
                 )
             )
-            or bool(re.search(r"\b(jd|sow|mvt|oc|iso|a07|r09|643|671)\b", norm))
+            or bool(re.search(r"\b(jd|sow|mvt|oc|iso|a07|r09|643|671|tran do)\b", norm))
             or bool(re.search(r"\bpo\s*(41|42|45)\b", norm))
         )
         is_doc_pdf_q = "pdf" in norm and any(
@@ -1757,12 +1805,13 @@ Mốc thời gian chính xác: {date_ctx}
         is_hr_attendance_intent = (
             has_hr_presence_cue
             or any(k in norm for k in (
-                "diem danh", "bao cao di lam", "lam thay", "ho tro", "ai ho tro", "ai lam thay",
+                "diem danh", "diem danh sang", "bao cao di lam", "bao cao sang", "lam thay", "ho tro", "ai ho tro", "ai lam thay",
                 "ly do nghi", "nghi vi", "nghi ly do", "sao nghi", "nghi lam",
                 "lam viec gi", "hom nay lam gi", "lam gi", "nghi may ngay", "ngi may ngay",
                 "co ngi", "ngi khong", "co di lam", "soan cap", "don ve sinh", "lai xe nang",
                 "lam them gio", "quet the", "check in", "check out", "checkin", "checkout", "nghi phep",
                 "ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "tuan nay lam gi", "lam gi tuan nay",
+                "co lich gi", "lich tuan", "lich lam viec", "may anh em", "bao nhieu anh em",
             ))
             or ("ke hoach" in norm and not any(k in norm for k in ("giao hang", "ke hoach nhap", "ke hoach xuat", "nhap hang", "xuat hang")))
         )
@@ -1797,10 +1846,10 @@ Mốc thời gian chính xác: {date_ctx}
         xhtp_slip_m = re.search(r"\b(2[567]\d{2,3}p\d{4,6}|vtpx\d{2}/\d{2}-\d{3}|ah\d{2}[a-z0-9/\-]{2,12})\b", norm)
         _has_ck_not_plate = any(k in norm for k in ("cau kien", "ma hang")) and not any(k in norm for k in ("so xe", "bien so", "xe "))
         xhtp_plate_m = None if _has_ck_not_plate else re.search(r"\b(\d{2}[a-z]{1,2}[- ]?\d{4,5}|sg[- ]?\d{4,5})\b", norm)
-        is_xhtp_driver_q = any(k in norm for k in ("tai xe", "lai xe"))
+        is_xhtp_driver_q = any(k in norm for k in ("tai xe", "lai xe", "bac tai"))
         xhtp_ck_m = None
         if not xhtp_slip_m and not xhtp_plate_m and not _pkl_raw_mat_guard:
-            for _m_ck_cand in re.finditer(r"\b([a-z0-9]{2,8}-[a-z0-9]{2,10}(?:-[a-z0-9]{1,8})?)\b", norm):
+            for _m_ck_cand in re.finditer(r"\b([a-z0-9]{2,8}-[a-z0-9]{2,10}(?:-[a-z0-9]{1,8})?|[a-z]{1,4}\d+x\d+(?:x\d+)?)\b", norm):
                 _ck_raw = _m_ck_cand.group(1)
                 if (
                     re.search(r"[a-z]", _ck_raw)
@@ -1818,6 +1867,7 @@ Mốc thời gian chính xác: {date_ctx}
                     "xuat hang thanh pham", "xuat thanh pham", "bao cao xuat hang", "tien do xuat hang",
                     "xuat hang cac du an", "xuat hang tat ca", "xuat hang toan bo",
                     "nhung xe nao", "xe nao cho", "xuat xe nao", "chuyen xe", "so xe", "bien so",
+                    "giao may xe", "may xe", "giao bao nhieu xe", "cho hang",
                     "link anh phieu", "anh phieu xuat",
                 ))
                 or ("xuat hang" in norm and has_date_or_month and not _pkl_raw_mat_guard)
@@ -1838,13 +1888,22 @@ Mốc thời gian chính xác: {date_ctx}
             re.search(r"\b(?:hang|du an|cong trinh)\s+[a-z0-9][a-z0-9\s\-]{1,35}?\s+(?:xuat|da xuat|con bao nhieu|con lai)\b", norm)
             or re.search(r"\b(?:hang xuat|xuat hang|hang da xuat|tinh hinh xuat)\s+(?:cua\s+|cho\s+)?[a-z0-9]{2,}", norm)
         )
+        _is_bare_short_proj_q = (
+            not is_doc_intent
+            and not _pkl_raw_mat_guard
+            and not is_hr_attendance_intent
+            and not is_gas_debt_intent
+            and "ton" not in norm.replace("tong", "")
+            and not any(k in norm for k in ("no phieu", "con no", "pr", "keo po"))
+            and len(norm.split()) <= 5
+            and _pkl_short_proj_hit
+        )
         _is_multi_domain_proj_export = (
             not is_doc_intent
             and not _pkl_raw_mat_guard
             and not _pkl_explicit_only
             and not is_xhtp_explicit
-            and _pkl_export_progress_cue
-            and (_pkl_short_proj_hit or _has_hang_proj_pattern)
+            and ((_pkl_export_progress_cue and (_pkl_short_proj_hit or _has_hang_proj_pattern)) or _is_bare_short_proj_q)
         )
         is_pkl_early = (
             not is_doc_intent
@@ -1919,7 +1978,8 @@ Mốc thời gian chính xác: {date_ctx}
                         f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n[Tổng hợp Nhập/Xuất]:\n{self._dump_compact(res)}\n\n[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
                         [tr],
                     )
-        if not is_doc_intent and (any(k in norm for k in ("tinh tong", "thong ke theo", "nhom theo", "top ", "so sanh", "tong so luong", "tong sl", "tong khoi luong", "bao nhieu lan", "trung binh")) or re.search(r"\btong cong\b(?!\s+no)", norm)):
+        is_hr_headcount_q = any(k in norm for k in ("phong kho", "nhan su", "nhan vien", "may anh em", "bao nhieu nguoi", "bao nhieu anh em"))
+        if not is_doc_intent and not is_hr_headcount_q and (any(k in norm for k in ("tinh tong", "thong ke theo", "nhom theo", "top ", "so sanh", "tong so luong", "tong sl", "tong khoi luong", "bao nhieu lan", "trung binh")) or re.search(r"\btong cong\b(?!\s+no)", norm)):
             return "", []
 
         blocks: list[str] = []
@@ -2370,6 +2430,36 @@ Mốc thời gian chính xác: {date_ctx}
                         f"{self._dump_compact(tp_payload, max_list=50)}\n\n"
                         f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
                         [tr_tp],
+                    )
+                if not has_tp_rows and tp_is_specific and (matched_driver or xhtp_plate_m or xhtp_slip_m or tp_ck_code) and tp_date_clause:
+                    # Trường hợp tài xế / biển số xe không có chuyến vào đúng ngày hỏi -> trả rõ 0 chuyến ngày đó + 10 chuyến gần nhất của tài xế/xe đó!
+                    w_nodate = " AND ".join(where_tp)
+                    rec_res = self.data_engine.execute_readonly_sql(
+                        f"SELECT ngay_xuat, so_phieu, du_an, noi_nhan, tai_xe, so_xe, COUNT(*) AS so_dong, "
+                        f"ROUND(SUM(so_luong), 2) AS tong_sl, ROUND(SUM(tong_kl_kg)/1000.0, 3) AS tong_kl_tan, "
+                        f"MAX(link_anh_drive) AS link_anh_drive "
+                        f"FROM v_xuat_hang_tp WHERE {w_nodate} "
+                        f"GROUP BY ngay_xuat, so_phieu, du_an, noi_nhan, tai_xe, so_xe "
+                        f"ORDER BY ngay_xuat DESC LIMIT 10"
+                    )
+                    zero_tp_payload = {
+                        "bo_loc": tp_payload["bo_loc"],
+                        "ket_luan": f"Không phát sinh chuyến xuất hàng thành phẩm nào khớp chính xác bộ lọc ({tp_payload['bo_loc']}).",
+                        "so_chuyen_ngay_hoi": 0,
+                        "cac_chuyen_gan_nhat_cua_doi_tuong": rec_res.get("rows", []),
+                    }
+                    tr_tp_zero = {
+                        "tool": "execute_readonly_sql",
+                        "label": "🚢 Tra cứu Báo cáo Xuất Hàng Thành Phẩm (v_xuat_hang_tp)",
+                        "arguments": {"view": "v_xuat_hang_tp", "filter": tp_payload["bo_loc"]},
+                        "summary": f"⚡ Xuất hàng TP ({tp_payload['bo_loc']}): 0 chuyến đúng ngày (kèm {len(rec_res.get('rows', []))} chuyến gần nhất)",
+                    }
+                    return (
+                        f"[DỮ LIỆU ĐÃ TRÍCH XUẤT TỨC THÌ TỪ HỆ THỐNG]\n"
+                        f"[Kết quả tra cứu Báo cáo Xuất Hàng Thành Phẩm (`v_xuat_hang_tp`) — không phát sinh chuyến vào đúng ngày hỏi, kèm danh sách các chuyến gần nhất và link ảnh Drive]:\n"
+                        f"{self._dump_compact(zero_tp_payload, max_list=15)}\n\n"
+                        f"[CÂU HỎI CỦA NGƯỜI DÙNG]\n{message}",
+                        [tr_tp_zero],
                     )
             except Exception:
                 pass
@@ -3045,7 +3135,7 @@ Mốc thời gian chính xác: {date_ctx}
             any(k in norm for k in ("van tay", "cham cong", "quet the", "check in", "check out", "checkin", "checkout", "di tre", "ve som", "tang ca", "lam them gio", "overtime"))
             or bool(re.search(r"\bot\b", norm))
         )
-        is_weekly_plan_early = any(k in norm for k in ("ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "cong viec tuan", "tuan nay lam gi", "lam gi tuan nay"))
+        is_weekly_plan_early = any(k in norm for k in ("ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "cong viec tuan", "tuan nay lam gi", "lam gi tuan nay", "co lich gi", "lich tuan", "lich lam viec"))
         is_diem_danh_support_q = any(
             k in norm for k in (
                 "diem danh", "bao cao di lam", "lam thay", "ai lam thay", "lam thay ai",
@@ -3065,7 +3155,7 @@ Mốc thời gian chính xác: {date_ctx}
         )
         is_diem_danh_presence_q = any(
             k in norm for k in (
-                "diem danh", "bao cao di lam", "bao nhieu nguoi nghi", "bao nhieu nguoi ngi", "may nguoi nghi", "may nguoi ngi",
+                "diem danh", "diem danh sang", "bao cao di lam", "bao cao sang", "bao nhieu nguoi nghi", "bao nhieu nguoi ngi", "may nguoi nghi", "may nguoi ngi",
                 "ai nghi", "ai ngi", "co ai nghi", "co ai ngi", "nghi may ngay", "ngi may ngay",
                 "co nghi", "co ngi", "co di lam", "ai vang", "vang mat",
                 "ly do nghi", "nghi vi", "nghi ly do", "vi sao nghi", "tai sao nghi", "sao nghi", "nghi lam",
@@ -3446,8 +3536,9 @@ Mốc thời gian chính xác: {date_ctx}
 
         # 3a2. Kế hoạch Công việc Tuần (View v_ke_hoach_tuan — BẮT BUỘC lọc theo tab_nhan_su, KHÔNG lọc theo nguoi_phu_trach!)
         is_weekly_plan_q = (
-            any(k in norm for k in ("ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "cong viec tuan"))
-            or (bool(matched_pk_staff) and any(k in norm for k in ("tuan nay lam gi", "lam gi tuan nay", "cong viec tuan nay", "viec tuan nay", "ke hoach")))
+            any(k in norm for k in ("ke hoach tuan", "ke hoach cong viec", "ke hoach lam viec", "bao cao tuan", "cong viec tuan", "lich tuan"))
+            or (bool(matched_pk_staff) and any(k in norm for k in ("tuan nay lam gi", "lam gi tuan nay", "cong viec tuan nay", "viec tuan nay", "ke hoach", "co lich gi", "lich lam viec")))
+            or (bool(matched_pk_staff) and "tuan nay" in norm and "lich" in norm)
             or (bool(matched_pk_staff) and any(k in norm for k in ("lam viec gi", "lam gi")) and not dd_has_cong_viec)
         )
         if is_weekly_plan_q and self._has_sqlite_object("v_ke_hoach_tuan"):
@@ -3572,7 +3663,7 @@ Mốc thời gian chính xác: {date_ctx}
         if has_staff_table and not is_timesheet_calc and not is_doc_intent and (
             is_staff_info_by_name
             or any(
-                k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "ai phu trach", "so dien thoai", "sdt", "dien thoai", "lien he", "sinh nhat", "nghi thai san", "nghi che do", "thu viec")
+                k in norm for k in ("nhan su", "nhan vien", "quan ly kho", "phu kho", "thu kho", "xe nang", "phong kho", "bao nhieu nguoi", "may anh em", "bao nhieu anh em", "ai phu trach", "so dien thoai", "sdt", "dien thoai", "lien he", "sinh nhat", "nghi thai san", "nghi che do", "thu viec")
             )
         ):
             w_hr = ["1=1"]
@@ -3723,6 +3814,77 @@ Mốc thời gian chính xác: {date_ctx}
                 traces.append({"tool": "query_slips", "label": TOOL_LABELS_VN["query_slips"], "arguments": {"keyword": kw_clean}, "summary": f"⚡ {brief}"})
                 blocks.append(f"[Lịch sử giao dịch Nhập/Xuất (Kho Thép / Kho Khí Dầu VLH / Kho VTP / Z93)]:\n{self._dump_compact(res)}")
         elif not blocks:
+            # 4a. Tồn kho thực tế theo Vị trí kệ (VD: "tồn thực tế tại vị trí A1-7", "vị trí B1-3")
+            m_loc_inv = re.search(r"\b(?:vi tri|ke|o|khu)\s+([a-z]{1,2}\d{1,2}[-/]\d{1,2}[a-z]?)\b", norm)
+            if m_loc_inv and self._has_sqlite_object("v_ton_kho"):
+                loc_val = m_loc_inv.group(1).upper()
+                loc_res = self.data_engine.execute_readonly_sql(
+                    f"SELECT kho, sheet, loai_ton, ma_vt, ten_vt, batch, tong_ton, ton_thuc_te, dvt, so_tam_quy_doi, dvt_quy_doi, du_an, vi_tri "
+                    f"FROM v_ton_kho WHERE UPPER(vi_tri) LIKE '%{loc_val}%' ORDER BY tong_ton DESC LIMIT 50"
+                )
+                traces.append({
+                    "tool": "execute_readonly_sql",
+                    "label": f"📍 Tra cứu Tồn kho theo Vị trí ({loc_val} — v_ton_kho)",
+                    "arguments": {"view": "v_ton_kho", "vi_tri": loc_val},
+                    "summary": f"⚡ Vị trí {loc_val}: {loc_res.get('returned_rows', 0)} dòng tồn",
+                })
+                blocks.append(f"[Dữ liệu Tồn kho tại Vị trí `{loc_val}` (`v_ton_kho`)]:\n{self._dump_compact(loc_res.get('rows', []), max_list=50)}")
+
+            # 4b. Kế hoạch giao hàng (View v_ke_hoach_giao_hang — Kho Thép / Sơn / VLH)
+            if not blocks and any(k in norm for k in ("ke hoach giao hang", "lich giao hang")) and self._has_sqlite_object("v_ke_hoach_giao_hang"):
+                w_khgh = ["1=1"]
+                m_mo_gh = re.search(r"(?:thang\s*|(?<![a-z0-9])t)(\d{1,2})\b", norm)
+                if m_mo_gh and 1 <= int(m_mo_gh.group(1)) <= 12:
+                    w_khgh.append(f"ngay_du_kien LIKE '%-{int(m_mo_gh.group(1)):02d}-%'")
+                if any(k in norm for k in ("son", "vlh", "cam ly", "khi")):
+                    w_khgh.append("vn_norm(kho) LIKE '%khi%' OR vn_norm(ten_vt) LIKE '%son%' OR vn_norm(kho) LIKE '%vlh%'")
+                khgh_res = self.data_engine.execute_readonly_sql(
+                    f"SELECT kho, ngay_du_kien, so_ib, ncc, ma_vt, ten_vt, so_luong, sl_con_lai, dvt, batch, du_an, so_po, trang_thai, ghi_chu "
+                    f"FROM v_ke_hoach_giao_hang WHERE {' AND '.join(f'({w})' for w in w_khgh)} ORDER BY ngay_du_kien DESC LIMIT 45"
+                )
+                if khgh_res.get("returned_rows", 0) == 0 and len(w_khgh) > 1:
+                    khgh_res = self.data_engine.execute_readonly_sql(
+                        "SELECT kho, ngay_du_kien, so_ib, ncc, ma_vt, ten_vt, so_luong, sl_con_lai, dvt, batch, du_an, so_po, trang_thai, ghi_chu "
+                        "FROM v_ke_hoach_giao_hang ORDER BY ngay_du_kien DESC LIMIT 45"
+                    )
+                traces.append({
+                    "tool": "execute_readonly_sql",
+                    "label": "🚚 Tra cứu Kế hoạch Giao hàng (v_ke_hoach_giao_hang)",
+                    "arguments": {"view": "v_ke_hoach_giao_hang"},
+                    "summary": f"⚡ Kế hoạch giao hàng: {khgh_res.get('returned_rows', 0)} dòng",
+                })
+                blocks.append(f"[Dữ liệu Kế hoạch Giao hàng (`v_ke_hoach_giao_hang`)]:\n{self._dump_compact(khgh_res.get('rows', []), max_list=45)}")
+
+            # 4c. Thép tận dụng (gs_tandung_thep_tan_dung)
+            if not blocks and "thep tan dung" in norm and self._has_sqlite_object("gs_tandung_thep_tan_dung"):
+                td_cnt = self.data_engine.execute_readonly_sql("SELECT COUNT(*) AS tong_dong FROM gs_tandung_thep_tan_dung")
+                td_rows = self.data_engine.execute_readonly_sql("SELECT * FROM gs_tandung_thep_tan_dung LIMIT 40")
+                n_td = int(((td_cnt.get("rows") or [{}])[0]).get("tong_dong") or 0)
+                traces.append({
+                    "tool": "execute_readonly_sql",
+                    "label": "♻️ Tra cứu Kho Thép Tận Dụng (gs_tandung_thep_tan_dung)",
+                    "arguments": {"table": "gs_tandung_thep_tan_dung"},
+                    "summary": f"⚡ Thép tận dụng: {n_td:,} dòng",
+                })
+                blocks.append(f"[Dữ liệu Kho Thép Tận Dụng (`gs_tandung_thep_tan_dung` — tổng {n_td:,} dòng)]:\n{self._dump_compact(td_rows.get('rows', []), max_list=40)}")
+
+            # 4d. Sơn / VLH sắp hết hạn (FEFO — ưu tiên xuất trước, v_ton_kho Kho Khí Dầu VLH)
+            if not blocks and any(k in norm for k in ("sap het han", "het han", "han su dung", "fefo")) and any(k in norm for k in ("son", "jotun", "thinner", "lo ", "vlh", "hoa chat")) and self._has_sqlite_object("v_ton_kho"):
+                w_fefo = ["kho = 'Kho Khí Dầu VLH'", "tong_ton > 0"]
+                if "jotun" in norm:
+                    w_fefo.append("vn_norm(ten_vt) LIKE '%jotun%'")
+                fefo_res = self.data_engine.execute_readonly_sql(
+                    f"SELECT ma_vt, ten_vt, batch, tong_ton, ton_kha_dung, ton_blocked, dvt, du_an, vi_tri "
+                    f"FROM v_ton_kho WHERE {' AND '.join(w_fefo)} ORDER BY batch ASC, tong_ton DESC LIMIT 45"
+                )
+                traces.append({
+                    "tool": "execute_readonly_sql",
+                    "label": "🎨 Kiểm tra Tồn Sơn/VLH theo lô & FEFO (v_ton_kho)",
+                    "arguments": {"view": "v_ton_kho", "kho": "Kho Khí Dầu VLH"},
+                    "summary": f"⚡ Tồn Sơn/VLH FEFO: {fefo_res.get('returned_rows', 0)} lô đang tồn",
+                })
+                blocks.append(f"[Danh sách các lô Sơn/VLH đang tồn trong `Kho Khí Dầu VLH` (`v_ton_kho` — kiểm tra batch/hạn sử dụng để ưu tiên xuất FEFO)]:\n{self._dump_compact(fefo_res.get('rows', []), max_list=45)}")
+
             only_low = any(k in norm for k in ("block", "bi khoa", "sap het", "nhap gap", "canh bao", "ton thap"))
             kw_mat = mat_code_match.group(1) if mat_code_match else self._clean_keyword(norm)
             is_chitchat = norm.strip() in ("chao", "xin chao", "hi", "hello", "alo", "cam on", "thanks", "ok", "oke", "ban la ai")
@@ -3742,16 +3904,25 @@ Mốc thời gian chính xác: {date_ctx}
                     and "ton" not in norm.replace("tong", "")
                 )
             )
-            if not is_chitchat and not is_export_not_inv and not only_low and not mat_code_match and "ton" in norm and kw_mat in broad_inv_words:
+            if not blocks and not is_chitchat and not is_export_not_inv and not only_low and not mat_code_match and "ton" in norm and kw_mat in broad_inv_words:
                 res_inv, brief_inv = self._execute_tool("summarize_inventory", {"keyword": kw_mat})
                 if res_inv.get("tong_theo_kho_va_loai"):
                     traces.append({"tool": "summarize_inventory", "label": TOOL_LABELS_VN["summarize_inventory"], "arguments": {"keyword": kw_mat}, "summary": f"⚡ {brief_inv}"})
                     blocks.append(f"[Tổng hợp CHÍNH XÁC toàn bộ tồn kho (SAP ZMM07 khả dụng UU + Blocked + Tồn thực tế theo vị trí)]:\n{self._dump_compact(res_inv, max_list=15)}")
-            elif not is_chitchat and not is_export_not_inv and (only_low or (kw_mat and not is_bare_number_or_date and kw_mat not in ("may", "cong", "tru", "nhan", "chia", "so", "tinh", "la", "gi") and len(kw_mat.split()) <= 5)):
+            elif not blocks and not is_chitchat and not is_export_not_inv and (only_low or (kw_mat and not is_bare_number_or_date and kw_mat not in ("may", "cong", "tru", "nhan", "chia", "so", "tinh", "la", "gi") and len(kw_mat.split()) <= 5)):
                 res, brief = self._execute_tool("search_materials", {"keyword": "" if only_low and not kw_mat else kw_mat, "only_low_stock": only_low, "limit": 35})
                 if res.get("matched_count", 0) > 0:
                     traces.append({"tool": "search_materials", "label": TOOL_LABELS_VN["search_materials"], "arguments": {"keyword": kw_mat, "only_low_stock": only_low}, "summary": f"⚡ {brief}"})
                     blocks.append(f"[Dữ liệu Tồn kho ZMM07 / Tồn thực tế / Kệ kho / Thép tận dụng]:\n{self._dump_compact(res, max_list=35)}")
+            elif not blocks and not is_chitchat and not is_export_not_inv and any(k in norm for k in ("trong kho", "con du khong", "con khong", "can gap")):
+                # Fallback tình huống (VD: "cần gấp 5 tấm thép 60mm trong kho còn đủ không?") -> rút gọn về tên vật tư + kích thước
+                m_dim = re.search(r"\b(thep\s*(?:tam|hinh|ong)?\s*\d{1,3}\s*mm|\d{1,3}\s*mm|son\s+[a-z0-9]+|day\s+han)\b", norm)
+                kw_sit = re.sub(r"\s+", " ", m_dim.group(1)).strip() if m_dim else " ".join(kw_mat.split()[:3])
+                if kw_sit:
+                    res, brief = self._execute_tool("search_materials", {"keyword": kw_sit, "only_low_stock": False, "limit": 35})
+                    if res.get("matched_count", 0) > 0:
+                        traces.append({"tool": "search_materials", "label": TOOL_LABELS_VN["search_materials"], "arguments": {"keyword": kw_sit}, "summary": f"⚡ {brief}"})
+                        blocks.append(f"[Dữ liệu Tồn kho ZMM07 / Tồn thực tế / Kệ kho]:\n{self._dump_compact(res, max_list=35)}")
 
         # 5. Tổng quan kho chung
         if not blocks and any(k in norm for k in ("tong quan", "tinh hinh kho", "bao cao nhanh", "hom nay co gi", "5 sheet", "google sheet")):
