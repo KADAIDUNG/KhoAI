@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import csv
 import datetime as dt
+import gc
 import hashlib
 import io
 import json
@@ -840,8 +841,9 @@ class WarehouseDataEngine:
         file_path: Path,
         skip_sheets: set[str] | None = None,
         skip_hidden: bool = True,
+        allowed_tabs_norm: set[str] | None = None,
     ) -> list[tuple[str, list[tuple[Any, ...]]]]:
-        """Đọc toàn bộ bytes vào RAM rồi đóng file ngay lập tức để KHÔNG khóa (lock) file Excel trên mạng LAN."""
+        """Đọc file Excel vào RAM theo chế độ read_only, bỏ sớm các tab không cần thiết để tiết kiệm tối đa RAM (Render 512MB)."""
         raw_bytes = file_path.read_bytes()
         wb = load_workbook(filename=io.BytesIO(raw_bytes), data_only=True, read_only=True)
         result: list[tuple[str, list[tuple[Any, ...]]]] = []
@@ -849,6 +851,12 @@ class WarehouseDataEngine:
             for sheet_name in wb.sheetnames:
                 if skip_sheets and sheet_name.strip().upper() in skip_sheets:
                     continue
+                if allowed_tabs_norm is not None:
+                    sn_norm = strip_accents(sheet_name).strip()
+                    if sn_norm not in allowed_tabs_norm and sn_norm.replace(" ", "") not in {
+                        a.replace(" ", "") for a in allowed_tabs_norm
+                    }:
+                        continue
                 ws = wb[sheet_name]
                 if skip_hidden and getattr(ws, "sheet_state", "visible") != "visible":
                     continue
@@ -856,6 +864,7 @@ class WarehouseDataEngine:
                 result.append((sheet_name, rows))
         finally:
             wb.close()
+            del raw_bytes
         return result
 
     def _short_lan_file_tag(self, fp: Path) -> str:
@@ -1295,14 +1304,9 @@ class WarehouseDataEngine:
             if self._gsheets_manifest and current_manifest == self._gsheets_manifest:
                 return {"changed": False, "sheets_files": len(valid_entries)}
 
-        # Đọc toàn bộ file Google Sheets .xlsx NGOÀI self._lock để /api/dashboard & chat không bị treo khi Render 0.1 vCPU đang parse
-        preloaded_gsheets: list[tuple[dict[str, Any], Path, list[tuple[str, list[tuple[Any, ...]]]]]] = []
-        for item, fp in valid_entries:
-            try:
-                sheets_data = self._read_xlsx(fp, skip_hidden=True)
-                preloaded_gsheets.append((item, fp, sheets_data))
-            except Exception:
-                continue
+        # Bước 1: Dọn sạch bảng gs_* cũ (ngắn gọn trong lock) rồi nạp TỪNG FILE MỘT để peak RAM luôn < 180MB (chống OOM trên Render 512MB)
+        now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        loaded_tables: list[dict[str, Any]] = []
 
         with self._lock:
             conn = self._connect(readonly=False)
@@ -1329,19 +1333,38 @@ class WarehouseDataEngine:
                 for t in old_gs:
                     cur.execute(f'DROP TABLE IF EXISTS "{t}"')
                 cur.execute("DELETE FROM _catalog_tables WHERE table_name LIKE 'gs_%'")
-
                 used_tables = {
                     r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                 }
-                now_iso = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                loaded_tables: list[dict[str, Any]] = []
+                conn.commit()
+            finally:
+                conn.close()
 
-                for item, fp, sheets_data in preloaded_gsheets:
-                    slug = sanitize_identifier(item.get("slug") or item["sheet_id"][:8], fallback="sheet")
-                    label = item.get("label") or fp.stem
-                    allowed_raw = item.get("allowed_tabs") or []
-                    allowed_norm = {strip_accents(t).strip() for t in allowed_raw if str(t).strip()}
+        for item, fp in valid_entries:
+            slug = sanitize_identifier(item.get("slug") or item["sheet_id"][:8], fallback="sheet")
+            label = item.get("label") or fp.stem
+            allowed_raw = item.get("allowed_tabs") or []
+            allowed_norm = {strip_accents(t).strip() for t in allowed_raw if str(t).strip()}
 
+            # Xác định sớm danh sách tab cần đọc để KHÔNG tốn RAM cho các tab rác/phụ
+            read_filter: set[str] | None = set(allowed_norm) if allowed_norm else None
+            if read_filter is not None:
+                if slug == "diem_danh" or item.get("sheet_id") == DIEM_DANH_SHEET_ID:
+                    read_filter.add("chamcong")
+                if slug == "vtpluong" or item.get("sheet_id") == VTP_SHEET_ID:
+                    read_filter.add("theo doi pr")
+                if slug == "pkl" or item.get("sheet_id") == PKL_SHEET_ID:
+                    read_filter.add("danh muc pkl")
+
+            try:
+                sheets_data = self._read_xlsx(fp, skip_hidden=True, allowed_tabs_norm=read_filter)
+            except Exception:
+                continue
+
+            with self._lock:
+                conn = self._connect(readonly=False)
+                try:
+                    cur = conn.cursor()
                     for sname, rows in sheets_data:
                         sname_norm = strip_accents(sname).strip()
                         if (
@@ -1386,7 +1409,18 @@ class WarehouseDataEngine:
                         )
                         if meta:
                             loaded_tables.append(meta)
+                    conn.commit()
+                finally:
+                    conn.close()
 
+            # Giải phóng RAM ngay sau mỗi file Google Sheet
+            del sheets_data
+            gc.collect()
+
+        with self._lock:
+            conn = self._connect(readonly=False)
+            try:
+                cur = conn.cursor()
                 cur.execute(
                     "CREATE TABLE IF NOT EXISTS _gsheets_sync_state (file_path TEXT PRIMARY KEY, mtime REAL, fsize INTEGER)"
                 )
